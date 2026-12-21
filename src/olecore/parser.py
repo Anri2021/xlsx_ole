@@ -190,6 +190,11 @@ def parse_ole(
                 ))
 
             metadata["property_sets"] = _property_sets(ole, stream_paths, errors)
+            registered_formats = _run_registry(registry, stream_data, ansi_encoding, errors)
+            metadata["registered_formats"] = {
+                key: {name: value for name, value in item.items() if name != "payload"}
+                for key, item in registered_formats.items()
+            }
             metadata["parsing_issues"] = [
                 {"type": getattr(kind, "__name__", str(kind)), "message": str(message)}
                 for kind, message in getattr(ole, "parsing_issues", [])
@@ -290,6 +295,21 @@ def parse_ole(
                         fields={"comp_obj": comp_fields, "ole_stream": ole_fields},
                         presentations=presentations,
                     ))
+
+            for format_id, item in registered_formats.items():
+                payload = item.get("payload")
+                if not isinstance(payload, bytes):
+                    continue
+                match = detect_signature(payload)
+                objects.append(OleEmbeddedObject(
+                    storage_path=(),
+                    name=item.get("name"),
+                    text=item.get("text"),
+                    payload_blob=payload,
+                    format_id=match.format_id if match else format_id,
+                    status="decoded",
+                    fields={"registered_format": format_id, **item.get("fields", {})},
+                ))
 
             metadata["storage_count"] = len(storages)
             metadata["stream_count"] = len(streams)
