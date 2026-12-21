@@ -228,7 +228,7 @@ def _moniker_record(data: bytes, offset: int, size_including_dword: int, label: 
 
 
 def parse_ole_stream(data: bytes) -> dict[str, Any]:
-    """Parse the complete standard OLEStream envelope; moniker bytes stay opaque."""
+    """Parse the standard OLEStream envelope for embedded and linked objects."""
     if len(data) < 20:
         raise OleStructureError("OLEStream is shorter than its 20-byte base header")
     version, flags, update, reserved, moniker_size = struct.unpack_from("<IIIII", data, 0)
@@ -240,6 +240,11 @@ def parse_ole_stream(data: bytes) -> dict[str, Any]:
     moniker, offset = _moniker_record(data, offset, moniker_size, "ReservedMonikerStream")
     linked = bool(flags & 0x00000001)
     relative = absolute = None
+    clsid = display_name = reserved2 = None
+    timestamps = {}
+
+    # MS-OLEDS explicitly forbids all fields after ReservedMonikerStream for
+    # embedded objects. Preserve any unexpected bytes without reinterpreting.
     if linked:
         if offset + 4 > len(data):
             raise OleStructureError("linked OLEStream is missing RelativeSourceMonikerStreamSize")
@@ -252,32 +257,30 @@ def parse_ole_stream(data: bytes) -> dict[str, Any]:
             raise OleStructureError("linked OLEStream requires an absolute moniker")
         absolute, offset = _moniker_record(data, offset, absolute_size, "AbsoluteSourceMonikerStream")
 
-    import uuid
-    clsid = None
-    display_name = None
-    reserved2 = None
-    timestamps = {}
-    if offset < len(data):
-        marker, next_offset = _u32(data, offset)
-        if marker == 0xFFFFFFFF:
-            if next_offset + 16 > len(data):
-                raise OleStructureError("OLEStream CLSID is truncated")
-            clsid = str(uuid.UUID(bytes_le=data[next_offset:next_offset + 16]))
-            offset = next_offset + 16
-        # Otherwise the marker begins ReservedDisplayName.Length.
+        # ClsidIndicator is optional. When present it must be -1 and is
+        # immediately followed by a 16-byte CLSID packet.
+        if offset + 4 <= len(data):
+            marker, _ = _u32(data, offset)
+            if marker == 0xFFFFFFFF:
+                offset += 4
+                if offset + 16 > len(data):
+                    raise OleStructureError("OLEStream CLSID is truncated")
+                import uuid
+                clsid = str(uuid.UUID(bytes_le=data[offset:offset + 16]))
+                offset += 16
+
         if offset < len(data):
             display_name, offset, _ = _lp_unicode(data, offset)
-        if offset < len(data):
-            remaining = len(data) - offset
-            if remaining >= 28:
-                reserved2, offset = _u32(data, offset)
-                remaining = len(data) - offset
-            if remaining >= 24:
+
+        if offset + 4 <= len(data):
+            reserved2, offset = _u32(data, offset)
+            if len(data) - offset >= 24:
                 labels = ("local_update_time", "local_check_update_time", "remote_update_time")
                 for label in labels:
                     ticks = struct.unpack_from("<Q", data, offset)[0]
                     offset += 8
                     timestamps[label] = {"filetime": ticks, "iso_utc": _filetime(ticks)}
+
     return {
         "version": version,
         "flags": flags,
@@ -327,6 +330,8 @@ def parse_ole_presentation(data: bytes, *, ansi_encoding: str | None = None) -> 
     payload = data[offset:offset + size]
     offset += size
     fmt = clip.get("format_id")
+    if fmt == 2:
+        raise OleStructureError("CF_BITMAP is not a valid OLE presentation format")
     result = {
         "clipboard_format": clip,
         "clipboard_format_standard_name": CLIPBOARD_FORMATS.get(fmt),
