@@ -91,13 +91,20 @@ def _native_with_oletools(data: bytes, *, package: bool) -> dict[str, Any] | Non
 
 
 def _decode_native(data: bytes, *, ansi_encoding: str | None, package: bool) -> dict[str, Any]:
-    try:
-        return parse_ole10native(data, ansi_encoding=ansi_encoding, package=package)
-    except Exception as primary:
-        fallback = _native_with_oletools(data, package=package)
+    failures = []
+    # Stream-name conventions differ across producers; try the declared
+    # variant first, then the alternate bounded representation.
+    for variant in (package, not package):
+        try:
+            return parse_ole10native(data, ansi_encoding=ansi_encoding, package=variant)
+        except Exception as exc:
+            failures.append(exc)
+    for variant in (package, not package):
+        fallback = _native_with_oletools(data, package=variant)
         if fallback is not None:
+            fallback["variant_attempted"] = variant
             return fallback
-        raise primary
+    raise failures[0]
 
 
 def _property_sets(ole: Any, stream_paths: list[list[str]], errors: list[str]) -> dict[str, Any]:
@@ -197,6 +204,8 @@ def parse_ole(
     raw = bytes(raw)
     signature = detect_signature(raw)
     if not raw.startswith(CFB_MAGIC):
+        if signature and signature.format_id == "rtf":
+            return _parse_rtf(raw, ansi_encoding=ansi_encoding)
         if signature:
             return OleParseResult(
                 raw, "EMBEDDED_FILE", False, "not_ole",
@@ -231,6 +240,16 @@ def parse_ole(
         with olefile.OleFileIO(io.BytesIO(raw)) as ole:
             stream_paths = ole.listdir(streams=True, storages=False)
             storage_paths = ole.listdir(streams=False, storages=True)
+            root_entry = getattr(ole, "root", None)
+            root_clsid = getattr(root_entry, "clsid", None) if root_entry is not None else None
+            root_ctime = _safe_call(root_entry, "getctime", []) if root_entry is not None else None
+            root_mtime = _safe_call(root_entry, "getmtime", []) if root_entry is not None else None
+            storages.append(StorageRecord((), clsid=root_clsid, modified=_to_datetime(root_mtime)))
+            metadata["root_storage"] = {
+                "clsid": root_clsid,
+                "created": _to_datetime(root_ctime),
+                "modified": _to_datetime(root_mtime),
+            }
             for path in stream_paths:
                 key = tuple(path)
                 try:
@@ -253,6 +272,21 @@ def parse_ole(
                 ))
 
             metadata["property_sets"] = _property_sets(ole, stream_paths, errors)
+            lower_names = {part.casefold() for path in stream_paths for part in path}
+            document_families = []
+            for required, family in (
+                ("worddocument", "legacy_word"),
+                ("workbook", "legacy_excel"),
+                ("book", "legacy_excel"),
+                ("powerpoint document", "legacy_powerpoint"),
+                ("visiodocument", "legacy_visio"),
+                ("__properties_version1.0", "outlook_msg"),
+                ("!_stringpool", "windows_installer"),
+                ("database", "access_database"),
+            ):
+                if required in lower_names and family not in document_families:
+                    document_families.append(family)
+            metadata["document_families"] = document_families
             registered_formats = _run_registry(registry, stream_data, ansi_encoding, errors)
             metadata["registered_formats"] = {
                 key: {name: value for name, value in item.items() if name != "payload"}
