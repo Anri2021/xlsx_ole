@@ -113,6 +113,88 @@ def _anchor_cell(node, object_properties):
     return row, column, roff, coff
 
 
+def _normalise_shape_id(value: str | None) -> str | None:
+    """Normalize Excel ids such as '_x0000_s1025' and '1025'."""
+    if not value:
+        return None
+    digits = "".join(character for character in value if character.isdigit())
+    return str(int(digits)) if digits else value.casefold()
+
+
+def _drawing_anchors(package, sheet_part: str, relationships: dict, names: set[str]):
+    """Map DrawingML/VML graphic shape identifiers to one-based worksheet cells."""
+    anchors = {}
+    for relationship_type, drawing_part, external in relationships.values():
+        if external or drawing_part not in names:
+            continue
+        if relationship_type not in {"drawing", "vmlDrawing"}:
+            continue
+        try:
+            drawing_root = ET.fromstring(package.read(drawing_part))
+        except (ET.ParseError, KeyError):
+            continue
+
+        if relationship_type == "drawing":
+            for anchor_node in drawing_root.iter():
+                if local(anchor_node.tag) not in {"oneCellAnchor", "twoCellAnchor", "absoluteAnchor"}:
+                    continue
+                start = child(anchor_node, "from")
+                if start is None:
+                    continue
+                row_node = child(start, "row")
+                col_node = child(start, "col")
+                try:
+                    row = int(row_node.text) + 1 if row_node is not None and row_node.text else None
+                    column = int(col_node.text) + 1 if col_node is not None and col_node.text else None
+                except (TypeError, ValueError):
+                    continue
+                row_off_node = child(start, "rowOff")
+                col_off_node = child(start, "colOff")
+                try:
+                    row_offset = int(row_off_node.text) if row_off_node is not None and row_off_node.text else 0
+                    column_offset = int(col_off_node.text) if col_off_node is not None and col_off_node.text else 0
+                except (TypeError, ValueError):
+                    row_offset = column_offset = 0
+                for shape in anchor_node.iter():
+                    if local(shape.tag) != "graphicFrame":
+                        continue
+                    non_visual = next((item for item in shape.iter() if local(item.tag) == "cNvPr"), None)
+                    shape_id = _normalise_shape_id(non_visual.get("id") if non_visual is not None else None)
+                    if shape_id:
+                        anchors[shape_id] = (row, column, row_offset, column_offset)
+        else:
+            # Legacy VML controls expose the OLE shape id and row/column in ClientData.
+            for shape in drawing_root.iter():
+                if local(shape.tag) != "shape":
+                    continue
+                shape_id = _normalise_shape_id(shape.get("id"))
+                client_data = next((item for item in shape.iter() if local(item.tag) == "ClientData"), None)
+                if not shape_id or client_data is None:
+                    continue
+                row_node = child(client_data, "Row")
+                col_node = child(client_data, "Column")
+                row = column = None
+                try:
+                    row = int(row_node.text) + 1 if row_node is not None and row_node.text else None
+                    column = int(col_node.text) + 1 if col_node is not None and col_node.text else None
+                except (TypeError, ValueError):
+                    pass
+                row_offset = column_offset = 0
+                anchor_node = child(client_data, "Anchor")
+                if anchor_node is not None and anchor_node.text:
+                    values = [part.strip() for part in anchor_node.text.split(",")]
+                    if len(values) >= 4:
+                        try:
+                            column = column if column is not None else int(values[0]) + 1
+                            row = row if row is not None else int(values[2]) + 1
+                            column_offset = int(values[1])
+                            row_offset = int(values[3])
+                        except ValueError:
+                            pass
+                anchors[shape_id] = (row, column, row_offset, column_offset)
+    return anchors
+
+
 def read_xlsx_manifest(source) -> XlsxManifest:
     """Enumerate OLE/package relationships, icons and anchor-to-cell positions."""
     try:
