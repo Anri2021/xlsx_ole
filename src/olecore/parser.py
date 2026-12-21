@@ -35,7 +35,7 @@ def parse_ole(raw,*,registry=None,ansi_encoding=None,include_stream_blobs=True):
                             value=_field(parsed,f.path)
                             if value is None: continue
                             if isinstance(value,bytes):
-                                try: value=value.decode(f.encoding) if f.encoding else None
+                                try: value=value.decode(f.encoding or ansi_encoding) if (f.encoding or ansi_encoding) else None
                                 except UnicodeDecodeError: value=None
                             if isinstance(value,str): return value.rstrip("\x00")
                         return None
