@@ -116,6 +116,46 @@ def test_ole_presentation_reads_payload_and_standard_clipboard_format():
     assert result["trailing_raw"] == b""
 
 
+
+def test_ole_presentation_parses_unaligned_toc_entries():
+    data = (
+        struct.pack("<II", 0xFFFFFFFE, 8)
+        + struct.pack("<I", 4)
+        + struct.pack("<IIIIII", 1, 0xFFFFFFFF, 2, 0, 100, 50)
+        + struct.pack("<I", 1) + b"D"
+        + struct.pack("<II", 0x494E414E, 1)
+        + struct.pack("<II", 0xFFFFFFFE, 3)
+        + struct.pack("<IIII", 0, 1, 0xFFFFFFFF, 32)
+        + b"R" * 12
+        + struct.pack("<II", 2, 24)
+    )
+    result = parse_ole_presentation(data)
+    assert result["data"] == b"D"
+    assert len(result["toc_entries"]) == 1
+    assert result["toc_entries"][0]["clipboard_format"]["format_id"] == 3
+    assert result["toc_entries"][0]["tymed"] == 32
+    assert result["toc_entries"][0]["target_device_raw"] == b""
+
+
+def test_ole_presentation_rejects_cf_bitmap():
+    data = (
+        struct.pack("<II", 0xFFFFFFFE, 2)
+        + struct.pack("<I", 4)
+        + struct.pack("<IIIIII", 1, 0xFFFFFFFF, 2, 0, 10, 10)
+        + struct.pack("<I", 0)
+    )
+    with pytest.raises(OleStructureError, match="CF_BITMAP"):
+        parse_ole_presentation(data)
+
+
+def test_embedded_ole_stream_does_not_decode_link_only_fields():
+    data = struct.pack("<IIIII", 0x02000001, 0, 0, 0, 0) + b"extra"
+    result = parse_ole_stream(data)
+    assert result["is_link"] is False
+    assert result["class_id"] is None
+    assert result["trailing_raw"] == b"extra"
+
+
 @pytest.mark.parametrize(
     "parser,data",
     [
