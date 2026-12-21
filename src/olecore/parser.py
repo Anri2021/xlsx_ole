@@ -1,60 +1,337 @@
-"""Lossless CFB/OLE parser with opt-in declarative stream decoders."""
+"""Lossless CFB/OLE reader built on olefile and the public MS-OLEDS layouts."""
+from __future__ import annotations
+
 import io
-from .model import OleParseResult,StreamRecord
+import struct
+from datetime import datetime
+from typing import Any
+
+from .model import OleEmbeddedObject, OleParseResult, StorageRecord, StreamRecord
+from .ole_structures import (
+    OleStructureError,
+    parse_comp_obj,
+    parse_ole10native,
+    parse_ole_presentation,
+    parse_ole_stream,
+)
 from .signatures import detect_signature
-CFB_MAGIC=bytes.fromhex("D0CF11E0A1B11AE1")
-def _field(value,path):
-    for part in path.split("."):
-        value=value.get(part) if isinstance(value,dict) else getattr(value,part,None)
-    return value
-def parse_ole(raw,*,registry=None,ansi_encoding=None,include_stream_blobs=True):
-    raw=bytes(raw); sig=detect_signature(raw); is_cfb=raw.startswith(CFB_MAGIC)
-    if not is_cfb:
-        if sig: return OleParseResult(raw,"EMBEDDED_FILE",False,"not_ole",format_id=sig.format_id,payload_blob=raw)
-        return OleParseResult(raw,"UNKNOWN",False,"opaque_file")
-    try: import olefile
-    except ImportError: return OleParseResult(raw,"OLE",True,"opaque",errors=["Install olefile to enumerate CFB streams"])
-    streams=[]; data_by_path={}; errors=[]; parsed_by_format={}
+
+CFB_MAGIC = bytes.fromhex("D0CF11E0A1B11AE1")
+_NATIVE_NAMES = {"\\x01ole10native", "package"}
+_COMP_OBJ = "\\x01compobj"
+_OLE_STREAM = "\\x01ole"
+
+
+def _cfb_header(raw: bytes) -> dict[str, Any]:
+    if len(raw) < 512:
+        raise ValueError("CFB header is shorter than 512 bytes")
+    major, minor = struct.unpack_from("<HH", raw, 26)
+    byte_order, = struct.unpack_from("<H", raw, 28)
+    sector_shift, mini_shift = struct.unpack_from("<HH", raw, 30)
+    if byte_order != 0xFFFE or sector_shift not in (9, 12) or mini_shift != 6:
+        raise ValueError("invalid CFB byte order or sector shifts")
+    return {
+        "signature": raw[:8],
+        "header_clsid": raw[8:24],
+        "minor_version": minor,
+        "major_version": major,
+        "byte_order": byte_order,
+        "sector_size": 1 << sector_shift,
+        "mini_sector_size": 1 << mini_shift,
+        "directory_sector_count": struct.unpack_from("<I", raw, 40)[0],
+        "fat_sector_count": struct.unpack_from("<I", raw, 44)[0],
+        "mini_stream_cutoff": struct.unpack_from("<I", raw, 56)[0],
+        "mini_fat_sector_count": struct.unpack_from("<I", raw, 64)[0],
+        "difat_sector_count": struct.unpack_from("<I", raw, 定68)[0],
+    }
+
+
+def _safe_call(obj: Any, method: str, path: list[str]) -> Any:
+    fn = getattr(obj, method, None)
+    if fn is None:
+        return None
+    try:
+        return fn(path)
+    except Exception:
+        return None
+
+
+def _to_datetime(value: Any) -> datetime | None:
+    if isinstance(value, datetime):
+        return value
+    if isinstance(value, tuple) and len(value) >= 6:
+        try:
+            parts = tuple(int(x or 0) for x in value[:6])
+            return datetime(*parts)
+        except (TypeError, ValueError):
+            return None
+    return None
+
+
+def _native_with_oletools(data: bytes, *, package: bool) -> dict[str, Any] | None:
+    """Use oletools as a compatibility fallback for uncommon native-stream variants."""
+    try:
+        from oletools.oleobj import OleNativeStream
+        parsed = OleNativeStream(data, package=package)
+        payload = getattr(parsed, "data", None)
+        if payload is None:
+            return None
+        return {
+            "filename": getattr(parsed, "filename", None),
+            "source_path": getattr(parsed, "src_path", None),
+            "temp_path": getattr(parsed, "temp_path", None),
+            "actual_size": getattr(parsed, "actual_size", len(payload)),
+            "payload": bytes(payload),
+            "flags": getattr(parsed, "unknown_short", None),
+            "is_link": getattr(parsed, "is_link", None),
+            "oletools_fallback": True,
+        }
+    except Exception:
+        return None
+
+
+def _decode_native(data: bytes, *, ansi_encoding: str | None, package: bool) -> dict[str, Any]:
+    try:
+        return parse_ole10native(data, ansi_encoding=ansi_encoding, package=package)
+    except Exception as primary:
+        fallback = _native_with_oletools(data, package=package)
+        if fallback is not None:
+            if ansi_encoding:
+                for key in ("filename", "source_path", "temp_path"):
+                    raw = getattr(fallback.get(key), "encode", lambda *_: b"")("latin-1", "ignore")
+                    if not fallback.get(key) and raw:
+                        try:
+                            fallback[key] = raw.decode(ansi_encoding)
+                        except (LookupError, UnicodeDecodeError):
+                            pass
+            return fallback
+        raise primary
+
+
+def _property_sets(ole: Any, stream_paths: list[list[str]], errors: list[str]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for path in stream_paths:
+        name = path[-1] if path else ""
+        if not name.startswith("\\x05"):
+            continue
+        try:
+            props = ole.getproperties(path, convert_time=True)
+            result["/".join(path)] = {str(key): value for key, value in props.items()}
+        except Exception as exc:
+            errors.append(f"property set {'/'.join(path)}: {exc}")
+    return result
+
+
+def _path_index(paths: list[list[str]]) -> dict[tuple[str, ...], tuple[str, ...]]:
+    return {tuple(part.casefold() for part in path): tuple(path) for path in paths}
+
+
+def parse_ole(
+    raw: bytes,
+    *,
+    registry=None,
+    ansi_encoding: str | None = None,
+    include_stream_blobs: bool = True,
+) -> OleParseResult:
+    """Parse a CFB file or classify an embedded file without losing its bytes.
+
+    CFB directory/FAT/MiniFAT handling is delegated to the established olefile
+    implementation.  Standard OLE streams are decoded here; unrecognized
+    application streams are retained as raw records.
+    """
+    raw = bytes(raw)
+    signature = detect_signature(raw)
+    if not raw.startswith(CFB_MAGIC):
+        if signature:
+            return OleParseResult(
+                raw, "EMBEDDED_FILE", False, "not_ole",
+                format_id=signature.format_id, payload_blob=raw,
+                metadata={"signature_extension": signature.extension},
+            )
+        return OleParseResult(raw, "UNKNOWN", False, "opaque_file")
+
+    try:
+        container_info = _cfb_header(raw)
+    except Exception as exc:
+        return OleParseResult(raw, "OLE", True, "invalid_ole", errors=[str(exc)])
+
+    try:
+        import olefile
+    except ImportError:
+        return OleParseResult(
+            raw, "OLE_COMPOUND_FILE", True, "opaque",
+            format_id="cfb", container_info=container_info,
+            errors=["Install olefile (pip install olecore-xlsx[ole]) to read CFB streams"],
+        )
+
+    errors: list[str] = []
+    streams: list[StreamRecord] = []
+    storages: list[StorageRecord] = []
+    stream_data: dict[tuple[str, ...], bytes] = {}
+    stream_paths: list[list[str]] = []
+    storage_paths: list[list[str]] = []
+    metadata: dict[str, Any] = {}
+
     try:
         with olefile.OleFileIO(io.BytesIO(raw)) as ole:
-            for path in ole.listdir(streams=True,storages=False):
-                key=tuple(path)
+            stream_paths = ole.listdir(streams=True, storages=False)
+            storage_paths = ole.listdir(streams=False, storages=True)
+            for path in stream_paths:
+                key = tuple(path)
                 try:
-                    data=ole.openstream(path).read(); data_by_path[key]=data
-                    streams.append(StreamRecord(key,len(data),data if include_stream_blobs else None))
-                except Exception as exc: errors.append(f"{'/'.join(path)}: {exc}")
-        if registry is not None:
-            for spec in registry.formats:
-                data=data_by_path.get(tuple(spec.stream_path))
-                if data is None: continue
-                try:
-                    parsed=spec.schema.parse(data)
-                    if any(_field(parsed,k)!=v for k,v in spec.required_values.items()): continue
-                    def text_field(fields):
-                        for f in fields:
-                            value=_field(parsed,f.path)
-                            if value is None: continue
-                            if isinstance(value,bytes):
-                                try: value=value.decode(f.encoding or ansi_encoding) if (f.encoding or ansi_encoding) else None
-                                except UnicodeDecodeError: value=None
-                            if isinstance(value,str): return value.rstrip("\x00")
-                        return None
-                    payload=_field(parsed,spec.payload_field) if spec.payload_field else None
-                    if not isinstance(payload,bytes): payload=None
-                    parsed_by_format[spec.format_id]={"payload":payload,"name":text_field(spec.name_fields),
-                        "text":text_field(spec.text_fields),"priority":spec.priority}
-                except Exception: continue
-            for decoder in registry.decoders:
-                try:
-                    result=decoder.decode(data_by_path,parsed_by_format)
-                    if result is not None:
-                        parsed_by_format[result.format_id]={"payload":result.payload,"name":result.name,
-                            "text":result.text,"priority":decoder.priority}
-                except Exception as exc: errors.append(f"decoder {decoder.format_id}: {exc}")
-        valid=[(k,v) for k,v in parsed_by_format.items() if v.get("payload") is not None]
-        if len(valid)==1:
-            fmt,item=valid[0]
-            return OleParseResult(raw,"OLE",True,"decoded",item.get("name"),item.get("text"),fmt,item["payload"],streams,errors)
-        status="ambiguous" if len(valid)>1 else "opaque"
-        return OleParseResult(raw,"OLE",True,status,streams=streams,errors=errors)
-    except Exception as exc: return OleParseResult(raw,"OLE",True,"invalid_ole",streams=streams,errors=errors+[str(exc)])
+                    data = ole.openstream(path).read()
+                    stream_data[key] = data
+                    streams.append(StreamRecord(
+                        key, len(data), data if include_stream_blobs else None,
+                        clsid=_safe_call(ole, "getclsid", path),
+                        modified=_to_datetime(_safe_call(ole, "getmtime", path)),
+                    ))
+                except Exception as exc:
+                    errors.append(f"stream {'/'.join(path)}: {exc}")
+                    streams.append(StreamRecord(key, 0, None, parse_error=str(exc)))
+
+            for path in storage_paths:
+                storages.append(StorageRecord(
+                    tuple(path),
+                    clsid=_safe_call(ole, "getclsid", path),
+                    modified=_to_datetime(_safe_call(ole, "getmtime", path)),
+                ))
+
+            metadata["property_sets"] = _property_sets(ole, stream_paths, errors)
+            metadata["parsing_issues"] = [
+                {"type": getattr(kind, "__name__", str(kind)), "message": str(message)}
+                for kind, message in getattr(ole, "parsing_issues", [])
+            ]
+
+            by_lower = _path_index(stream_paths)
+            storage_keys = {tuple(p) for p in storage_paths}
+            # A root-level object is valid too (for small OLE1 compatibility files).
+            candidate_storage_paths: set[tuple[str, ...]] = {()}
+            candidate_storage_paths.update(storage_keys)
+            candidate_storage_paths.update(tuple(p[:-1]) for p in stream_paths if p)
+
+            objects: list[OleEmbeddedObject] = []
+            for storage in sorted(candidate_storage_paths, key=lambda p: (len(p), p)):
+                def get_stream(name: str) -> tuple[tuple[str, ...], bytes] | None:
+                    actual = by_lower.get(tuple(part.casefold() for part in storage + (name,)))
+                    return (actual, stream_data[actual]) if actual in stream_data else None
+
+                comp_item = get_stream(_COMP_OBJ)
+                ole_item = get_stream(_OLE_STREAM)
+                comp_fields = None
+                ole_fields = None
+                if comp_item:
+                    try:
+                        comp_fields = parse_comp_obj(comp_item[1], ansi_encoding=ansi_encoding)
+                    except Exception as exc:
+                        errors.append(f"CompObj {'/'.join(comp_item[0])}: {exc}")
+                if ole_item:
+                    try:
+                        ole_fields = parse_ole_stream(ole_item[1])
+                    except Exception as exc:
+                        errors.append(f"OLEStream {'/'.join(ole_item[0])}: {exc}")
+
+                presentations: list[dict[str, Any]] = []
+                prefix = tuple(part.casefold() for part in storage)
+                for actual_path, data in stream_data.items():
+                    if tuple(part.casefold() for part in actual_path[:-1]) != prefix:
+                        continue
+                    base = actual_path[-1].casefold()
+                    if base.startswith("\\x02olepres") and len(base) == len("\\x02olepres") + 3 and base[-3:].isdigit():
+                        try:
+                            presentation = parse_ole_presentation(data, ansi_encoding=ansi_encoding)
+                            presentation["stream_path"] = actual_path
+                            presentations.append(presentation)
+                        except Exception as exc:
+                            errors.append(f"OLEPresentation {'/'.join(actual_path)}: {exc}")
+                            presentations.append({"stream_path": actual_path, "parse_error": str(exc), "raw": data})
+
+                native_items = []
+                for actual_path, data in stream_data.items():
+                    if tuple(part.casefold() for part in actual_path[:-1]) != prefix:
+                        continue
+                    native_name = actual_path[-1].casefold()
+                    if native_name not in _NATIVE_NAMES:
+                        continue
+                    package = native_name == "package"
+                    try:
+                        decoded = _decode_native(data, ansi_encoding=ansi_encoding, package=package)
+                        native_items.append((actual_path, decoded))
+                    except Exception as exc:
+                        errors.append(f"native stream {'/'.join(actual_path)}: {exc}")
+                        native_items.append((actual_path, {"parse_error": str(exc), "raw": data}))
+
+                has_ole_metadata = bool(comp_item or ole_item or presentations)
+                if not native_items and not has_ole_metadata:
+                    continue
+
+                for native_path, native in native_items:
+                    payload = native.get("payload")
+                    if not isinstance(payload, bytes):
+                        payload = None
+                    payload_sig = detect_signature(payload) if payload is not None else None
+                    comp_name = (comp_fields or {}).get("unicode_user_type") or (comp_fields or {}).get("ansi_user_type")
+                    name = native.get("filename") or comp_name
+                    text_value = comp_name
+                    fields = {
+                        "comp_obj": comp_fields,
+                        "ole_stream": ole_fields,
+                        "native_stream": {k: v for k, v in native.items() if k != "payload"},
+                        "presentation_count": len(presentations),
+                        "native_stream_path": native_path,
+                    }
+                    objects.append(OleEmbeddedObject(
+                        storage_path=storage, name=name, text=text_value,
+                        payload_blob=payload,
+                        format_id=payload_sig.format_id if payload_sig else ("ole10native" if payload is not None else None),
+                        status="decoded" if payload is not None else "invalid_native_stream",
+                        native_stream_path=native_path,
+                        fields=fields,
+                        presentations=presentations,
+                    ))
+
+                if not native_items and has_ole_metadata:
+                    comp_name = (comp_fields or {}).get("unicode_user_type") or (comp_fields or {}).get("ansi_user_type")
+                    objects.append(OleEmbeddedObject(
+                        storage_path=storage, name=comp_name, text=comp_name,
+                        format_id="ole_storage_object", status="structured_no_payload",
+                        fields={"comp_obj": comp_fields, "ole_stream": ole_fields},
+                        presentations=presentations,
+                    ))
+
+            metadata["storage_count"] = len(storages)
+            metadata["stream_count"] = len(streams)
+            metadata["embedded_object_count"] = len(objects)
+            payload_objects = [obj for obj in objects if obj.payload_blob is not None]
+            if len(payload_objects) == 1:
+                only = payload_objects[0]
+                status = "decoded"
+                payload_blob = only.payload_blob
+                declared_name, text_value, format_id = only.name, only.text, only.format_id
+            elif len(payload_objects) > 1:
+                status, payload_blob, declared_name, text_value, format_id = (
+                    "multiple_payloads", None, None, None, "cfb"
+                )
+            elif objects:
+                status, payload_blob, declared_name, text_value, format_id = (
+                    "structured", None, objects[0].name, objects[0].text, "cfb"
+                )
+            else:
+                status, payload_blob, declared_name, text_value, format_id = (
+                    "opaque", None, None, None, "cfb"
+                )
+
+            return OleParseResult(
+                raw, "OLE_COMPOUND_FILE", True, status,
+                declared_name=declared_name, text=text_value,
+                format_id=format_id, payload_blob=payload_blob,
+                streams=streams, errors=errors, storages=storages,
+                objects=objects, metadata=metadata,
+                container_info=container_info,
+            )
+    except Exception as exc:
+        return OleParseResult(
+            raw, "OLE_COMPOUND_FILE", True, "invalid_ole",
+            format_id="cfb", streams=streams, storages=storages,
+            errors=errors + [str(exc)], container_info=container_info,
+        )
