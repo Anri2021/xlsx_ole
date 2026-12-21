@@ -42,6 +42,7 @@ class StorageRecord:
 @dataclass
 class OleEmbeddedObject:
     storage_path: tuple[str, ...]
+    raw_blob: bytes | None = None
     name: str | None = None
     text: str | None = None
     payload_blob: bytes | None = None
