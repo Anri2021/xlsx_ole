@@ -79,11 +79,6 @@ class CfbpyCompoundFileBuilder(CompoundFileBuilder):
         with tempfile.TemporaryDirectory(prefix="olecore-cfb-") as temporary:
             root = Path(temporary) / "source"
             root.mkdir()
-            for folded_path, data in expected.items():
-                # The original spelling is retained in this separate map.
-                original = next(
-                    tuple(key.split("/")) for key in []
-                ) if False else None
             for raw_path, raw_data in streams.items():
                 if isinstance(raw_path, str):
                     parts = [part for part in raw_path.replace(chr(92), "/").split("/") if part]
