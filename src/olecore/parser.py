@@ -118,6 +118,69 @@ def _path_index(paths: list[list[str]]) -> dict[tuple[str, ...], tuple[str, ...]
     return {tuple(part.casefold() for part in path): tuple(path) for path in paths}
 
 
+
+def _value_at(value: Any, dotted_path: str) -> Any:
+    for part in dotted_path.split("."):
+        value = value.get(part) if isinstance(value, dict) else getattr(value, part, None)
+    return value
+
+
+def _run_registry(registry: Any, streams: dict[tuple[str, ...], bytes], ansi_encoding: str | None, errors: list[str]):
+    """Run opt-in schemas and custom decoders for application-specific streams."""
+    if registry is None:
+        return {}
+    parsed_by_format: dict[str, dict[str, Any]] = {}
+    for spec in getattr(registry, "formats", ()):
+        data = streams.get(tuple(spec.stream_path))
+        if data is None:
+            continue
+        try:
+            parsed = spec.schema.parse(data)
+            if any(_value_at(parsed, key) != expected for key, expected in spec.required_values.items()):
+                continue
+
+            def pick(fields):
+                for field_spec in fields:
+                    value = _value_at(parsed, field_spec.path)
+                    if isinstance(value, bytes):
+                        encoding = field_spec.encoding or ansi_encoding
+                        if not encoding:
+                            continue
+                        try:
+                            value = value.decode(encoding).rstrip("\\x00")
+                        except (LookupError, UnicodeDecodeError):
+                            continue
+                    if isinstance(value, str):
+                        return value.rstrip("\\x00")
+                return None
+
+            payload = _value_at(parsed, spec.payload_field) if spec.payload_field else None
+            parsed_by_format[spec.format_id] = {
+                "payload": payload if isinstance(payload, bytes) else None,
+                "name": pick(spec.name_fields),
+                "text": pick(spec.text_fields),
+                "priority": spec.priority,
+            }
+        except Exception as exc:
+            errors.append(f"registered format {spec.format_id}: {exc}")
+    for decoder in getattr(registry, "decoders", ()):
+        try:
+            item = decoder.decode(streams, parsed_by_format)
+            if item is not None:
+                parsed_by_format[item.format_id] = {
+                    "payload": item.payload,
+                    "name": item.name,
+                    "text": item.text,
+                    "fields": item.fields,
+                    "priority": getattr(decoder, "priority", 0),
+                }
+        except Exception as exc:
+            errors.append(
+                f"registered decoder {getattr(decoder, 'format_id', type(decoder).__name__)}: {exc}"
+            )
+    return parsed_by_format
+
+
 def parse_ole(
     raw: bytes,
     *,
