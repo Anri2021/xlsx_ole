@@ -205,6 +205,11 @@ def parse_ole(
     implementation.  Standard OLE streams are decoded here; unrecognized
     application streams are retained as raw records.
     """
+    if isinstance(raw, (str, bytes)) and isinstance(raw, str):
+        from pathlib import Path
+        raw = Path(raw).read_bytes()
+    elif hasattr(raw, "read"):
+        raw = raw.read()
     raw = bytes(raw)
     signature = detect_signature(raw)
     if not raw.startswith(CFB_MAGIC):
@@ -385,8 +390,8 @@ def parse_ole(
                         "native_stream_path": native_path,
                     }
                     objects.append(OleEmbeddedObject(
-                        storage_path=storage, name=name, text=text_value,
-                        payload_blob=payload,
+                        storage_path=storage, raw_blob=stream_data.get(tuple(native_path)),
+                        name=name, text=text_value, payload_blob=payload,
                         format_id=payload_sig.format_id if payload_sig else ("ole10native" if payload is not None else None),
                         status="decoded" if payload is not None else "invalid_native_stream",
                         native_stream_path=native_path,
@@ -397,7 +402,9 @@ def parse_ole(
                 if not native_items and has_ole_metadata:
                     comp_name = (comp_fields or {}).get("unicode_user_type") or (comp_fields or {}).get("ansi_user_type")
                     objects.append(OleEmbeddedObject(
-                        storage_path=storage, name=comp_name, text=comp_name,
+                        storage_path=storage,
+                        raw_blob=(ole_item[1] if ole_item else (comp_item[1] if comp_item else None)),
+                        name=comp_name, text=comp_name,
                         format_id="ole_storage_object", status="structured_no_payload",
                         fields={"comp_obj": comp_fields, "ole_stream": ole_fields},
                         presentations=presentations,
