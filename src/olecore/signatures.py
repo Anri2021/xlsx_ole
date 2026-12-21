@@ -55,7 +55,7 @@ DEFAULT_SIGNATURES = SignatureRegistry([
     SignatureSpec("tiff", bytes.fromhex("49492A00"), extension=".tif"),
     SignatureSpec("tiff", bytes.fromhex("4D4D002A"), extension=".tif"),
     SignatureSpec("bmp", b"BM", extension=".bmp"),
-    SignatureSpec("webp", b"RIFF", extension=".webp"),
+    SignatureSpec("webp", b"WEBP", offset=8, extension=".webp"),
     SignatureSpec("zip", bytes.fromhex("504B0304"), extension=".zip"),
     SignatureSpec("zip", bytes.fromhex("504B0506"), extension=".zip"),
     SignatureSpec("zip", bytes.fromhex("504B0708"), extension=".zip"),
