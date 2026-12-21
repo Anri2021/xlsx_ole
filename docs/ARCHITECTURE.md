@@ -58,3 +58,25 @@ CfbpyCompoundFileBuilder is an optional adapter for creating a new CFB v3 file f
 - Unknown values remain None / opaque, not guessed.
 - An XLSX relationship, a CFB signature and a detected embedded payload type are separate facts.
 - Never execute embedded documents, scripts or macros.
+
+## 7. High-level document decoders
+
+`document_formats.py` adds a common `parse_document()` entry point and a shared `DocumentParseResult` / `DocumentRecord` model.
+
+- MSG uses `extract-msg` for message properties, text/HTML/RTF bodies and attachment bytes. Embedded messages are identified as nested records.
+- BIFF/XLS uses `xlrd` for BIFF workbook metadata, sheet layout, cell values and cell types. Bounded defaults cap returned values at 100,000 rows and 2,000,000 cells per sheet; truncation is represented in each sheet record. VBA and embedded OLE remain separate decoders because xlrd does not parse them.
+- VBA uses `oletools.olevba.VBA_Parser` to detect projects, extract/decompress module source and return static analysis findings. Macro code is never executed. oletools documents format-specific detection limits, including older PowerPoint files.
+- MSI uses `msiinfo` from the system-level `msitools` package to enumerate tables and streams, export table data and extract stream bytes. If the optional `pymsi` CLI is installed, its JSON static-analysis command is also invoked. MSI custom actions are inspected, not run.
+
+The one-call dispatcher uses explicit CFB directory markers or OpenXML package entries for automatic detection. A filename extension is only used as a fallback hint when structural detection is inconclusive. Callers can force a decoder with `parse_document(source, format_id="msg")`.
+
+The adapter returns the entire input `raw_blob` even when the format library only decodes a subset of the document. Unknown formats remain opaque. Each adapter uses the most specific installed format library rather than reimplementing the document format in the CFB core.
+
+## 8. Format coverage and intentional limits
+
+- MSG: message envelope/properties and supported attachment classes are decoded through extract-msg. Embedded-message attachments are represented as nested records; their original CFB bytes remain available from the base container layer.
+- MSI: table and stream interpretation is delegated to msitools. The optional pymsi analysis is static; custom actions are not invoked and installer state is not simulated. The MSI backend requires the external `msiinfo` executable (pip installation alone is not sufficient).
+- BIFF: xlrd supports historical .xls BIFF workbooks, not modern XLSX. Charts, pictures, VBA modules and embedded objects are not extracted by xlrd; those use the OLE/VBA/XLSX layers.
+- VBA: olevba supports documented Office, OpenXML and related formats, but its own documentation notes known gaps for certain older PowerPoint VBA layouts. A "no macros" result therefore describes what the selected parser could detect, not a proof that every proprietary container was searched.
+
+No adapter executes file content, VBA, MSI CustomActions or embedded applications.
