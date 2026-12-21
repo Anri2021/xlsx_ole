@@ -14,17 +14,17 @@ from olecore.ole_structures import (
 
 
 def _lp_unicode(value: str) -> bytes:
-    raw = (value + "\\x00").encode("utf-16le")
-    return struct.pack("<I", len(raw) // 2) + raw + (b"\\x00" * ((-len(raw)) % 4))
+    raw = (value + "\x00").encode("utf-16le")
+    return struct.pack("<I", len(raw) // 2) + raw + (b"\x00" * ((-len(raw)) % 4))
 
 
 def _native(payload: bytes, *, package: bool = False) -> bytes:
     body = (
         struct.pack("<H", 2)
-        + b"file.bin\\x00"
-        + b"source\\x00"
+        + b"file.bin\x00"
+        + b"source\x00"
         + struct.pack("<II", 0, 0)
-        + b"temp\\x00"
+        + b"temp\x00"
         + struct.pack("<I", len(payload))
         + payload
     )
@@ -32,19 +32,19 @@ def _native(payload: bytes, *, package: bool = False) -> bytes:
 
 
 def test_compobj_reads_ansi_without_guessing_code_page():
-    raw = b"\\x00" * 28 + struct.pack("<I", 6) + b"Excel\\x00" + struct.pack("<I", 0)
+    raw = b"\x00" * 28 + struct.pack("<I", 6) + b"Excel\x00" + struct.pack("<I", 0)
     result = parse_comp_obj(raw)
-    assert result["ansi_user_type_raw"] == b"Excel\\x00"
+    assert result["ansi_user_type_raw"] == b"Excel\x00"
     assert result["ansi_user_type"] is None
     assert result["unicode_user_type"] is None
 
 
 def test_compobj_reads_unicode_extension():
     raw = (
-        b"\\x00" * 28
-        + struct.pack("<I", 1) + b"\\x00"
+        b"\x00" * 28
+        + struct.pack("<I", 1) + b"\x00"
         + struct.pack("<I", 0)
-        + struct.pack("<I", 1) + b"\\x00"
+        + struct.pack("<I", 1) + b"\x00"
         + struct.pack("<I", 0x71B239F4)
         + _lp_unicode("Excel Worksheet")
         + struct.pack("<I", 0)
@@ -63,7 +63,7 @@ def test_ole10native_extracts_native_payload_and_declared_size():
 
 
 def test_ole10native_package_variant():
-    payload = b"PK\\x03\\x04zip data"
+    payload = b"PK\x03\x04zip data"
     result = parse_ole10native(_native(payload, package=True), package=True)
     assert result["payload"] == payload
     assert result["is_package_variant"] is True
@@ -91,7 +91,7 @@ def test_ole_stream_reads_link_monikers_clsid_and_filetimes():
         + struct.pack("<I", 0xFFFFFFFF) + object_clsid.bytes_le
         + _lp_unicode("")
         + struct.pack("<I", 0xFFFFFFFF)
-        + b"\\x00" * 24
+        + b"\x00" * 24
     )
     result = parse_ole_stream(data)
     assert result["is_link"] is True
@@ -120,9 +120,9 @@ def test_ole_presentation_reads_payload_and_standard_clipboard_format():
     "parser,data",
     [
         (parse_comp_obj, b"short"),
-        (parse_ole10native, b"\\x00"),
-        (parse_ole_stream, b"\\x00" * 19),
-        (parse_ole_presentation, b"\\x00" * 8),
+        (parse_ole10native, b"\x00"),
+        (parse_ole_stream, b"\x00" * 19),
+        (parse_ole_presentation, b"\x00" * 8),
     ],
 )
 def test_truncated_structures_fail_safely(parser, data):
