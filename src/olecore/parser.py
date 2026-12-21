@@ -70,7 +70,7 @@ def _to_datetime(value: Any) -> datetime | None:
     return None
 
 
-def _native_with_oletools(data: bytes, *, package: bool) -> dict[str, Any] | None:
+def _native_with_oletools(data: bytes, *, package: bool, ansi_encoding: str | None) -> dict[str, Any] | None:
     """Use oletools as a compatibility fallback for uncommon native-stream variants."""
     try:
         from oletools.oleobj import OleNativeStream
@@ -83,7 +83,7 @@ def _native_with_oletools(data: bytes, *, package: bool) -> dict[str, Any] | Non
                 if ansi_encoding is None:
                     return None, value
                 try:
-                    return value.rstrip(b"\\x00").decode(ansi_encoding), value
+                    return value.rstrip(b"\x00").decode(ansi_encoding), value
                 except (LookupError, UnicodeDecodeError):
                     return None, value
             return (value if isinstance(value, str) else None), None
@@ -115,7 +115,7 @@ def _decode_native(data: bytes, *, ansi_encoding: str | None, package: bool) -> 
         except Exception as exc:
             failures.append(exc)
     for variant in (package, not package):
-        fallback = _native_with_oletools(data, package=variant)
+        fallback = _native_with_oletools(data, package=variant, ansi_encoding=ansi_encoding)
         if fallback is not None:
             fallback["variant_attempted"] = variant
             return fallback
