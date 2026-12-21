@@ -32,6 +32,14 @@ def _cfb_header(raw: bytes) -> dict[str, Any]:
         raise ValueError("invalid CFB byte order or sector shifts")
     if major not in (3, 4) or (major == 3 and sector_shift != 9) or (major == 4 and sector_shift != 12):
         raise ValueError("CFB major version and sector size are inconsistent")
+    directory_sector_count = struct.unpack_from("<I", raw, 40)[0]
+    mini_stream_cutoff = struct.unpack_from("<I", raw, 56)[0]
+    if major == 3 and directory_sector_count != 0:
+        raise ValueError("CFB v3 directory sector count must be zero")
+    if mini_stream_cutoff != 4096:
+        raise ValueError("CFB mini stream cutoff must be 4096 bytes")
+    if raw[34:40] != b"\x00" * 6:
+        raise ValueError("CFB reserved header bytes must be zero")
     return {
         "signature": raw[:8],
         "header_clsid": raw[8:24],
@@ -42,9 +50,13 @@ def _cfb_header(raw: bytes) -> dict[str, Any]:
         "mini_sector_size": 1 << mini_shift,
         "directory_sector_count": struct.unpack_from("<I", raw, 40)[0],
         "fat_sector_count": struct.unpack_from("<I", raw, 44)[0],
+        "first_directory_sector": struct.unpack_from("<I", raw, 48)[0],
+        "transaction_signature": struct.unpack_from("<I", raw, 52)[0],
         "mini_stream_cutoff": struct.unpack_from("<I", raw, 56)[0],
+        "first_mini_fat_sector": struct.unpack_from("<I", raw, 60)[0],
         "mini_fat_sector_count": struct.unpack_from("<I", raw, 64)[0],
-        "difat_sector_count": struct.unpack_from("<I", raw, 68)[0],
+        "first_difat_sector": struct.unpack_from("<I", raw, 68)[0],
+        "difat_sector_count": struct.unpack_from("<I", raw, 72)[0],
     }
 
 
@@ -76,7 +88,7 @@ def _native_with_oletools(data: bytes, *, package: bool, ansi_encoding: str | No
         from oletools.oleobj import OleNativeStream
         parsed = OleNativeStream(data, package=package)
         payload = getattr(parsed, "data", None)
-        if payload is None:
+        if payload is None and not getattr(parsed, "is_link", False):
             return None
         def decode_field(value):
             if isinstance(value, bytes):
@@ -96,7 +108,7 @@ def _native_with_oletools(data: bytes, *, package: bool, ansi_encoding: str | No
             "source_path": source_path, "source_path_raw": source_raw,
             "temp_path": temp_path, "temp_path_raw": temp_raw,
             "actual_size": getattr(parsed, "actual_size", len(payload)),
-            "payload": bytes(payload),
+            "payload": bytes(payload) if payload is not None else None,
             "flags": getattr(parsed, "unknown_short", None),
             "is_link": getattr(parsed, "is_link", None),
             "oletools_fallback": True,
@@ -220,11 +232,6 @@ def parse_ole(
     implementation.  Standard OLE streams are decoded here; unrecognized
     application streams are retained as raw records.
     """
-    if isinstance(raw, (str, bytes)) and isinstance(raw, str):
-        from pathlib import Path
-        raw = Path(raw).read_bytes()
-    elif hasattr(raw, "read"):
-        raw = raw.read()
     if isinstance(raw, str):
         from pathlib import Path
         raw = Path(raw).read_bytes()
