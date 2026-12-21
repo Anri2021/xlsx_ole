@@ -32,6 +32,7 @@ def parse_ole1_object(raw, *, ansi_encoding: str | None = None) -> OleParseResul
     else:
         class_name = None
 
+    filename_raw = None
     payload = native
     declared_name = None
     package_fields = {}
@@ -43,16 +44,18 @@ def parse_ole1_object(raw, *, ansi_encoding: str | None = None) -> OleParseResul
         try:
             package = oleobj.OleNativeStream(bindata=native, package=True)
             payload = bytes(package.data) if package.data is not None else None
-            filename = getattr(package, "filename", None)
-            if isinstance(filename, bytes) and ansi_encoding:
+            filename_raw = getattr(package, "filename", None)
+            filename = filename_raw if isinstance(filename_raw, str) else None
+            if isinstance(filename_raw, bytes) and ansi_encoding:
                 try:
-                    filename = filename.decode(ansi_encoding)
+                    filename = filename_raw.rstrip(b"\x00").decode(ansi_encoding)
                 except (LookupError, UnicodeDecodeError):
                     filename = None
-            declared_name = filename if isinstance(filename, str) else None
+            declared_name = filename
             package_fields = {
-                "source_path": getattr(package, "src_path", None),
-                "temp_path": getattr(package, "temp_path", None),
+                "filename_raw": filename_raw,
+                "source_path_raw": getattr(package, "src_path", None),
+                "temp_path_raw": getattr(package, "temp_path", None),
             }
         except Exception as exc:
             package_fields = {"package_parse_error": str(exc)}
