@@ -35,7 +35,7 @@ def _lp_ansi(data: bytes, offset: int, encoding: str | None) -> tuple[bytes, str
     value = None
     if encoding is not None:
         try:
-            value = raw.rstrip(b"\\x00").decode(encoding)
+            value = raw.rstrip(b"\x00").decode(encoding)
         except (LookupError, UnicodeDecodeError):
             value = None
     return raw, value, offset, length
@@ -49,7 +49,7 @@ def _lp_unicode(data: bytes, offset: int) -> tuple[str | None, int, int]:
     raw = data[offset:offset + byte_count]
     offset += byte_count
     # MS-OLEDS length is in UTF-16 code units and includes the terminating NUL.
-    value = raw.decode("utf-16le", errors="strict").rstrip("\\x00") if raw else None
+    value = raw.decode("utf-16le", errors="strict").rstrip("\x00") if raw else None
     padding = (-byte_count) % 4
     if padding > len(data) - offset:
         raise OleStructureError("Unicode string padding exceeds stream bounds")
@@ -73,7 +73,7 @@ def _clipboard_ansi(data: bytes, offset: int, encoding: str | None, *, max_lengt
     result["raw"] = raw
     if encoding is not None:
         try:
-            result["format_name"] = raw.rstrip(b"\\x00").decode(encoding)
+            result["format_name"] = raw.rstrip(b"\x00").decode(encoding)
         except (LookupError, UnicodeDecodeError):
             pass
     return result, offset
@@ -142,7 +142,7 @@ def parse_comp_obj(data: bytes, *, ansi_encoding: str | None = None) -> dict[str
 
 
 def _cstring(data: bytes, offset: int) -> tuple[bytes, int]:
-    end = data.find(b"\\x00", offset)
+    end = data.find(b"\x00", offset)
     if end < 0:
         raise OleStructureError("unterminated OLE native string")
     return data[offset:end], end + 1
