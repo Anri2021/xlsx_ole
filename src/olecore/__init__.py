@@ -44,5 +44,6 @@ __all__ = [
     "SignatureRegistry", "SignatureSpec", "detect_signature",
     "FieldSpec", "OleFormatRegistry", "PayloadDecoder", "StreamFormatSpec",
     "make_default_registry", "parse_stream", "build_stream", "CompoundFileBuilder", "CfbpyCompoundFileBuilder",
-    "OleFileStreamPatcher", "build_compound_file", "patch_compound_file",\n    "ConversionReport", "convert_xlsx_to_duckdb",
+    "OleFileStreamPatcher", "build_compound_file", "patch_compound_file",
+    "ConversionReport", "convert_xlsx_to_duckdb",
 ]
