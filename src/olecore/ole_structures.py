@@ -198,7 +198,7 @@ def parse_ole10native(
         "is_package_variant": package,
     }
     if declared_size is not None:
-        out["declared_size_matches"] = declared_size in (actual_size, len(data) - 4)
+        out["declared_size_matches"] = declared_size == len(data) - 4
     return out
 
 
