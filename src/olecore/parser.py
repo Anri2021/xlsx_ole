@@ -137,8 +137,12 @@ def _run_registry(registry: Any, streams: dict[tuple[str, ...], bytes], ansi_enc
     if registry is None:
         return {}
     parsed_by_format: dict[str, dict[str, Any]] = {}
+    streams_casefold = {
+        tuple(part.casefold() for part in path): value
+        for path, value in streams.items()
+    }
     for spec in getattr(registry, "formats", ()):
-        data = streams.get(tuple(spec.stream_path))
+        data = streams_casefold.get(tuple(part.casefold() for part in spec.stream_path))
         if data is None:
             continue
         try:
@@ -242,8 +246,14 @@ def parse_ole(
             storage_paths = ole.listdir(streams=False, storages=True)
             root_entry = getattr(ole, "root", None)
             root_clsid = getattr(root_entry, "clsid", None) if root_entry is not None else None
-            root_ctime = _safe_call(root_entry, "getctime", []) if root_entry is not None else None
-            root_mtime = _safe_call(root_entry, "getmtime", []) if root_entry is not None else None
+            try:
+                root_ctime = root_entry.getctime() if root_entry is not None else None
+            except Exception:
+                root_ctime = None
+            try:
+                root_mtime = root_entry.getmtime() if root_entry is not None else None
+            except Exception:
+                root_mtime = None
             storages.append(StorageRecord((), clsid=root_clsid, modified=_to_datetime(root_mtime)))
             metadata["root_storage"] = {
                 "clsid": root_clsid,
