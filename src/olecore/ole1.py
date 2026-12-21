@@ -37,7 +37,7 @@ def parse_ole1_object(raw, *, ansi_encoding: str | None = None) -> OleParseResul
     package_fields = {}
     is_package = bool(
         isinstance(class_raw, bytes)
-        and class_raw.rstrip(b"\\x00").casefold() == b"package"
+        and class_raw.rstrip(b"\\x00").lower() == b"package"
     )
     if is_package and native is not None:
         try:
