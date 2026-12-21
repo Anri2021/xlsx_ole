@@ -357,7 +357,7 @@ def parse_ole_presentation(data: bytes, *, ansi_encoding: str | None = None) -> 
             for index in range(toc_count):
                 toc_clip, offset = _clipboard_ansi(data, offset, ansi_encoding, max_length=0x201)
                 device_size, offset = _u32(data, offset)
-                if device_size > len(data) - offset - 28:
+                if len(data) - offset < 32 + device_size:
                     raise OleStructureError(f"OLE presentation TOC entry {index} exceeds stream bounds")
                 aspect2, offset = _u32(data, offset)
                 lindex2, offset = _u32(data, offset)
