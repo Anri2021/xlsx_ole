@@ -25,7 +25,7 @@ _OLE_STREAM = "\\x01ole"
 def _cfb_header(raw: bytes) -> dict[str, Any]:
     if len(raw) < 512:
         raise ValueError("CFB header is shorter than 512 bytes")
-    major, minor = struct.unpack_from("<HH", raw, 26)
+    minor, major = struct.unpack_from("<HH", raw, 24)
     byte_order, = struct.unpack_from("<H", raw, 28)
     sector_shift, mini_shift = struct.unpack_from("<HH", raw, 30)
     if byte_order != 0xFFFE or sector_shift not in (9, 12) or mini_shift != 6:
@@ -42,7 +42,7 @@ def _cfb_header(raw: bytes) -> dict[str, Any]:
         "fat_sector_count": struct.unpack_from("<I", raw, 44)[0],
         "mini_stream_cutoff": struct.unpack_from("<I", raw, 56)[0],
         "mini_fat_sector_count": struct.unpack_from("<I", raw, 64)[0],
-        "difat_sector_count": struct.unpack_from("<I", raw, 定68)[0],
+        "difat_sector_count": struct.unpack_from("<I", raw, 68)[0],
     }
 
 
@@ -96,14 +96,6 @@ def _decode_native(data: bytes, *, ansi_encoding: str | None, package: bool) -> 
     except Exception as primary:
         fallback = _native_with_oletools(data, package=package)
         if fallback is not None:
-            if ansi_encoding:
-                for key in ("filename", "source_path", "temp_path"):
-                    raw = getattr(fallback.get(key), "encode", lambda *_: b"")("latin-1", "ignore")
-                    if not fallback.get(key) and raw:
-                        try:
-                            fallback[key] = raw.decode(ansi_encoding)
-                        except (LookupError, UnicodeDecodeError):
-                            pass
             return fallback
         raise primary
 
