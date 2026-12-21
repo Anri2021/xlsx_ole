@@ -57,7 +57,7 @@ def _lp_unicode(data: bytes, offset: int) -> tuple[str | None, int, int]:
     return value, offset, chars
 
 
-def _clipboard_ansi(data: bytes, offset: int, encoding: str | None) -> tuple[dict[str, Any], int]:
+def _clipboard_ansi(data: bytes, offset: int, encoding: str | None, *, max_length: int = 0x190) -> tuple[dict[str, Any], int]:
     marker, offset = _u32(data, offset)
     result: dict[str, Any] = {"marker_or_length": marker, "format_id": None, "format_name": None, "raw": b""}
     if marker == 0:
@@ -66,7 +66,7 @@ def _clipboard_ansi(data: bytes, offset: int, encoding: str | None) -> tuple[dic
         value, offset = _u32(data, offset)
         result["format_id"] = value
         return result, offset
-    if marker > 0x190 or marker > len(data) - offset:
+    if marker > max_length or marker > len(data) - offset:
         raise OleStructureError("invalid ANSI clipboard-format length")
     raw = data[offset:offset + marker]
     offset += marker
@@ -202,28 +202,96 @@ def parse_ole10native(
     return out
 
 
-def parse_ole_stream(data: bytes) -> dict[str, Any]:
-    """Parse the fixed OLEStream header and retain its variable moniker tail.
+def _filetime(value: int) -> str | None:
+    if value == 0:
+        return None
+    from datetime import datetime, timedelta, timezone
+    try:
+        return (datetime(1601, 1, 1, tzinfo=timezone.utc) + timedelta(microseconds=value // 10)).isoformat()
+    except (OverflowError, ValueError):
+        return None
 
-    MonikerStream payloads are vendor/moniker-specific binary formats.  Their
-    bytes are retained exactly instead of being guessed or interpreted as a
-    filesystem path.
-    """
+
+def _moniker_record(data: bytes, offset: int, size_including_dword: int, label: str) -> tuple[dict[str, Any] | None, int]:
+    if size_including_dword == 0:
+        return None, offset
+    if size_including_dword < 4:
+        raise OleStructureError(f"{label} size is smaller than its DWORD size field")
+    payload_size = size_including_dword - 4
+    if payload_size > len(data) - offset:
+        raise OleStructureError(f"{label} exceeds OLEStream bounds")
+    raw = data[offset:offset + payload_size]
+    offset += payload_size
+    import uuid
+    clsid = str(uuid.UUID(bytes_le=raw[:16])) if len(raw) >= 16 else None
+    return {"raw": raw, "clsid": clsid, "stream_data": raw[16:] if clsid else raw}, offset
+
+
+def parse_ole_stream(data: bytes) -> dict[str, Any]:
+    """Parse the complete standard OLEStream envelope; moniker bytes stay opaque."""
     if len(data) < 20:
         raise OleStructureError("OLEStream is shorter than its 20-byte base header")
     version, flags, update, reserved, moniker_size = struct.unpack_from("<IIIII", data, 0)
-    if moniker_size > len(data) - 20:
-        raise OleStructureError("ReservedMonikerStreamSize exceeds stream bounds")
-    moniker = data[20:20 + moniker_size]
+    if version != 0x02000001:
+        raise OleStructureError(f"unsupported OLEStream version: 0x{version:08X}")
+    if reserved != 0:
+        raise OleStructureError("OLEStream Reserved1 must be zero")
+    offset = 20
+    moniker, offset = _moniker_record(data, offset, moniker_size, "ReservedMonikerStream")
+    linked = bool(flags & 0x00000001)
+    relative = absolute = None
+    if linked:
+        if offset + 4 > len(data):
+            raise OleStructureError("linked OLEStream is missing RelativeSourceMonikerStreamSize")
+        relative_size, offset = _u32(data, offset)
+        relative, offset = _moniker_record(data, offset, relative_size, "RelativeSourceMonikerStream")
+        if offset + 4 > len(data):
+            raise OleStructureError("linked OLEStream is missing AbsoluteSourceMonikerStreamSize")
+        absolute_size, offset = _u32(data, offset)
+        if absolute_size == 0:
+            raise OleStructureError("linked OLEStream requires an absolute moniker")
+        absolute, offset = _moniker_record(data, offset, absolute_size, "AbsoluteSourceMonikerStream")
+
+    import uuid
+    clsid = None
+    display_name = None
+    reserved2 = None
+    timestamps = {}
+    if offset < len(data):
+        marker, next_offset = _u32(data, offset)
+        if marker == 0xFFFFFFFF:
+            if next_offset + 16 > len(data):
+                raise OleStructureError("OLEStream CLSID is truncated")
+            clsid = str(uuid.UUID(bytes_le=data[next_offset:next_offset + 16]))
+            offset = next_offset + 16
+        # Otherwise the marker begins ReservedDisplayName.Length.
+        if offset < len(data):
+            display_name, offset, _ = _lp_unicode(data, offset)
+        if offset < len(data):
+            remaining = len(data) - offset
+            if remaining >= 28:
+                reserved2, offset = _u32(data, offset)
+                remaining = len(data) - offset
+            if remaining >= 24:
+                labels = ("local_update_time", "local_check_update_time", "remote_update_time")
+                for label in labels:
+                    ticks = struct.unpack_from("<Q", data, offset)[0]
+                    offset += 8
+                    timestamps[label] = {"filetime": ticks, "iso_utc": _filetime(ticks)}
     return {
         "version": version,
         "flags": flags,
-        "is_link": bool(flags & 0x00000001),
+        "is_link": linked,
         "link_update_option": update,
-        "reserved": reserved,
-        "reserved_moniker_stream_size": moniker_size,
+        "reserved1": reserved,
         "reserved_moniker_stream": moniker,
-        "trailing_raw": data[20 + moniker_size:],
+        "relative_source_moniker_stream": relative,
+        "absolute_source_moniker_stream": absolute,
+        "class_id": clsid,
+        "reserved_display_name": display_name,
+        "reserved2": reserved2,
+        "timestamps": timestamps,
+        "trailing_raw": data[offset:],
     }
 
 
@@ -236,12 +304,14 @@ CLIPBOARD_FORMATS = {
 
 
 def parse_ole_presentation(data: bytes, *, ansi_encoding: str | None = None) -> dict[str, Any]:
-    """Parse the common OLEPresentationStream envelope (MS-OLEDS 2.3.4)."""
-    clip, offset = _clipboard_ansi(data, 0, ansi_encoding)
+    """Parse OLEPresentationStream envelope and its optional presentation TOC."""
+    clip, offset = _clipboard_ansi(data, 0, ansi_encoding, max_length=0x201)
+    if clip.get("marker_or_length") == 0:
+        raise OleStructureError("OLE presentation clipboard format cannot be zero")
     target_size, offset = _u32(data, offset)
     if target_size < 4:
         raise OleStructureError("OLE presentation TargetDeviceSize is smaller than 4")
-    target_bytes = target_size - 4
+    target_bytes = 0 if target_size == 4 else target_size
     if target_bytes > len(data) - offset:
         raise OleStructureError("OLE presentation target device exceeds stream bounds")
     target_device = data[offset:offset + target_bytes]
@@ -257,7 +327,7 @@ def parse_ole_presentation(data: bytes, *, ansi_encoding: str | None = None) -> 
     payload = data[offset:offset + size]
     offset += size
     fmt = clip.get("format_id")
-    return {
+    result = {
         "clipboard_format": clip,
         "clipboard_format_standard_name": CLIPBOARD_FORMATS.get(fmt),
         "target_device_size": target_size,
@@ -265,10 +335,53 @@ def parse_ole_presentation(data: bytes, *, ansi_encoding: str | None = None) -> 
         "aspect": aspect,
         "lindex": lindex,
         "advf": advf,
-        "reserved": reserved,
+        "reserved1": reserved,
         "width": width,
         "height": height,
         "size": size,
         "data": payload,
-        "trailing_raw": data[offset:],
     }
+    if fmt == 3 and offset < len(data):
+        if len(data) - offset < 18:
+            raise OleStructureError("OLE presentation Reserved2 must contain 18 bytes")
+        result["reserved2"] = data[offset:offset + 18]
+        offset += 18
+    result["toc_entries"] = []
+    if len(data) - offset >= 4:
+        toc_signature, next_offset = _u32(data, offset)
+        if toc_signature == 0x494E414E:
+            toc_count, offset = _u32(data, next_offset)
+            if toc_count > 999:
+                raise OleStructureError("OLE presentation TOC count exceeds the specification limit")
+            entries = []
+            for index in range(toc_count):
+                toc_clip, offset = _clipboard_ansi(data, offset, ansi_encoding, max_length=0x201)
+                device_size, offset = _u32(data, offset)
+                if device_size > len(data) - offset - 28:
+                    raise OleStructureError(f"OLE presentation TOC entry {index} exceeds stream bounds")
+                aspect2, offset = _u32(data, offset)
+                lindex2, offset = _u32(data, offset)
+                tymed, offset = _u32(data, offset)
+                reserved1 = data[offset:offset + 12]
+                offset += 12
+                advf2, offset = _u32(data, offset)
+                reserved2 = _u32(data, offset)[0]
+                offset += 4
+                device = data[offset:offset + device_size]
+                offset += device_size
+                entries.append({
+                    "clipboard_format": toc_clip,
+                    "target_device_size": device_size,
+                    "aspect": aspect2,
+                    "lindex": lindex2,
+                    "tymed": tymed,
+                    "reserved1": reserved1,
+                    "advf": advf2,
+                    "reserved2": reserved2,
+                    "target_device_raw": device,
+                })
+            result["toc_entries"] = entries
+        else:
+            result["toc_signature"] = toc_signature
+    result["trailing_raw"] = data[offset:]
+    return result
