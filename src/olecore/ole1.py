@@ -24,7 +24,7 @@ def parse_ole1_object(raw, *, ansi_encoding: str | None = None) -> OleParseResul
     class_raw = parser.class_name
     if isinstance(class_raw, bytes) and ansi_encoding:
         try:
-            class_name = class_raw.rstrip(b"\\x00").decode(ansi_encoding)
+            class_name = class_raw.rstrip(b"\x00").decode(ansi_encoding)
         except (LookupError, UnicodeDecodeError):
             class_name = None
     elif isinstance(class_raw, str):
@@ -37,7 +37,7 @@ def parse_ole1_object(raw, *, ansi_encoding: str | None = None) -> OleParseResul
     package_fields = {}
     is_package = bool(
         isinstance(class_raw, bytes)
-        and class_raw.rstrip(b"\\x00").lower() == b"package"
+        and class_raw.rstrip(b"\x00").lower() == b"package"
     )
     if is_package and native is not None:
         try:
