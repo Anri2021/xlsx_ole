@@ -212,12 +212,14 @@ def parse_ole(
         raw = Path(raw).read_bytes()
     elif hasattr(raw, "read"):
         raw = raw.read()
-    if isinstance(raw, (str, bytes)) and isinstance(raw, str):
+    if isinstance(raw, str):
         from pathlib import Path
         raw = Path(raw).read_bytes()
+    elif isinstance(raw, (bytes, bytearray, memoryview)):
+        raw = bytes(raw)
     elif hasattr(raw, "read"):
         raw = raw.read()
-    elif not isinstance(raw, (bytes, bytearray, memoryview)):
+    else:
         try:
             from pathlib import Path
             raw = Path(raw).read_bytes()
