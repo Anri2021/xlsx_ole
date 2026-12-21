@@ -17,9 +17,9 @@ from .ole_structures import (
 from .signatures import detect_signature
 
 CFB_MAGIC = bytes.fromhex("D0CF11E0A1B11AE1")
-_NATIVE_NAMES = {"\\x01ole10native", "package"}
-_COMP_OBJ = "\\x01compobj"
-_OLE_STREAM = "\\x01ole"
+_NATIVE_NAMES = {"\x01ole10native", "package"}
+_COMP_OBJ = "\x01compobj"
+_OLE_STREAM = "\x01ole"
 
 
 def _cfb_header(raw: bytes) -> dict[str, Any]:
@@ -113,7 +113,7 @@ def _property_sets(ole: Any, stream_paths: list[list[str]], errors: list[str]) -
     result: dict[str, Any] = {}
     for path in stream_paths:
         name = path[-1] if path else ""
-        if not name.startswith("\\x05"):
+        if not name.startswith("\x05"):
             continue
         try:
             props = ole.getproperties(path, convert_time=True)
@@ -160,11 +160,11 @@ def _run_registry(registry: Any, streams: dict[tuple[str, ...], bytes], ansi_enc
                         if not encoding:
                             continue
                         try:
-                            value = value.decode(encoding).rstrip("\\x00")
+                            value = value.decode(encoding).rstrip("\x00")
                         except (LookupError, UnicodeDecodeError):
                             continue
                     if isinstance(value, str):
-                        return value.rstrip("\\x00")
+                        return value.rstrip("\x00")
                 return None
 
             payload = _value_at(parsed, spec.payload_field) if spec.payload_field else None
@@ -361,7 +361,7 @@ def parse_ole(
                     if tuple(part.casefold() for part in actual_path[:-1]) != prefix:
                         continue
                     base = actual_path[-1].casefold()
-                    if base.startswith("\\x02olepres") and len(base) == len("\\x02olepres") + 3 and base[-3:].isdigit():
+                    if base.startswith("\x02olepres") and len(base) == len("\x02olepres") + 3 and base[-3:].isdigit():
                         try:
                             presentation = parse_ole_presentation(data, ansi_encoding=ansi_encoding)
                             presentation["stream_path"] = actual_path
