@@ -1,40 +1,133 @@
 # xlsx_ole — olecore
 
-ספריות עזר מודולריות לפענוח OLE, לקריאת אובייקטים מתוך XLSX, לקישור אובייקטים לתאים ולשמירתם במסד נתונים. ליבת הפענוח אינה תלויה ב-XLSX או ב-DuckDB.
+olecore היא ספריית עזר מודולרית ל־OLE/CFB ול־XLSX. המטרה היא API פשוט לשימוש חוזר: הקוד שלך מוסר קובץ או חוברת עבודה, והספרייה מטפלת בקריאת המעטפת, בזרמים, בקבצים המוטמעים, באייקונים, בקישור לתאים ובייצוא למסד נתונים.
 
 ## עקרונות
-- **Lossless first:** הבתים המקוריים נשמרים ללא שינוי; payload שחולץ נשמר בנפרד.
-- **No guessing:** שם, טקסט וסוג ימולאו רק על בסיס שדות מפורשים או חתימות רשומות.
-- **Opaque is valid:** תוכן לא מוכר נשמר כ-BLOB עם סטטוס opaque.
-- **Declarative extensions:** פורמט חדש נרשם באמצעות StreamFormatSpec או Decoder.
-- **Separation:** parsing, XLSX relationships, cell mapping ו-database adapters הן שכבות נפרדות.
+
+- **Lossless first** — הבתים המקוריים נשמרים ב־raw_blob; תוכן שחולץ נשמר בנפרד ב־payload_blob.
+- **No guessing** — לא ממציאים שם, סיומת, טקסט או סוג על סמך שם זרם מקרי. ANSI מפוענח רק אם המשתמש סיפק קידוד מפורש.
+- **Opaque is valid** — זרם שלא מכירים נשאר זמין כ־BLOB עם נתיב וסטטוס.
+- **Use existing engines** — olefile מטפלת בקריאת CFB; oletools משמשת למבני OLE1/RTF ולתאימות ל־OleNativeStream; openpyxl ו־DuckDB משמשות במתאם הייצוא.
+- **Small glue code** — API חד־קריאתי למשימות הנפוצות, ו־Registry דקלרטיבי להרחבות.
+- **No execution** — הספרייה קוראת ומחלצת bytes; אינה מפעילה קבצים מוטמעים, פקודות, מאקרואים או יישומי Office.
 
 ## התקנה
-```bash
-python -m pip install -e ".[duckdb,test]"
-```
 
-## מבנה
-- `olecore.model` — חוזי נתונים.
-- `olecore.signatures` — זיהוי חתימות בינאריות.
-- `olecore.registry` — Registry דקלרטיבי ל-Schemas ול-Decoders.
-- `olecore.parser` — מנוע CFB/OLE שומר-מידע.
-- `olecore.xlsx` — קריאת XLSX relationships ו-anchors.
-- `olecore.cells` — שיוך אובייקטים לתאים.
-- `olecore.table_mapping` — ייצוג ניטרלי למסד.
-- `olecore.duckdb_export` — מתאם DuckDB.
-- `examples/xlsx_to_duckdb` — דוגמת המרה.
+~~~bash
+# CFB/OLE, OLE1 ו־RTF
+python -m pip install -e ".[ole]"
 
-## מדיניות נתונים
-`raw_blob` הוא תמיד ה-Embedding המקורי. `payload_blob` נוצר רק לאחר זיהוי ופענוח חיובי. אין להסיק שם מתוך objectN.bin, אין להתייחס לכל Stream בשם CONTENTS כקובץ, ו-ANSI לא מפוענח ללא קידוד מפורש. אובייקטים לא מוכרים נשמרים ולא נזרקים.
+# קריאת XLSX והמרה ל־DuckDB
+python -m pip install -e ".[duckdb]"
 
-## הרחבת פורמט
-השתמשו ב-`StreamFormatSpec` כדי להגדיר נתיב Stream מדויק, Schema, שדות שם/טקסט ושדה payload. לפורמט מרובה Streams רשמו `PayloadDecoder`. ראו `docs/ARCHITECTURE.md`.
+# כל התלויות לבדיקות
+python -m pip install -e ".[test]"
+~~~
 
-## דוגמה
-```bash
-python examples/xlsx_to_duckdb/convert.py input.xlsx output.duckdb
-```
+כתיבת CFB חדש באמצעות cfbpy היא תוספת נפרדת וניסיונית, זמינה ב־Python 3.12 ומעלה:
 
-## כתיבה
-`build_stream()` בונה Stream יחיד לפי Schema. יצירת Compound File מלא מחייבת CFB writer שמנהל Directory, FAT ו-MiniFAT; אין לבלבל בין Stream לבין קובץ OLE שלם.
+~~~bash
+python -m pip install -e ".[cfbwriter]"
+~~~
+
+## שימוש — שלוש שורות
+
+~~~python
+from olecore import parse_ole, read_xlsx_attachments, convert_xlsx_to_duckdb
+
+ole = parse_ole("embedded-object.bin")
+attachments = read_xlsx_attachments("workbook.xlsx")
+report = convert_xlsx_to_duckdb("workbook.xlsx", "workbook.duckdb")
+~~~
+
+parse_ole() מקבלת bytes, נתיב לקובץ או אובייקט בינארי עם read(). עבור CFB היא מחזירה את כל ה־Storages וה־Streams; עבור קובץ רגיל היא מזהה רק חתימות מפורשות ומשאירה את ה־BLOB המקורי.
+
+read_xlsx_attachments() מחזירה זוגות של (XlsxOleObject, OleParseResult | None). כך מתקבלים האובייקט, האייקון, ה־BLOB המקורי, התוכן שחולץ, תוצאת הפענוח והקישור לתא — בלי לכתוב קוד XML או ZIP.
+
+## כיסוי OLE
+
+### מעטפת CFB / OLE2
+
+קריאת המעטפת נעשית דרך olefile, ולא באמצעות מימוש FAT/MiniFAT/DIFAT עצמאי בספרייה. מתקבלים נתיבי Storage ו־Stream, תוכן Streams, CLSID, חותמות זמן, מאפייני Property Sets ופרטי כותרת CFB. תמיכת CFB בפועל נשענת על גרסת olefile המותקנת; הקוד מאמת את כותרת v3/v4 ואינו מנסה לתקן קובץ פגום.
+
+### מבני MS-OLEDS סטנדרטיים
+
+הליבה כוללת פענוח מוגבל־גבולות של:
+
+- \x01CompObj — שם UserType ב־ANSI/Unicode ומידע Clipboard.
+- \x01Ole — Embedded/Linked OLEStream, Moniker streams, CLSID, DisplayName וזמני FILETIME.
+- \x01Ole10Native ו־Package — שם/נתיבים כאשר ניתן לפענחם, metadata ו־payload מקורי.
+- \x02OlePresNNN — פורמט Clipboard, TargetDevice, Aspect, מידות, נתוני Presentation ו־TOC.
+- OLE1.0 — parse_ole1_object() למבנה OLE1 עצמאי; חילוץ OLE1 מתוך RTF מבוצע באמצעות oletools.rtfobj.
+
+Property Sets סטנדרטיים נקראים דרך olefile. זרמים שאינם מזוהים נשמרים כ־StreamRecord עם הנתיב והבתים שלהם.
+
+### קובצי Office ופורמטים של יצרנים
+
+קובצי Word/Excel/PowerPoint/Visio ישנים, Outlook MSG, MSI ומסמכי Structured Storage הם משפחות תוכן שיושבות מעל מעטפת CFB. הספרייה מזהה כמה משפחות לפי שמות Streams מפורשים ומחזירה את כל התוכן הגולמי. **זיהוי המשפחה אינו טענה שכל פורמט המסמך מפוענח סמנטית.** למשל, VBA, מאפייני MSG, טבלאות Word/Excel ומבני MSI דורשים שכבות פורמט ייעודיות.
+
+אין דרך אמינה לפענח באופן סמנטי כל Stream פרטי של כל יצרן: CFB הוא container שמאפשר Streams שרירותיים. את המבנים הלא־מוכרים שומרים ללא שינוי, ואת הפענוח שלהם מוסיפים דרך Decoder או Schema מפורשים.
+
+## הרחבת פורמט בלי לשנות את הליבה
+
+ה־Registry תומך ב־Schema יחיד לנתיב Stream מדויק וב־Decoder שמרכיב אובייקט מכמה Streams. אפשר להשתמש ישירות ב־Construct או בכל Schema עם parse(bytes):
+
+~~~python
+from construct import Struct, Int32ul, Bytes
+from olecore import OleFormatRegistry, StreamFormatSpec, parse_ole
+
+schema = Struct(
+    "magic" / Bytes(4),
+    "payload_size" / Int32ul,
+    "payload" / Bytes(lambda ctx: ctx.payload_size),
+)
+
+registry = OleFormatRegistry().register(
+    StreamFormatSpec(
+        format_id="vendor-object",
+        stream_path=("VendorStorage", "Contents"),
+        schema=schema,
+        payload_field="payload",
+        required_values={"magic": b"VND1"},
+    )
+)
+
+result = parse_ole("vendor.cfb", registry=registry)
+~~~
+
+לפורמט שמורכב ממספר Streams מממשים PayloadDecoder.decode(streams, parsed) ומרשמים אותו באמצעות register_decoder(). זהו מנגנון ההרחבה של הפורמטים הפרטיים; אין צורך לשנות את מנוע CFB, את שכבת XLSX או את מתאם DuckDB.
+
+## ייצוא ל־DuckDB
+
+~~~python
+from olecore import convert_xlsx_to_duckdb
+
+report = convert_xlsx_to_duckdb(
+    "input.xlsx",
+    "output.duckdb",
+    header_row=1,
+    ansi_encoding="cp1252",  # רק אם זהו הקידוד המתאים למקור
+)
+print(report)
+~~~
+
+- ערכי Excel נשמרים בטיפוסים מתאימים ככל שניתן להסיק אותם באופן עקבי.
+- תא שיש בו OLE מקבל STRUCT(value, ole STRUCT(...)[]) — גם אם קיימים כמה אובייקטים באותו תא.
+- _internal.attachments מכילה את כל האובייקטים, כולל אובייקטים חיצוניים/לא משויכים לתא, יחד עם icon, raw BLOB, payload, סטטוס ושגיאות.
+- שם או טקסט לא ידועים נשארים NULL; ProgID נשמר בשדה נפרד ולא מוצג בתור שם קובץ.
+
+## כתיבה ועדכון
+
+- build_stream() בונה Stream יחיד לפי Schema.
+- patch_compound_file() / OleFileStreamPatcher מעדכנים Stream קיים באותו גודל בלבד — מגבלה מפורשת של API הכתיבה של olefile.
+- CfbpyCompoundFileBuilder הוא adapter אופציונלי לבניית CFB v3 חדש ממיפוי נתיבי Streams ל־bytes. אחרי הכתיבה הספרייה פותחת מחדש את הקובץ באמצעות olefile ומשווה את כל ה־Streams בייט־לבייט. זוהי תלות ניסיונית ונפרדת; היא אינה כותבת CFB v4 ואינה משחזרת metadata מקורי של קובץ קיים.
+- build_stream() לבדו אינו יצירת Compound File מלא.
+
+## בדיקות
+
+~~~bash
+python -m pip install -e ".[test,cfbwriter]"
+python -m pytest -q
+~~~
+
+GitHub Actions מריץ מטריצת Python 3.10–3.13. בדיקות CFB writer מדלגות כאשר cfbpy אינו זמין.
