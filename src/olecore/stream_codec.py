@@ -66,7 +66,7 @@ class CfbpyCompoundFileBuilder(CompoundFileBuilder):
                 parts = list(raw_path)
             if not parts or any(
                 not isinstance(part, str) or part in ("", ".", "..")
-                or "/" in part or chr(92) in part or "\\x00" in part
+                or "/" in part or chr(92) in part or "\x00" in part
                 for part in parts
             ):
                 raise ValueError(f"invalid CFB stream path: {raw_path!r}")
