@@ -5,6 +5,7 @@ on:
     branches:
       - main
       - feat/universal-ole-libraries
+      - feat/msg-msi-biff-vba-decoders
   pull_request:
     branches:
       - main

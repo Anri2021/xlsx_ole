@@ -1,6 +1,8 @@
 """Reusable, lossless OLE/CFB and XLSX extraction primitives."""
 from .model import (
     CellAddress,
+    DocumentParseResult,
+    DocumentRecord,
     OleEmbeddedObject,
     OleParseResult,
     SignatureMatch,
@@ -10,6 +12,8 @@ from .model import (
     XlsxSheet,
 )
 from .parser import parse_ole
+from .document_formats import parse_biff_xls, parse_document, parse_msg, parse_msi, parse_vba
+from .duckdb_export import ConversionReport, convert_xlsx_to_duckdb
 from .ole1 import parse_ole1_object
 from .ole_structures import (
     OleStructureError,
@@ -35,7 +39,7 @@ from .stream_codec import (
 )
 
 __all__ = [
-    "CellAddress", "OleEmbeddedObject", "OleParseResult", "SignatureMatch",
+    "CellAddress", "DocumentParseResult", "DocumentRecord", "OleEmbeddedObject", "OleParseResult", "SignatureMatch",
     "StorageRecord", "StreamRecord", "XlsxOleObject", "XlsxSheet", "parse_ole", "parse_ole1_object",
     "OleStructureError", "parse_comp_obj", "parse_ole10native",
     "parse_ole_presentation", "parse_ole_stream",
@@ -45,5 +49,6 @@ __all__ = [
     "FieldSpec", "OleFormatRegistry", "PayloadDecoder", "StreamFormatSpec",
     "make_default_registry", "parse_stream", "build_stream", "CompoundFileBuilder", "CfbpyCompoundFileBuilder",
     "OleFileStreamPatcher", "build_compound_file", "patch_compound_file",
+    "parse_document", "parse_msg", "parse_msi", "parse_biff_xls", "parse_vba",
     "ConversionReport", "convert_xlsx_to_duckdb",
 ]

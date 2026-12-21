@@ -68,6 +68,44 @@ Property Sets סטנדרטיים נקראים דרך olefile. זרמים שאי�
 
 אין דרך אמינה לפענח באופן סמנטי כל Stream פרטי של כל יצרן: CFB הוא container שמאפשר Streams שרירותיים. את המבנים הלא־מוכרים שומרים ללא שינוי, ואת הפענוח שלהם מוסיפים דרך Decoder או Schema מפורשים.
 
+## מפענחי מסמכים מוכנים: MSG, MSI, BIFF ו־VBA
+
+ה־API האחיד מחזיר `DocumentParseResult`: את ה־BLOB המקורי, הפורמט שזוהה, הספרייה/כלי שבו נעשה שימוש, סטטוס, מטא־דאטה ורשומות שחולצו.
+
+~~~python
+from olecore import parse_document
+
+result = parse_document("mail.msg")     # זיהוי מבני אוטומטי
+result = parse_document("legacy.xls")   # גיליונות וערכי תאים
+result = parse_document("macro.xlsm")   # מקור VBA וממצאי ניתוח סטטי
+result = parse_document("setup.msi")    # טבלאות ו־Streams של MSI
+~~~
+
+אפשר גם לכפות מפענח כאשר הקובץ מגיע כ־bytes או כשהסיומת אינה זמינה:
+
+~~~python
+result = parse_document(raw_bytes, format_id="msg")
+~~~
+
+### תלויות
+
+~~~bash
+# MSG, BIFF, VBA וכל מפענחי Office המובנים
+python -m pip install -e ".[office]"
+
+# התקנת backend ל־MSI ב־Ubuntu/Debian
+sudo apt-get install msitools
+~~~
+
+המתאמים נשענים על ספריות קיימות: `extract-msg` ל־MSG, `xlrd` ל־BIFF/XLS ו־`oletools` ל־VBA. MSI משתמש בפקודת `msiinfo` מתוך `msitools`; אם פקודת `pymsi` קיימת במערכת, מתווסף גם ניתוח סטטי של Custom Actions. `pymsi` אינו תלות חובה של חבילת Python.
+
+- MSG: נשלפים פרטי הודעה, גוף טקסט/HTML/RTF, וקבצים מצורפים כ־BLOB. הודעות מצורפות מזוהות כרשומות מקוננות.
+- BIFF/XLS: נשלפים שמות גיליונות, ממדים, ערכים וסוגי תאים; ערכי תאריך מומרים ל־datetime. ברירת המחדל מגבילה את החילוץ ל־100,000 שורות ו־2,000,000 תאים לגיליון, ומסמנת במפורש תוצאה שנחתכה. אפשר לבטל את הגבולות באמצעות `max_rows_per_sheet=None` ו־`max_cells_per_sheet=None`.
+- VBA: נשלפים מודולים מפוענחים וממצאי ניתוח סטטי. המאקרו אינו מורץ.
+- MSI: נשלפים שמות הטבלאות וה־Streams, Summary Information ויצוא טבלאות. אפשר לבקש גם את ה־BLOBs של Streams באמצעות `include_stream_data=True`. פקודות התקנה/Custom Actions אינן מורצות.
+
+הגבולות נשמרים: `xlrd` אינו מפענח VBA, תרשימים ואובייקטים מוטמעים בתוך XLS; אלה נשארים בשכבת OLE או מפוענחים באמצעות `parse_vba()`. `oletools` אינו מזהה פרויקטי VBA בכל מבנה PowerPoint ישן, ולכן תוצאת "לא נמצא" אינה הבטחה שאין קוד מאקרו בפורמט שאינו נתמך. ב־MSI, `msiinfo` מספק את הטבלאות וה־Streams; ניתוח ה־Custom Actions דרך `pymsi` הוא תוספת סטטית בלבד.
+
 ## הרחבת פורמט בלי לשנות את הליבה
 
 ה־Registry תומך ב־Schema יחיד לנתיב Stream מדויק וב־Decoder שמרכיב אובייקט מכמה Streams. אפשר להשתמש ישירות ב־Construct או בכל Schema עם parse(bytes):

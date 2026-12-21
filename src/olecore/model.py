@@ -71,6 +71,33 @@ class OleParseResult:
     container_info: dict[str, Any] = field(default_factory=dict)
 
 
+@dataclass
+class DocumentRecord:
+    """A normalized piece of content extracted from a higher-level file format."""
+
+    kind: str
+    name: str | None = None
+    text: str | None = None
+    raw_blob: bytes | None = None
+    payload_blob: bytes | None = None
+    format_id: str | None = None
+    status: str = "decoded"
+    fields: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass
+class DocumentParseResult:
+    """Common result type for MSG, MSI, BIFF/XLS and VBA decoders."""
+
+    raw_blob: bytes
+    format_id: str
+    parser: str | None
+    status: str
+    metadata: dict[str, Any] = field(default_factory=dict)
+    records: list[DocumentRecord] = field(default_factory=list)
+    errors: list[str] = field(default_factory=list)
+
+
 @dataclass(frozen=True)
 class CellAddress:
     sheet_name: str
