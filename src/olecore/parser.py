@@ -415,7 +415,7 @@ def parse_ole(
                         payload = None
                     payload_sig = detect_signature(payload) if payload is not None else None
                     comp_name = (comp_fields or {}).get("unicode_user_type") or (comp_fields or {}).get("ansi_user_type")
-                    name = native.get("filename") or comp_name
+                    name = native.get("filename")
                     text_value = comp_name
                     fields = {
                         "comp_obj": comp_fields,
@@ -443,7 +443,7 @@ def parse_ole(
                     objects.append(OleEmbeddedObject(
                         storage_path=storage,
                         raw_blob=(ole_item[1] if ole_item else (comp_item[1] if comp_item else None)),
-                        name=comp_name, text=comp_name,
+                        name=None, text=comp_name,
                         format_id="ole_storage_object", status="structured_no_payload",
                         fields={"comp_obj": comp_fields, "ole_stream": ole_fields},
                         presentations=presentations,
