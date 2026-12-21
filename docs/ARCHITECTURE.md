@@ -1,16 +1,60 @@
 # Architecture
 
-The package is split into independent layers: binary signatures and declarative format registry; CFB/OLE stream parsing; OPC/XLSX relationship and anchor reading; attachment extraction; cell mapping; database adapters.
+olecore separates the compound-file container from OLE object records, embedded-payload decoding, XLSX package relationships, cell mapping, and database adapters. The common path should require one function call; the registry is only needed for application/vendor-specific streams.
 
-## Extension
-Register exact stream paths and Construct schemas in `OleFormatRegistry`. Multi-stream formats implement `PayloadDecoder`. Decoders return no result unless their discriminator rules match. Unknown streams remain opaque.
+## 1. CFB container layer
+
+The CFB directory/FAT/MiniFAT/DIFAT implementation is delegated to olefile. The library enumerates all stream and storage directory entries and retains the stream bytes and directory metadata. It also exposes standard OLE property sets. olefile supports reading existing files and fixed-size updates to existing streams; it is not a variable-length CFB writer.
+
+All parsed bytes are preserved. A failed or unknown stream is represented in the result instead of being silently dropped.
+
+## 2. Standard OLE record layer
+
+Core bounded parsers cover the standard MS-OLEDS records used by embedded and linked objects:
+
+- CompObj: ANSI and Unicode user type and clipboard format.
+- Ole: embedded/linked object state, moniker records, CLSID, display name and FILETIME fields. Moniker payloads are retained as raw bytes because moniker subtypes have their own binary schemas.
+- Ole10Native / Package: native payload, declared sizes and ANSI path/name fields. ANSI decoding requires an explicit caller codec.
+- OlePresNNN: clipboard presentation envelope and table of presentation entries.
+- OLE 1.0 object records and RTF object extraction through oletools.
+
+Parsing helpers check offsets and sizes before every read. A malformed record is reported with its stream path; the original CFB Stream remains available in the stream catalog.
+
+## 3. Application payloads
+
+CFB is a generic structured-storage container. It permits arbitrary application-defined Storage and Stream entries, so no parser can infer the meaning of every vendor stream from the CFB wrapper alone.
+
+The core recognizes common legacy document families from exact well-known stream names, and exposes standard property sets. Recognition is descriptive metadata, not a promise to decode every application document model (for example Word binary tables, Excel BIFF internals, Outlook MSG object graphs or MSI database tables). Application-specific decoders are registered explicitly.
+
+A single-stream schema can use StreamFormatSpec with any parser exposing parse(bytes). construct is an optional convenient schema engine. Multi-stream formats implement PayloadDecoder. The registry never infers names or payloads from generic stream names.
+
+## 4. XLSX/OPC layer
+
+xlsx.py is standard-library-only. It resolves package-root and part-relative OPC relationships, reads embedded OLE/package bytes and icon images, and retains external links and orphaned/unplaced objects.
+
+For placement it reads the objectPr/anchor coordinates and attempts shape-ID correlation through DrawingML graphic frames and legacy VML client data. Coordinates exposed to callers are one-based. When no supported anchor is available, row/column remain null; no cell location is fabricated.
+
+## 5. Database-neutral mapping and DuckDB
+
+table_mapping.py converts attachment results into a database-neutral record. The DuckDB adapter uses typed scalar columns and stores an OLE-bearing cell as:
+
+    STRUCT(value <excel-type>, ole STRUCT(...)[])
+
+The _internal.attachments table keeps all attachments, including those with no supported cell placement or external-only relationships. Original embedding bytes and any extracted payload remain separate BLOB columns.
+
+## 6. Write APIs
+
+build_stream() serializes one schema-defined stream.
+
+OleFileStreamPatcher / patch_compound_file() copy the original file to a temporary path and update existing streams only when replacement size is identical. This deliberately delegates the CFB sector bookkeeping to olefile and respects its fixed-size write contract.
+
+CfbpyCompoundFileBuilder is an optional adapter for creating a new CFB v3 file from a tree of paths and stream bytes. It reopens the result with olefile and performs byte-for-byte stream verification. It is not a general CFB v4 editor and does not preserve original directory metadata.
 
 ## Invariants
-- Preserve the exact embedded bytes as raw_blob.
-- Store extracted payload separately.
-- Missing names/text/extensions remain NULL.
-- An XLSX OLE relationship and a CFB signature are independent facts.
-- Keep orphaned and unplaced objects in the manifest.
 
-## Writing
-Building one stream is not building a Compound File. A complete CFB writer must create directory entries, sectors, FAT and MiniFAT. This repository deliberately does not claim complete CFB writing support.
+- Preserve the exact input container bytes as OleParseResult.raw_blob.
+- Preserve each CFB stream's bytes and full path unless the caller disables stream blob copies.
+- Preserve original embedded bytes separately from decoded payload.
+- Unknown values remain None / opaque, not guessed.
+- An XLSX relationship, a CFB signature and a detected embedded payload type are separate facts.
+- Never execute embedded documents, scripts or macros.
