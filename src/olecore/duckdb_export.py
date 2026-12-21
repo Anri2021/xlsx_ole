@@ -1,5 +1,5 @@
 """DuckDB adapter with typed LIST<STRUCT> OLE values."""
-def convert_xlsx_to_duckdb(source,destination,*,header_row=1,ansi_encoding=None,include_stream_blobs=True):
+def convert_xlsx_to_duckdb(source,destination,*,header_row=1,registry=None,ansi_encoding=None,include_stream_blobs=True):
     import duckdb, openpyxl
     from .xlsx import read_xlsx_manifest
     from .attachments import read_attachments
