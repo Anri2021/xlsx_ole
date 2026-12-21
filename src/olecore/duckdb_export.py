@@ -1,64 +1,250 @@
-"""DuckDB adapter with typed LIST<STRUCT> OLE values."""
-def convert_xlsx_to_duckdb(source,destination,*,header_row=1,registry=None,ansi_encoding=None,include_stream_blobs=True):
-    import duckdb, openpyxl
-    from .xlsx import read_xlsx_manifest
-    from .attachments import read_attachments
-    manifest=read_xlsx_manifest(source)
-    attachments=read_attachments(source,manifest.objects,registry=registry,ansi_encoding=ansi_encoding,include_stream_blobs=include_stream_blobs)
-    bycell={}; bysheetcol={}
-    for obj,parsed in attachments:
-        if obj.cell_address:
-            bycell.setdefault((obj.sheet_name,obj.row,obj.column),[]).append((obj,parsed))
-            bysheetcol.setdefault((obj.sheet_name,obj.column),True)
-    wb=openpyxl.load_workbook(source,data_only=False,read_only=True)
-    con=duckdb.connect(str(destination))
+"""Typed DuckDB adapter for XLSX data and embedded OLE objects."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import date, datetime, time, timedelta
+from decimal import Decimal
+
+
+@dataclass(frozen=True)
+class ConversionReport:
+    destination: str
+    sheet_count: int
+    attachment_count: int
+    placed_attachment_count: int
+    unplaced_attachment_count: int
+
+
+def _quote_identifier(value: str) -> str:
+    return '"' + value.replace('"', '""') + '"'
+
+
+def _unique_headers(values, column_count: int) -> list[str]:
+    headers = []
+    used = set()
+    for index in range(column_count):
+        value = values[index] if values and index < len(values) else None
+        base = str(value).strip() if value not in (None, "") else f"column_{index + 1}"
+        candidate = base
+        suffix = 2
+        while candidate.casefold() in used or candidate.casefold() == "_excel_row":
+            candidate = f"{base}_{suffix}"
+            suffix += 1
+        used.add(candidate.casefold())
+        headers.append(candidate)
+    return headers
+
+
+def _infer_sql_type(types):
+    types = set(types)
+    if not types:
+        return "VARCHAR", str
+    numeric = {int, float, Decimal}
+    if types <= numeric:
+        if float in types:
+            return "DOUBLE", float
+        if Decimal in types:
+            return "DECIMAL(38, 12)", lambda value: Decimal(value) if value is not None else None
+        return "BIGINT", int
+    if types == {bool}:
+        return "BOOLEAN", bool
+    if types == {datetime}:
+        return "TIMESTAMP", lambda value: value
+    if types <= {datetime, date} and datetime in types:
+        return "TIMESTAMP", lambda value: datetime.combine(value, datetime.min.time()) if type(value) is date else value
+    if types == {date}:
+        return "DATE", date
+    if types == {time}:
+        return "TIME", time
+    if types == {timedelta}:
+        return "INTERVAL", timedelta
+    if types == {bytes}:
+        return "BLOB", bytes
+    if types == {str}:
+        return "VARCHAR", str
+    return "VARCHAR", lambda value: None if value is None else str(value)
+
+
+def _add_type(type_sets, row):
+    for index, value in enumerate(row):
+        if value is not None and index < len(type_sets):
+            type_sets[index].add(type(value))
+
+
+def convert_xlsx_to_duckdb(
+    source,
+    destination,
+    *,
+    header_row: int | None = 1,
+    registry=None,
+    ansi_encoding: str | None = None,
+    include_stream_blobs: bool = True,
+):
+    """Convert a workbook to DuckDB; each OLE-bearing cell is a typed struct.
+
+    OLE relationships that cannot be placed at a cell are still retained in
+    the internal attachment table, including their original package bytes.
+    """
+    if header_row is not None and (not isinstance(header_row, int) or header_row < 1):
+        raise ValueError("header_row must be a positive 1-based row number or None")
+
+    import duckdb
+    import openpyxl
+
+    from .attachments import read_xlsx_attachments
+    from .table_mapping import map_attachment
+
+    attachments = read_xlsx_attachments(
+        source,
+        registry=registry,
+        ansi_encoding=ansi_encoding,
+        include_stream_blobs=include_stream_blobs,
+    )
+    by_cell = {}
+    by_sheet_column = {}
+    attachment_ids = {id(obj): index for index, (obj, _) in enumerate(attachments, 1)}
+    for obj, parsed in attachments:
+        if obj.cell_address is not None:
+            key = (obj.sheet_name, obj.row, obj.column)
+            by_cell.setdefault(key, []).append((obj, parsed))
+            by_sheet_column[(obj.sheet_name, obj.column)] = True
+
+    workbook = openpyxl.load_workbook(source, data_only=False, read_only=True)
+    connection = duckdb.connect(str(destination))
+    placed_count = sum(1 for obj, _ in attachments if obj.cell_address is not None)
     try:
-        con.execute("CREATE SCHEMA IF NOT EXISTS _internal")
-        con.execute("CREATE TABLE _internal.attachments(id BIGINT, sheet_name VARCHAR, row_num INTEGER, column_num INTEGER, type VARCHAR, name VARCHAR, text VARCHAR, icon BLOB, raw_blob BLOB, payload_blob BLOB, format VARCHAR, parse_status VARCHAR, read_error VARCHAR)")
-        ids={}
-        for aid,(obj,parsed) in enumerate(attachments,1):
-            ids[(obj.sheet_name,obj.ordinal)]=aid
-            con.execute("INSERT INTO _internal.attachments VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                [aid,obj.sheet_name,obj.row,obj.column,"OLE",(parsed.declared_name if parsed else None) or obj.program_id,
-                 (parsed.text if parsed else None) or obj.program_id,obj.icon_blob,obj.raw_blob,
-                 parsed.payload_blob if parsed else None,parsed.format_id if parsed else None,
-                 parsed.status if parsed else "missing_embedding",obj.read_error])
-        for si,ws in enumerate(wb.worksheets,1):
-            rows=list(ws.iter_rows(values_only=True)); cols=max((len(r) for r in rows),default=0)
-            headers=rows[header_row-1] if header_row and len(rows)>=header_row else None
-            names=[]
-            for ci in range(1,cols+1):
-                label=headers[ci-1] if headers and ci<=len(headers) else None
-                base=str(label) if label not in (None,"") else f"column_{ci}"
-                names.append(base.replace('"','""'))
-            table=f"sheet_{si:04d}"
-            defs=['"_r" INTEGER']
-            for ci,name in enumerate(names,1):
-                if bysheetcol.get((ws.title,ci)):
-                    typ='STRUCT(value VARCHAR, ole STRUCT(id BIGINT, type VARCHAR, name VARCHAR, text VARCHAR, icon BLOB, blob BLOB, payload_blob BLOB, format VARCHAR, parse_status VARCHAR)[])'
-                else: typ="VARCHAR"
-                defs.append(f'"{name}" {typ}')
-            con.execute(f'CREATE TABLE "{table}" ({", ".join(defs)})')
-            start=header_row if header_row else 0
-            for rn,row in enumerate(rows[start:],start+1):
-                vals=list(row)+[None]*(cols-len(row)); output=[rn]
-                for ci,value in enumerate(vals,1):
-                    if bysheetcol.get((ws.title,ci)):
-                        nested=[]
-                        for obj,parsed in bycell.get((ws.title,rn,ci),[]):
-                            nested.append({"id":ids[(obj.sheet_name,obj.ordinal)],"type":"OLE",
-                                "name":(parsed.declared_name if parsed else None) or obj.program_id,
-                                "text":(parsed.text if parsed else None) or obj.program_id,
-                                "icon":obj.icon_blob,"blob":obj.raw_blob,
-                                "payload_blob":parsed.payload_blob if parsed else None,
-                                "format":parsed.format_id if parsed else None,
-                                "parse_status":parsed.status if parsed else "missing_embedding"})
-                        output.append({"value":None if value is None else str(value),"ole":nested})
-                    else: output.append(None if value is None else str(value))
-                con.execute(f'INSERT INTO "{table}" VALUES ({",".join(["?"]*len(output))})',output)
-            view_name=ws.title.replace('"','""')
-            con.execute(f'CREATE OR REPLACE VIEW main."{view_name}" AS SELECT * FROM "{table}"')
-        return type("ConversionReport",(),{"verified":True,"attachment_count":len(attachments),
-            "placed_attachment_count":sum(1 for o,_ in attachments if o.cell_address is not None)})()
+        connection.execute("CREATE SCHEMA IF NOT EXISTS _internal")
+        connection.execute(
+            """CREATE TABLE _internal.attachments(
+                id BIGINT, ordinal BIGINT, sheet_name VARCHAR,
+                row_num INTEGER, column_num INTEGER, type VARCHAR,
+                name VARCHAR, text VARCHAR, program_id VARCHAR,
+                relationship_type VARCHAR, external_target VARCHAR,
+                is_external BOOLEAN, icon BLOB, raw_blob BLOB,
+                payload_blob BLOB, format_id VARCHAR, parse_status VARCHAR,
+                read_error VARCHAR
+            )"""
+        )
+        insert_attachment = """INSERT INTO _internal.attachments
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"""
+        for attachment_id, (obj, parsed) in enumerate(attachments, 1):
+            mapped = map_attachment(obj, parsed, attachment_id)
+            connection.execute(
+                insert_attachment,
+                [
+                    mapped.id, obj.ordinal, mapped.sheet_name, mapped.row, mapped.column,
+                    mapped.type, mapped.name, mapped.text, mapped.program_id,
+                    mapped.relationship_type, mapped.external_target, mapped.is_external,
+                    mapped.icon, mapped.blob, mapped.payload_blob, mapped.format,
+                    mapped.parse_status, mapped.read_error,
+                ],
+            )
+
+        for sheet_index, worksheet in enumerate(workbook.worksheets, 1):
+            column_count = int(worksheet.max_column or 0)
+            header_values = None
+            if header_row is not None and worksheet.max_row and worksheet.max_row >= header_row:
+                header_values = next(
+                    worksheet.iter_rows(
+                        min_row=header_row, max_row=header_row,
+                        max_col=column_count or None, values_only=True,
+                    ),
+                    None,
+                )
+            if not column_count:
+                column_count = max(
+                    (obj.column or 0 for obj, _ in attachments if obj.sheet_name == worksheet.title),
+                    default=0,
+                )
+            if not column_count:
+                column_count = len(header_values or ())
+            names = _unique_headers(header_values, column_count)
+            type_sets = [set() for _ in range(column_count)]
+            first_data_row = (header_row + 1) if header_row else 1
+
+            # First streaming pass infers stable DuckDB column types without
+            # retaining the entire worksheet in Python memory.
+            for row in worksheet.iter_rows(min_row=first_data_row, max_col=column_count, values_only=True):
+                _add_type(type_sets, row)
+            inferred = [_infer_sql_type(types) for types in type_sets]
+
+            table_name = f"sheet_{sheet_index:04d}"
+            definitions = ['"_excel_row" INTEGER']
+            nested_object_type = (
+                "STRUCT(id BIGINT, type VARCHAR, name VARCHAR, text VARCHAR, "
+                "program_id VARCHAR, icon BLOB, raw_blob BLOB, payload_blob BLOB, "
+                "format_id VARCHAR, parse_status VARCHAR, relationship_type VARCHAR, "
+                "external_target VARCHAR, is_external BOOLEAN)"
+            )
+            for column_index, name in enumerate(names, 1):
+                sql_type = inferred[column_index - 1][0]
+                if by_sheet_column.get((worksheet.title, column_index)):
+                    column_type = f"STRUCT(value {sql_type}, ole {nested_object_type}[])"
+                else:
+                    column_type = sql_type
+                definitions.append(f"{_quote_identifier(name)} {column_type}")
+            connection.execute(
+                f"CREATE TABLE {_quote_identifier(table_name)} ({', '.join(definitions)})"
+            )
+
+            placeholders = ",".join(["?"] * (column_count + 1))
+            insert_sql = f"INSERT INTO {_quote_identifier(table_name)} VALUES ({placeholders})"
+            batch = []
+            batch_size = 500
+            for excel_row, row in enumerate(
+                worksheet.iter_rows(min_row=first_data_row, max_col=column_count, values_only=True),
+                first_data_row,
+            ):
+                values = list(row) + [None] * max(0, column_count - len(row))
+                output = [excel_row]
+                for column_index, value in enumerate(values, 1):
+                    sql_type, converter = inferred[column_index - 1]
+                    if by_sheet_column.get((worksheet.title, column_index)):
+                        items = []
+                        for obj, parsed in by_cell.get(
+                            (worksheet.title, excel_row, column_index), []
+                        ):
+                            mapped = map_attachment(obj, parsed, attachment_ids[id(obj)])
+                            items.append({
+                                "id": mapped.id,
+                                "type": mapped.type,
+                                "name": mapped.name,
+                                "text": mapped.text,
+                                "program_id": mapped.program_id,
+                                "icon": mapped.icon,
+                                "raw_blob": mapped.blob,
+                                "payload_blob": mapped.payload_blob,
+                                "format_id": mapped.format,
+                                "parse_status": mapped.parse_status,
+                                "relationship_type": mapped.relationship_type,
+                                "external_target": mapped.external_target,
+                                "is_external": mapped.is_external,
+                            })
+                        output.append({
+                            "value": converter(value) if value is not None else None,
+                            "ole": items,
+                        })
+                    else:
+                        output.append(converter(value) if value is not None else None)
+                batch.append(output)
+                if len(batch) >= batch_size:
+                    connection.executemany(insert_sql, batch)
+                    batch.clear()
+            if batch:
+                connection.executemany(insert_sql, batch)
+
+            connection.execute(
+                f"CREATE OR REPLACE VIEW main.{_quote_identifier(worksheet.title)} "
+                f"AS SELECT * FROM {_quote_identifier(table_name)}"
+            )
+
+        return ConversionReport(
+            destination=str(destination),
+            sheet_count=len(workbook.worksheets),
+            attachment_count=len(attachments),
+            placed_attachment_count=placed_count,
+            unplaced_attachment_count=len(attachments) - placed_count,
+        )
     finally:
-        con.close(); wb.close()
+        connection.close()
+        workbook.close()
