@@ -1,64 +1,219 @@
-"""Minimal OPC/XLSX OLE relationship reader using only stdlib."""
-import posixpath, zipfile, xml.etree.ElementTree as ET
+"""OPC/XLSX relationship reader for embedded OLE/package objects.
+
+This module intentionally depends only on the Python standard library. It
+reads package relationships directly instead of relying on workbook libraries
+that may not expose embedded objects or their original BLOBs.
+"""
+from __future__ import annotations
+
+import posixpath
+import zipfile
+import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from urllib.parse import unquote
+
 from .model import XlsxOleObject, XlsxSheet
-class XlsxPackageError(ValueError): pass
+
+
+class XlsxPackageError(ValueError):
+    """Malformed or unsafe XLSX/OPC package."""
+
+
 @dataclass(frozen=True)
 class XlsxManifest:
-    sheets:tuple[XlsxSheet,...]; objects:tuple[XlsxOleObject,...]; external_object_count:int=0
-def local(tag): return tag.rsplit("}",1)[-1]
-def child(node,name):
-    return next((x for x in node if local(x.tag)==name),None) if node is not None else None
-def rels(zf,part):
-    d,b=posixpath.split(part); rp=posixpath.join(d,"_rels",b+".rels") if part else "_rels/.rels"
-    try: root=ET.fromstring(zf.read(rp))
-    except KeyError: return {}
-    out={}
-    for x in root:
-        if local(x.tag)!="Relationship": continue
-        rid=x.get("Id"); target=x.get("Target"); typ=(x.get("Type") or "").rsplit("/",1)[-1]
-        if not rid or target is None: continue
-        ext=x.get("TargetMode")=="External"
-        resolved=target if ext else posixpath.normpath(posixpath.join(posixpath.dirname(part),unquote(target).lstrip("/")))
-        if resolved.startswith("../"): raise XlsxPackageError("relationship escapes package root")
-        out[rid]=(typ,resolved,ext)
-    return out
-def read_xlsx_manifest(source):
-    with zipfile.ZipFile(source) as z:
-        names=set(z.namelist()); rr=rels(z,"")
-        rootdoc=next((v for v in rr.values() if v[0]=="officeDocument" and not v[2]),None)
-        if not rootdoc: raise XlsxPackageError("missing officeDocument relationship")
-        wb=rootdoc[1]; wr=ET.fromstring(z.read(wb)); wrels=rels(z,wb)
-        sheets=[]
-        sn=child(wr,"sheets")
-        for i,n in enumerate(list(sn) if sn is not None else [],1):
-            rid=next((v for k,v in n.attrib.items() if local(k)=="id"),None)
-            r=wrels.get(rid)
-            if local(n.tag)=="sheet" and n.get("name") and r and not r[2]:
-                sheets.append(XlsxSheet(i,n.get("name"),r[1]))
-        objects=[]; ordinal=0; external=0
-        for sh in sheets:
-            if sh.part_name not in names: continue
-            sr=ET.fromstring(z.read(sh.part_name)); srels=rels(z,sh.part_name)
-            for node in sr.iter():
-                if local(node.tag)!="oleObject": continue
-                ordinal+=1
-                rid=next((v for k,v in node.attrib.items() if local(k)=="id"),None)
-                er=srels.get(rid); typ=er[0] if er else None; emb=None; ext_target=None; isext=False
-                if er:
-                    typ, target, isext=er
-                    if isext: external+=1; ext_target=target
-                    elif typ in {"oleObject","package"}: emb=target
-                pr=child(node,"objectPr"); anchor=child(pr,"anchor"); frm=child(anchor,"from")
-                re=child(frm,"row"); ce=child(frm,"col")
-                try: row=int(re.text)+1 if re is not None and re.text else None
-                except ValueError: row=None
-                try: col=int(ce.text)+1 if ce is not None and ce.text else None
-                except ValueError: col=None
-                irid=next((v for k,v in pr.attrib.items() if local(k)=="id"),None) if pr is not None else None
-                ir=srels.get(irid); icon=ir[1] if ir and ir[0]=="image" and not ir[2] else None
-                objects.append(XlsxOleObject(ordinal,sh.name,sh.index,row,col,typ,emb,icon,node.get("progId"),
-                    z.read(emb) if emb in names else None,z.read(icon) if icon in names else None,
-                    None if emb is None or emb in names else "embedding part missing",rid,ext_target,isext))
-        return XlsxManifest(tuple(sheets),tuple(objects),external)
+    sheets: tuple[XlsxSheet, ...]
+    objects: tuple[XlsxOleObject, ...]
+    external_object_count: int = 0
+
+
+def local(tag: str) -> str:
+    return tag.rsplit("}", 1)[-1]
+
+
+def child(node, name: str):
+    if node is None:
+        return None
+    return next((item for item in node if local(item.tag) == name), None)
+
+
+def _resolve_target(source_part: str, target: str, external: bool) -> str:
+    if external:
+        return target
+    decoded = unquote(target)
+    # OPC relationship targets beginning with '/' are package-root relative.
+    if decoded.startswith("/"):
+        resolved = posixpath.normpath(decoded.lstrip("/"))
+    else:
+        resolved = posixpath.normpath(posixpath.join(posixpath.dirname(source_part), decoded))
+    if resolved in ("", ".") or resolved == ".." or resolved.startswith("../") or resolved.startswith("/"):
+        raise XlsxPackageError(f"relationship escapes package root: {target!r}")
+    if "\\" in resolved:
+        raise XlsxPackageError(f"invalid backslash in OPC part target: {target!r}")
+    return resolved
+
+
+def rels(package: zipfile.ZipFile, part: str) -> dict[str, tuple[str, str, bool]]:
+    directory, base = posixpath.split(part)
+    rel_part = posixpath.join(directory, "_rels", base + ".rels") if part else "_rels/.rels"
+    try:
+        root = ET.fromstring(package.read(rel_part))
+    except KeyError:
+        return {}
+    except ET.ParseError as exc:
+        raise XlsxPackageError(f"invalid relationships XML: {rel_part}") from exc
+
+    result = {}
+    for node in root:
+        if local(node.tag) != "Relationship":
+            continue
+        rel_id = node.get("Id")
+        target = node.get("Target")
+        relationship_type = (node.get("Type") or "").rsplit("/", 1)[-1]
+        if not rel_id or target is None:
+            continue
+        external = node.get("TargetMode", "").casefold() == "external"
+        resolved = _resolve_target(part, target, external)
+        result[rel_id] = (relationship_type, resolved, external)
+    return result
+
+
+def _relationship_id(node) -> str | None:
+    return next((value for key, value in node.attrib.items() if local(key) == "id"), None)
+
+
+def _anchor_cell(node, object_properties):
+    """Read x14 objectPr anchor when present; keep unanchored objects."""
+    anchor = child(object_properties, "anchor")
+    if anchor is None:
+        anchor = child(node, "anchor")
+    frm = child(anchor, "from")
+    if frm is None:
+        return None, None, 0, 0
+    row_node = child(frm, "row")
+    col_node = child(frm, "col")
+    row = column = None
+    try:
+        row = int(row_node.text) + 1 if row_node is not None and row_node.text else None
+    except (TypeError, ValueError):
+        pass
+    try:
+        column = int(col_node.text) + 1 if col_node is not None and col_node.text else None
+    except (TypeError, ValueError):
+        pass
+    row_offset = child(frm, "rowOff")
+    col_offset = child(frm, "colOff")
+    try:
+        roff = int(row_offset.text) if row_offset is not None and row_offset.text else 0
+    except (TypeError, ValueError):
+        roff = 0
+    try:
+        coff = int(col_offset.text) if col_offset is not None and col_offset.text else 0
+    except (TypeError, ValueError):
+        coff = 0
+    return row, column, roff, coff
+
+
+def read_xlsx_manifest(source) -> XlsxManifest:
+    """Enumerate OLE/package relationships, icons and anchor-to-cell positions."""
+    try:
+        package_context = zipfile.ZipFile(source)
+    except (OSError, zipfile.BadZipFile) as exc:
+        raise XlsxPackageError("source is not a valid XLSX/OPC ZIP package") from exc
+
+    with package_context as package:
+        names = set(package.namelist())
+        root_relationships = rels(package, "")
+        office_document = next(
+            (value for value in root_relationships.values()
+             if value[0] == "officeDocument" and not value[2]),
+            None,
+        )
+        if office_document is None:
+            raise XlsxPackageError("missing internal officeDocument relationship")
+        workbook_part = office_document[1]
+        if workbook_part not in names:
+            raise XlsxPackageError(f"workbook part missing: {workbook_part}")
+        try:
+            workbook = ET.fromstring(package.read(workbook_part))
+        except ET.ParseError as exc:
+            raise XlsxPackageError("invalid workbook XML") from exc
+        workbook_relationships = rels(package, workbook_part)
+
+        sheets = []
+        sheet_nodes = child(workbook, "sheets")
+        for index, node in enumerate(list(sheet_nodes) if sheet_nodes is not None else [], 1):
+            rel_id = _relationship_id(node)
+            relationship = workbook_relationships.get(rel_id)
+            if local(node.tag) != "sheet" or not node.get("name") or not relationship:
+                continue
+            if relationship[2]:
+                continue
+            sheet_part = relationship[1]
+            sheets.append(XlsxSheet(index, node.get("name"), sheet_part))
+
+        objects = []
+        ordinal = 0
+        external_count = 0
+        for sheet in sheets:
+            if sheet.part_name not in names:
+                continue
+            try:
+                sheet_xml = ET.fromstring(package.read(sheet.part_name))
+            except ET.ParseError as exc:
+                raise XlsxPackageError(f"invalid worksheet XML: {sheet.part_name}") from exc
+            relationships = rels(package, sheet.part_name)
+            for node in sheet_xml.iter():
+                if local(node.tag) != "oleObject":
+                    continue
+                ordinal += 1
+                rel_id = _relationship_id(node)
+                relationship = relationships.get(rel_id)
+                relationship_type = None
+                embedding_part = icon_part = external_target = None
+                is_external = False
+                if relationship:
+                    relationship_type, target, is_external = relationship
+                    if is_external:
+                        external_count += 1
+                        external_target = target
+                    elif relationship_type in {"oleObject", "package"}:
+                        embedding_part = target
+
+                object_properties = child(node, "objectPr")
+                row, column, row_offset, column_offset = _anchor_cell(node, object_properties)
+                icon_rel_id = _relationship_id(object_properties) if object_properties is not None else None
+                icon_relationship = relationships.get(icon_rel_id)
+                if icon_relationship and icon_relationship[0] == "image" and not icon_relationship[2]:
+                    icon_part = icon_relationship[1]
+
+                shape_id = node.get("shapeId")
+                raw_blob = package.read(embedding_part) if embedding_part in names else None
+                icon_blob = package.read(icon_part) if icon_part in names else None
+                read_error = None
+                if embedding_part and raw_blob is None:
+                    read_error = f"embedding part missing: {embedding_part}"
+                if icon_part and icon_blob is None:
+                    read_error = (read_error + "; " if read_error else "") + f"icon part missing: {icon_part}"
+
+                objects.append(XlsxOleObject(
+                    ordinal=ordinal,
+                    sheet_name=sheet.name,
+                    sheet_index=sheet.index,
+                    row=row,
+                    column=column,
+                    relationship_type=relationship_type,
+                    embedding_part=embedding_part,
+                    icon_part=icon_part,
+                    program_id=node.get("progId"),
+                    raw_blob=raw_blob,
+                    icon_blob=icon_blob,
+                    read_error=read_error,
+                    relationship_id=rel_id,
+                    external_target=external_target,
+                    is_external=is_external,
+                    row_offset=row_offset,
+                    column_offset=column_offset,
+                    shape_id=shape_id,
+                ))
+
+        return XlsxManifest(tuple(sheets), tuple(objects), external_count)
