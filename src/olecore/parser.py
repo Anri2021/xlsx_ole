@@ -78,10 +78,23 @@ def _native_with_oletools(data: bytes, *, package: bool) -> dict[str, Any] | Non
         payload = getattr(parsed, "data", None)
         if payload is None:
             return None
+        def decode_field(value):
+            if isinstance(value, bytes):
+                if ansi_encoding is None:
+                    return None, value
+                try:
+                    return value.rstrip(b"\\x00").decode(ansi_encoding), value
+                except (LookupError, UnicodeDecodeError):
+                    return None, value
+            return (value if isinstance(value, str) else None), None
+
+        filename, filename_raw = decode_field(getattr(parsed, "filename", None))
+        source_path, source_raw = decode_field(getattr(parsed, "src_path", None))
+        temp_path, temp_raw = decode_field(getattr(parsed, "temp_path", None))
         return {
-            "filename": getattr(parsed, "filename", None),
-            "source_path": getattr(parsed, "src_path", None),
-            "temp_path": getattr(parsed, "temp_path", None),
+            "filename": filename, "filename_raw": filename_raw,
+            "source_path": source_path, "source_path_raw": source_raw,
+            "temp_path": temp_path, "temp_path_raw": temp_raw,
             "actual_size": getattr(parsed, "actual_size", len(payload)),
             "payload": bytes(payload),
             "flags": getattr(parsed, "unknown_short", None),
@@ -408,7 +421,11 @@ def parse_ole(
                         storage_path=storage, raw_blob=stream_data.get(tuple(native_path)),
                         name=name, text=text_value, payload_blob=payload,
                         format_id=payload_sig.format_id if payload_sig else ("ole10native" if payload is not None else None),
-                        status="decoded" if payload is not None else "invalid_native_stream",
+                        status=(
+                            "decoded" if payload is not None
+                            else "linked_reference" if native.get("is_link") is True
+                            else "invalid_native_stream"
+                        ),
                         native_stream_path=native_path,
                         fields=fields,
                         presentations=presentations,
