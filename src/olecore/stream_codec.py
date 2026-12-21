@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import tempfile
+from pathlib import Path
 
 
 CFB_MAGIC = bytes.fromhex("D0CF11E0A1B11AE1")
@@ -34,6 +35,83 @@ class CompoundFileBuilder:
 
     def build(self, streams):
         raise NotImplementedError
+
+
+
+class CfbpyCompoundFileBuilder(CompoundFileBuilder):
+    """Optional CFB v3 writer backed by the external cfbpy package.
+
+    The input is a mapping of stream paths to bytes. Storage directories are
+    created from those paths. The result is reopened with olefile and every
+    stream is compared byte-for-byte before it is returned.
+    """
+
+    def build(self, streams):
+        try:
+            from cfbpy import compress
+        except ImportError as exc:
+            raise RuntimeError(
+                "Install the optional CFB writer extra: pip install olecore-xlsx[cfbwriter]"
+            ) from exc
+        try:
+            import olefile
+        except ImportError as exc:
+            raise RuntimeError("olefile is required to validate newly built CFB files") from exc
+
+        expected = {}
+        for raw_path, raw_data in streams.items():
+            if isinstance(raw_path, str):
+                parts = [part for part in raw_path.replace(chr(92), "/").split("/") if part]
+            else:
+                parts = list(raw_path)
+            if not parts or any(
+                not isinstance(part, str) or part in ("", ".", "..")
+                or "/" in part or chr(92) in part or "\\x00" in part
+                for part in parts
+            ):
+                raise ValueError(f"invalid CFB stream path: {raw_path!r}")
+            key = tuple(parts)
+            folded = tuple(part.casefold() for part in key)
+            if folded in expected:
+                raise ValueError(f"duplicate case-insensitive CFB stream path: {raw_path!r}")
+            expected[folded] = bytes(raw_data)
+
+        with tempfile.TemporaryDirectory(prefix="olecore-cfb-") as temporary:
+            root = Path(temporary) / "source"
+            root.mkdir()
+            for folded_path, data in expected.items():
+                # The original spelling is retained in this separate map.
+                original = next(
+                    tuple(key.split("/")) for key in []
+                ) if False else None
+            for raw_path, raw_data in streams.items():
+                if isinstance(raw_path, str):
+                    parts = [part for part in raw_path.replace(chr(92), "/").split("/") if part]
+                else:
+                    parts = list(raw_path)
+                target = root.joinpath(*parts)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(bytes(raw_data))
+
+            output = Path(temporary) / "result.cfb"
+            compress(str(root), str(output))
+            data = output.read_bytes()
+            if not data.startswith(CFB_MAGIC):
+                raise ValueError("cfbpy returned an invalid CFB signature")
+            with olefile.OleFileIO(output) as compound:
+                actual_paths = compound.listdir(streams=True, storages=False)
+                actual = {
+                    tuple(part.casefold() for part in path): compound.openstream(path).read()
+                    for path in actual_paths
+                }
+            if actual != expected:
+                missing = sorted(set(expected) - set(actual))
+                extra = sorted(set(actual) - set(expected))
+                changed = sorted(key for key in set(expected) & set(actual) if expected[key] != actual[key])
+                raise ValueError(
+                    f"CFB writer validation failed (missing={missing}, extra={extra}, changed={changed})"
+                )
+            return data
 
 
 class OleFileStreamPatcher:
