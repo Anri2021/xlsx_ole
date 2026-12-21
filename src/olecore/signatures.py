@@ -66,7 +66,7 @@ DEFAULT_SIGNATURES = SignatureRegistry([
     SignatureSpec("bzip2", b"BZh", extension=".bz2"),
     SignatureSpec("xz", bytes.fromhex("FD377A585A00"), extension=".xz"),
     SignatureSpec("rtf", b"{\\rtf", extension=".rtf"),
-    SignatureSpec("sqlite", b"SQLite format 3\\x00", extension=".sqlite"),
+    SignatureSpec("sqlite", b"SQLite format 3\x00", extension=".sqlite"),
     SignatureSpec("ole-cfb", bytes.fromhex("D0CF11E0A1B11AE1")),
 ])
 
