@@ -24,6 +24,7 @@ from .signatures import SignatureRegistry, SignatureSpec, detect_signature
 from .registry import FieldSpec, OleFormatRegistry, PayloadDecoder, StreamFormatSpec
 from .builtin_formats import make_default_registry
 from .stream_codec import (
+    CfbpyCompoundFileBuilder,
     CompoundFileBuilder,
     OleFileStreamPatcher,
     build_compound_file,
@@ -41,6 +42,6 @@ __all__ = [
     "read_attachments", "read_xlsx_attachments", "group_by_cell", "objects_at",
     "SignatureRegistry", "SignatureSpec", "detect_signature",
     "FieldSpec", "OleFormatRegistry", "PayloadDecoder", "StreamFormatSpec",
-    "make_default_registry", "parse_stream", "build_stream", "CompoundFileBuilder",
+    "make_default_registry", "parse_stream", "build_stream", "CompoundFileBuilder", "CfbpyCompoundFileBuilder",
     "OleFileStreamPatcher", "build_compound_file", "patch_compound_file",
 ]
