@@ -4,7 +4,7 @@ def convert_xlsx_to_duckdb(source,destination,*,header_row=1,registry=None,ansi_
     from .xlsx import read_xlsx_manifest
     from .attachments import read_attachments
     manifest=read_xlsx_manifest(source)
-    attachments=read_attachments(source,manifest.objects,ansi_encoding=ansi_encoding,include_stream_blobs=include_stream_blobs)
+    attachments=read_attachments(source,manifest.objects,registry=registry,ansi_encoding=ansi_encoding,include_stream_blobs=include_stream_blobs)
     bycell={}; bysheetcol={}
     for obj,parsed in attachments:
         if obj.cell_address:
