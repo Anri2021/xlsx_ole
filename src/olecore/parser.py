@@ -30,6 +30,8 @@ def _cfb_header(raw: bytes) -> dict[str, Any]:
     sector_shift, mini_shift = struct.unpack_from("<HH", raw, 30)
     if byte_order != 0xFFFE or sector_shift not in (9, 12) or mini_shift != 6:
         raise ValueError("invalid CFB byte order or sector shifts")
+    if major not in (3, 4) or (major == 3 and sector_shift != 9) or (major == 4 and sector_shift != 12):
+        raise ValueError("CFB major version and sector size are inconsistent")
     return {
         "signature": raw[:8],
         "header_clsid": raw[8:24],
@@ -193,7 +195,7 @@ def _run_registry(registry: Any, streams: dict[tuple[str, ...], bytes], ansi_enc
 
 
 def parse_ole(
-    raw: bytes,
+    raw,
     *,
     registry=None,
     ansi_encoding: str | None = None,
@@ -210,6 +212,17 @@ def parse_ole(
         raw = Path(raw).read_bytes()
     elif hasattr(raw, "read"):
         raw = raw.read()
+    if isinstance(raw, (str, bytes)) and isinstance(raw, str):
+        from pathlib import Path
+        raw = Path(raw).read_bytes()
+    elif hasattr(raw, "read"):
+        raw = raw.read()
+    elif not isinstance(raw, (bytes, bytearray, memoryview)):
+        try:
+            from pathlib import Path
+            raw = Path(raw).read_bytes()
+        except (TypeError, OSError) as exc:
+            raise TypeError("raw must be bytes-like, a filesystem path, or a binary file object") from exc
     raw = bytes(raw)
     signature = detect_signature(raw)
     if not raw.startswith(CFB_MAGIC):
