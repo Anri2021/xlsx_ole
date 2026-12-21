@@ -570,12 +570,19 @@ def _detect_document_format(data: bytes) -> tuple[str | None, dict[str, Any]]:
     return None, {}
 
 
-def parse_document(source, *, format_id: str | None = None, **options) -> DocumentParseResult:
+def parse_document(
+    source,
+    *,
+    format_id: str | None = None,
+    include_vba: bool = True,
+    **options,
+) -> DocumentParseResult:
     """Automatically identify and decode MSG, MSI, BIFF/XLS or VBA content.
 
-    Use format_id to force a decoder when the container is ambiguous. Unknown
-    structured-storage files remain available as opaque CFB rather than being
-    misclassified from arbitrary stream names.
+    A legacy XLS containing a VBA project is decoded twice through the
+    specialized xlrd and oletools readers, then combined in one result.
+    File extensions are only a fallback hint when structural detection is
+    inconclusive; the selected parser still validates the actual bytes.
     """
     data, filename = _read_bytes(source)
     selected = (format_id or "").strip().casefold().lstrip(".")
@@ -584,15 +591,40 @@ def parse_document(source, *, format_id: str | None = None, **options) -> Docume
         "windows-installer": "msi", "macro": "vba",
     }
     selected = aliases.get(selected, selected)
-    detection = {}
+    detected, detection = _detect_document_format(data)
     if not selected:
-        selected, detection = _detect_document_format(data)
+        selected = detected
+        if selected is None and filename:
+            suffix = Path(filename).suffix.casefold()
+            selected = {
+                ".msg": "msg",
+                ".msi": "msi",
+                ".xls": "biff",
+                ".xlt": "biff",
+                ".doc": "vba",
+                ".dot": "vba",
+                ".docm": "vba",
+                ".dotm": "vba",
+                ".xlsm": "vba",
+                ".xlsb": "vba",
+                ".ppt": "vba",
+                ".pptm": "vba",
+                ".ppsm": "vba",
+                ".pub": "vba",
+            }.get(suffix)
+
     if selected == "msg":
         result = parse_msg(data, **options)
     elif selected == "msi":
         result = parse_msi(data, **options)
     elif selected == "biff":
         result = parse_biff_xls(data, **options)
+        if include_vba and detection.get("contains_vba"):
+            vba_result = parse_vba(data, filename=filename)
+            result.records.extend(vba_result.records)
+            result.errors.extend(vba_result.errors)
+            result.metadata["vba"] = vba_result.metadata
+            result.metadata["vba_status"] = vba_result.status
     elif selected == "vba":
         result = parse_vba(data, filename=filename, **options)
     else:
