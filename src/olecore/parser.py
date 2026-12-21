@@ -331,7 +331,9 @@ def parse_ole(
                 ("powerpoint document", "legacy_powerpoint"),
                 ("visiodocument", "legacy_visio"),
                 ("__properties_version1.0", "outlook_msg"),
-                ("!_stringpool", "windows_installer"),
+                ("_stringpool", "windows_installer"),
+                ("_stringdata", "windows_installer"),
+                ("_tables", "windows_installer"),
                 ("database", "access_database"),
             ):
                 if required in lower_names and family not in document_families:
