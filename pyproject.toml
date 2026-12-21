@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "olecore-xlsx"
+version = "0.1.0"
+description = "Extensible, lossless OLE parsing and XLSX object mapping"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = []
+
+[project.optional-dependencies]
+ole = ["olefile>=0.47", "construct>=2.10.70"]
+xlsx = ["openpyxl>=3.1"]
+duckdb = ["olefile>=0.47", "construct>=2.10.70", "openpyxl>=3.1", "duckdb>=1.1"]
+test = ["pytest>=8", "olefile>=0.47", "construct>=2.10.70", "openpyxl>=3.1", "duckdb>=1.1"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
