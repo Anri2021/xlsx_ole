@@ -158,6 +158,8 @@ def convert_xlsx_to_duckdb(
                 )
             if not column_count:
                 column_count = len(header_values or ())
+            # DuckDB tables require a defined schema even for fully empty sheets.
+            column_count = max(1, column_count)
             names = _unique_headers(header_values, column_count)
             type_sets = [set() for _ in range(column_count)]
             first_data_row = (header_row + 1) if header_row else 1
