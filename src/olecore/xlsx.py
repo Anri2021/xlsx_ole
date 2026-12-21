@@ -162,6 +162,7 @@ def read_xlsx_manifest(source) -> XlsxManifest:
             except ET.ParseError as exc:
                 raise XlsxPackageError(f"invalid worksheet XML: {sheet.part_name}") from exc
             relationships = rels(package, sheet.part_name)
+            drawing_anchors = _drawing_anchors(package, sheet.part_name, relationships, names)
             for node in sheet_xml.iter():
                 if local(node.tag) != "oleObject":
                     continue
@@ -179,14 +180,21 @@ def read_xlsx_manifest(source) -> XlsxManifest:
                     elif relationship_type in {"oleObject", "package"}:
                         embedding_part = target
 
-                object_properties = child(node, "objectPr")
+                object_properties = next((item for item in node.iter() if local(item.tag) == "objectPr"), None)
                 row, column, row_offset, column_offset = _anchor_cell(node, object_properties)
+                shape_id = node.get("shapeId")
+                if row is None or column is None:
+                    fallback_anchor = drawing_anchors.get(_normalise_shape_id(shape_id))
+                    if fallback_anchor:
+                        row = row if row is not None else fallback_anchor[0]
+                        column = column if column is not None else fallback_anchor[1]
+                        row_offset = row_offset or fallback_anchor[2]
+                        column_offset = column_offset or fallback_anchor[3]
                 icon_rel_id = _relationship_id(object_properties) if object_properties is not None else None
                 icon_relationship = relationships.get(icon_rel_id)
                 if icon_relationship and icon_relationship[0] == "image" and not icon_relationship[2]:
                     icon_part = icon_relationship[1]
 
-                shape_id = node.get("shapeId")
                 raw_blob = package.read(embedding_part) if embedding_part in names else None
                 icon_blob = package.read(icon_part) if icon_part in names else None
                 read_error = None
