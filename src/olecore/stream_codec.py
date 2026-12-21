@@ -93,7 +93,7 @@ class CfbpyCompoundFileBuilder(CompoundFileBuilder):
             data = output.read_bytes()
             if not data.startswith(CFB_MAGIC):
                 raise ValueError("cfbpy returned an invalid CFB signature")
-            with olefile.OleFileIO(output) as compound:
+            with olefile.OleFileIO(str(output)) as compound:
                 actual_paths = compound.listdir(streams=True, storages=False)
                 actual = {
                     tuple(part.casefold() for part in path): compound.openstream(path).read()
