@@ -335,7 +335,7 @@ def _parse_target_device(data: bytes, *, ansi_encoding: str | None = None) -> di
             return None
         if offset < 12 or offset >= size:
             raise OleStructureError(f"DVTARGETDEVICE {label} offset is outside tdData")
-        end = data.find(b"\\x00", offset, size)
+        end = data.find(b"\x00", offset, size)
         if end < 0:
             raise OleStructureError(f"DVTARGETDEVICE {label} is not NUL terminated")
         raw = data[offset:end]

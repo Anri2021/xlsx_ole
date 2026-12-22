@@ -140,7 +140,7 @@ def test_manifest_rejects_oversized_xml_parts_before_parsing(tmp_path):
     path = tmp_path / "large-xml.xlsx"
     _package(path)
     with pytest.raises(Exception, match="configured size limit"):
-        read_xlsx_manifest(path)
+        read_xlsx_manifest(path, max_xml_size=8)
 
 
 def test_manifest_rejects_duplicate_relationship_ids(tmp_path):
