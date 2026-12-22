@@ -216,6 +216,7 @@ def test_directory_inventory_includes_directory_ids_links_and_orphan_entries(mon
     assert by_id[4].name == "BadPointer"
     assert by_id[5].entry_type_name == "empty"
     assert catalog.metadata["directory_entry_catalog_complete"] is True
+    assert catalog.metadata["directory_path_index_available"] is True
     assert catalog.metadata["directory_entry_orphan_count"] == 1
     assert catalog.metadata["unreferenced_directory_entry_ids"] == [4]
     assert catalog.metadata["directory_link_audit_complete"] is True
