@@ -219,6 +219,9 @@ def test_directory_inventory_includes_directory_ids_links_and_orphan_entries(mon
     assert by_id[5].entry_type_name == "empty"
     assert catalog.metadata["directory_entry_catalog_complete"] is True
     assert catalog.metadata["directory_path_index_available"] is True
+    assert catalog.metadata["directory_record_validation_complete"] is True
+    assert catalog.metadata["directory_record_validation_anomaly_count"] == 0
+    assert catalog.metadata["directory_record_semantically_valid"] is True
     assert catalog.metadata["directory_entry_orphan_count"] == 1
     assert catalog.metadata["unreferenced_directory_entry_ids"] == [4]
     assert catalog.metadata["directory_link_audit_complete"] is True
@@ -282,6 +285,66 @@ def test_directory_link_audit_detects_graph_and_red_black_tree_cycles(monkeypatc
     assert catalog.metadata["directory_tree_valid"] is False
 
 
+
+class _FakeOleFileWithInvalidDirectoryRecords(_FakeOleFileWithDirectory):
+    def __init__(self, stream):
+        super().__init__(stream)
+        raw = bytearray(self.directory_fp.getvalue())
+        # Stream entry 2: non-zero CLSID and timestamps, plus an illegal name.
+        raw[2 * 128:2 * 128 + 64] = (
+            "Pay/oad".encode("utf-16le") + b"\\x00\\x00"
+        ).ljust(64, b"\\x00")
+        raw[2 * 128 + 80:2 * 128 + 96] = bytes(range(1, 17))
+        struct.pack_into("<Q", raw, 2 * 128 + 100, 1)
+        struct.pack_into("<Q", raw, 2 * 128 + 108, 2)
+        # Storage entry 1 must have zero start sector and size.
+        struct.pack_into("<I", raw, 1 * 128 + 116, 5)
+        struct.pack_into("<I", raw, 1 * 128 + 120, 9)
+        # Object type 3 is not a valid MS-CFB Directory object type.
+        raw[4 * 128 + 66] = 3
+        self.directory_fp = _DirectoryStream(bytes(raw))
+
+
+def test_directory_record_semantic_validation_reports_invalid_fields(monkeypatch):
+    module = types.ModuleType("olefile")
+    module.OleFileIO = _FakeOleFileWithInvalidDirectoryRecords
+    monkeypatch.setitem(sys.modules, "olefile", module)
+
+    catalog = read_cfb_catalog(_cfb_header())
+    by_id = {item.directory_id: item for item in catalog.directory_entries}
+
+    assert "clsid:stream_clsid_must_be_zero" in by_id[2].validation_errors
+    assert "created_filetime:stream_creation_time_must_be_zero" in by_id[2].validation_errors
+    assert "modified_filetime:stream_modified_time_must_be_zero" in by_id[2].validation_errors
+    assert "name:contains_illegal_character" in by_id[2].validation_errors
+    assert "start_sector:storage_start_sector_must_be_zero" in by_id[1].validation_errors
+    assert "stream_size:storage_size_must_be_zero" in by_id[1].validation_errors
+    assert "entry_type:invalid_object_type" in by_id[4].validation_errors
+    assert catalog.metadata["directory_record_validation_anomaly_count"] >= 7
+    assert catalog.metadata["directory_record_semantically_valid"] is False
+
+
+class _FakeOleFileWithBadNameOrdering(_FakeOleFileWithDirectory):
+    def __init__(self, stream):
+        super().__init__(stream)
+        raw = bytearray(self.directory_fp.getvalue())
+        # A left child must sort before its parent; ZetaMeta is longer than Payload.
+        bad = _directory_record("ZetaMeta", 2, start_sector=9, size=12, color=0)
+        raw[3 * 128:4 * 128] = bad
+        self.directory_fp = _DirectoryStream(bytes(raw))
+
+
+def test_directory_tree_audit_checks_case_insensitive_bst_name_order(monkeypatch):
+    module = types.ModuleType("olefile")
+    module.OleFileIO = _FakeOleFileWithBadNameOrdering
+    monkeypatch.setitem(sys.modules, "olefile", module)
+
+    catalog = read_cfb_catalog(_cfb_header())
+    codes = {item["code"] for item in catalog.metadata["directory_tree_anomalies"]}
+    assert "name_not_less_than_upper_bound" in codes
+    assert catalog.metadata["directory_tree_valid"] is False
+
+
 def test_directory_inventory_limit_marks_catalog_as_truncated(monkeypatch):
     module = types.ModuleType("olefile")
     module.OleFileIO = _FakeOleFileWithDirectory
@@ -305,7 +368,7 @@ def test_parse_ole_exposes_same_directory_inventory_and_applies_limit(monkeypatc
     assert len(parsed.directory_entries) == 3
     assert parsed.metadata["directory_entry_catalog_truncated"] is True
     assert parsed.metadata["directory_entry_catalog_complete"] is False
-    assert parsed.streams[0].directory_id == 2
+    assert any(item.directory_id == 2 and item.path == ("Vendor", "Payload") for item in parsed.streams)
 
 
 def test_fat_and_minifat_chains_map_to_original_file_offsets_and_detect_cycles(monkeypatch):
