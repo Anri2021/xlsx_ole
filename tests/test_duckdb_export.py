@@ -6,7 +6,7 @@ import zipfile
 import pytest
 
 
-def _workbook_with_ole(path):
+def _workbook_with_ole(path, embedded_data=None):
     openpyxl = pytest.importorskip("openpyxl")
     workbook = openpyxl.Workbook()
     sheet = workbook.active
@@ -60,7 +60,9 @@ def _workbook_with_ole(path):
     entries["xl/worksheets/_rels/sheet1.xml.rels"] = ET.tostring(
         sheet_rels, encoding="utf-8", xml_declaration=True
     )
-    entries["xl/embeddings/oleObject1.bin"] = b"%PDF-1.7 test attachment"
+    entries["xl/embeddings/oleObject1.bin"] = (
+        embedded_data if embedded_data is not None else b"%PDF-1.7 test attachment"
+    )
     entries["xl/media/icon.png"] = b"PNG icon"
 
     with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as target:
@@ -133,5 +135,45 @@ def test_xlsx_to_duckdb_keeps_typed_values_and_ole_list(tmp_path):
         }
         assert {"sector_chain_json", "sector_chain_file_offsets_json", "sector_chain_status"}.issubset(chain_columns)
         assert "link_errors_json" in chain_columns
+    finally:
+        connection.close()
+
+
+
+def test_xlsx_to_duckdb_persists_physical_cfb_directory_and_sector_chains(tmp_path):
+    pytest.importorskip("cfbpy")
+    pytest.importorskip("olefile")
+    duckdb = pytest.importorskip("duckdb")
+
+    from olecore import CfbpyCompoundFileBuilder
+    from olecore.duckdb_export import convert_xlsx_to_duckdb
+
+    embedded = CfbpyCompoundFileBuilder().build({
+        ("Vendor", "Tiny"): b"tiny stream",
+        ("LargeStream",): b"L" * 5000,
+    })
+    source = tmp_path / "cfb-attachment.xlsx"
+    destination = tmp_path / "cfb-attachment.duckdb"
+    _workbook_with_ole(source, embedded)
+    report = convert_xlsx_to_duckdb(source, destination)
+
+    assert report.attachment_count == 1
+    assert report.directory_entry_count >= 4
+    assert report.sector_chain_anomaly_count == 0
+    assert report.directory_link_anomaly_count == 0
+    assert report.directory_tree_anomaly_count == 0
+
+    connection = duckdb.connect(str(destination), read_only=True)
+    try:
+        rows = connection.execute(
+            "SELECT name, entry_type_name, directory_path, sector_chain_kind, "
+            "sector_chain_status, link_errors_json "
+            "FROM _internal.ole_directory_entries "
+            "ORDER BY directory_id"
+        ).fetchall()
+        assert any(row[1] == "root" for row in rows)
+        assert any(row[2] == "Vendor/Tiny" and row[4] == "complete" for row in rows)
+        assert any(row[3] == "fat" and row[4] == "complete" for row in rows)
+        assert all(row[5] == "[]" for row in rows)
     finally:
         connection.close()
