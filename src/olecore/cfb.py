@@ -139,7 +139,7 @@ def _validate_limit(name: str, value: int | None) -> None:
 
 _DIRECTORY_ENTRY_STRUCT = "<64sHBBIII16sIQQIII"
 _DIRECTORY_ENTRY_SIZE = struct.calcsize(_DIRECTORY_ENTRY_STRUCT)
-_DIRECTORY_ENTRY_TYPES = {0: "empty", 1: "storage", 2: "stream", 3: "lockbytes", 4: "property", 5: "root"}
+_DIRECTORY_ENTRY_TYPES = {0: "empty", 1: "storage", 2: "stream", 5: "root"}
 _DIRECTORY_ENTRY_COLORS = {0: "red", 1: "black"}
 _NOSTREAM = 0xFFFFFFFF
 
@@ -385,6 +385,149 @@ def _attach_sector_chains(
 
 
 
+
+def _validate_directory_record_semantics(
+    records: list[CfbDirectoryEntry],
+    major_version: int,
+    scan_complete: bool,
+) -> tuple[list[CfbDirectoryEntry], dict[str, Any]]:
+    """Validate normative Directory-record field rules without discarding bytes."""
+    errors_by_id: dict[int, list[str]] = {item.directory_id: [] for item in records}
+    anomalies: list[dict[str, Any]] = []
+    warnings: list[dict[str, Any]] = []
+    root_entries = [item for item in records if item.entry_type == 5]
+    nonzero_v3_high_size_count = 0
+
+    def add(item: CfbDirectoryEntry, field: str, code: str, value: Any = None) -> None:
+        message = "{}:{}".format(field, code)
+        if message not in errors_by_id[item.directory_id]:
+            errors_by_id[item.directory_id].append(message)
+        anomalies.append({
+            "directory_id": item.directory_id,
+            "field": field,
+            "code": code,
+            "value": value,
+        })
+
+    def warn(item: CfbDirectoryEntry, field: str, code: str, value: Any = None) -> None:
+        warnings.append({
+            "directory_id": item.directory_id,
+            "field": field,
+            "code": code,
+            "value": value,
+        })
+
+    for item in records:
+        if item.entry_type == 0:
+            invalid_fields = []
+            if any(item.raw_name):
+                invalid_fields.append("name")
+            if item.name_length != 0:
+                invalid_fields.append("name_length")
+            if item.color != 0:
+                invalid_fields.append("color")
+            if item.clsid is not None:
+                invalid_fields.append("clsid")
+            if item.state_bits != 0:
+                invalid_fields.append("state_bits")
+            if item.created_filetime is not None or item.modified_filetime is not None:
+                invalid_fields.append("timestamps")
+            if item.start_sector != 0:
+                invalid_fields.append("start_sector")
+            if item.stream_size_low != 0 or item.stream_size_high != 0:
+                invalid_fields.append("stream_size")
+            if item.left_sibling_id is not None or item.right_sibling_id is not None or item.child_id is not None:
+                invalid_fields.append("pointers")
+            for field in invalid_fields:
+                add(item, field, "nonzero_field_in_unallocated_entry")
+            continue
+
+        if item.entry_type not in (1, 2, 5):
+            add(item, "entry_type", "invalid_object_type", item.entry_type)
+            continue
+
+        if item.name_length < 2 or item.name_length > 64 or item.name_length % 2:
+            add(item, "name_length", "invalid_utf16_name_length", item.name_length)
+        elif item.raw_name[item.name_length - 2:item.name_length] != bytes((0, 0)):
+            add(item, "name", "missing_utf16_terminator")
+        if item.name is None:
+            add(item, "name", "name_not_decoded")
+        else:
+            for illegal in ("/", chr(92), ":", "!"):
+                if illegal in item.name:
+                    add(item, "name", "contains_illegal_character", illegal)
+            if chr(0) in item.name:
+                add(item, "name", "contains_embedded_null")
+
+        if item.color not in (0, 1):
+            add(item, "color", "invalid_color_flag", item.color)
+
+        if item.entry_type == 1:
+            if item.start_sector != 0:
+                add(item, "start_sector", "storage_start_sector_must_be_zero", item.start_sector)
+            if item.stream_size_low != 0 or item.stream_size_high != 0:
+                add(item, "stream_size", "storage_size_must_be_zero", item.stream_size)
+        elif item.entry_type == 2:
+            if item.clsid is not None:
+                add(item, "clsid", "stream_clsid_must_be_zero", item.clsid)
+            if item.created_filetime is not None:
+                add(item, "created_filetime", "stream_creation_time_must_be_zero", item.created_filetime)
+            if item.modified_filetime is not None:
+                add(item, "modified_filetime", "stream_modified_time_must_be_zero", item.modified_filetime)
+            if item.state_bits != 0:
+                warn(item, "state_bits", "stream_state_bits_should_be_zero", item.state_bits)
+            if item.child_id is not None:
+                add(item, "child_id", "stream_child_must_be_nostream", item.child_id)
+
+        if item.entry_type == 5:
+            if item.directory_id != 0:
+                add(item, "directory_id", "root_entry_must_have_id_zero", item.directory_id)
+            if item.name != "Root Entry":
+                add(item, "name", "root_entry_name_must_be_root_entry", item.name)
+            if item.left_sibling_id is not None or item.right_sibling_id is not None:
+                add(item, "sibling_ids", "root_entry_must_not_have_siblings")
+            if item.created_filetime is not None:
+                add(item, "created_filetime", "root_creation_time_must_be_zero", item.created_filetime)
+
+        if major_version == 3 and item.stream_size_high != 0:
+            nonzero_v3_high_size_count += 1
+            warn(item, "stream_size_high",
+                 "legacy_nonzero_v3_high_dword_ignored_for_compatibility",
+                 item.stream_size_high)
+
+    for item in root_entries:
+        if item.directory_id != 0:
+            add(item, "directory_id", "root_entry_must_be_directory_id_zero", item.directory_id)
+    if len(root_entries) > 1:
+        for item in root_entries[1:]:
+            add(item, "entry_type", "multiple_root_entries")
+    if scan_complete and len(root_entries) != 1:
+        anomalies.append({
+            "directory_id": 0 if records else None,
+            "field": "entry_type",
+            "code": "root_entry_count_must_be_one",
+            "value": len(root_entries),
+        })
+        if records and not root_entries:
+            errors_by_id.setdefault(0, []).append("entry_type:root_entry_missing")
+
+    enriched = [
+        replace(item, validation_errors=tuple(errors_by_id.get(item.directory_id, ())))
+        for item in records
+    ]
+    stats = {
+        "directory_record_validation_available": True,
+        "directory_record_validation_complete": scan_complete,
+        "directory_record_validation_anomaly_count": len(anomalies),
+        "directory_record_validation_anomalies": anomalies,
+        "directory_record_semantically_valid": len(anomalies) == 0,
+        "directory_record_validation_warning_count": len(warnings),
+        "directory_record_validation_warnings": warnings,
+        "directory_v3_nonzero_size_high_dword_count": nonzero_v3_high_size_count,
+    }
+    return enriched, stats
+
+
 def _audit_directory_links(
     records: list[CfbDirectoryEntry],
     total_slots: int | None,
@@ -613,6 +756,14 @@ def _read_directory_entries(compound: Any, container_info: dict[str, Any],
             "directory_entry_catalog_error": "olefile does not expose the raw Directory stream",
             "directory_entry_catalog_truncated": False,
             "directory_path_index_available": False,
+            "directory_record_validation_available": False,
+            "directory_record_validation_complete": False,
+            "directory_record_validation_anomaly_count": 0,
+            "directory_record_validation_anomalies": [],
+            "directory_record_semantically_valid": False,
+            "directory_record_validation_warning_count": 0,
+            "directory_record_validation_warnings": [],
+            "directory_v3_nonzero_size_high_dword_count": 0,
             "directory_link_audit_available": False,
             "directory_link_audit_complete": False,
             "directory_link_unresolved_reference_count": 0,
@@ -745,14 +896,22 @@ def _read_directory_entries(compound: Any, container_info: dict[str, Any],
         parse_errors.append("Directory stream declares {} trailing bytes".format(trailing_bytes))
     if read_error:
         parse_errors.append("Directory stream read failed: {}".format(read_error))
+    scan_complete = (
+        not truncated
+        and not read_error
+        and not trailing_bytes
+        and len(raw_directory) % _DIRECTORY_ENTRY_SIZE == 0
+        and (total_slots is None or len(records) == total_slots)
+    )
+    records, record_validation_stats = _validate_directory_record_semantics(
+        records, major_version, scan_complete
+    )
     records, link_stats = _audit_directory_links(records, total_slots, truncated)
     records, chain_stats = _attach_sector_chains(records, compound, container_info, raw_size)
     orphan_ids = [item.directory_id for item in records
                   if item.entry_type != 0 and item.is_referenced is False]
     referenced_count = sum(1 for item in records if item.is_referenced is True)
-    complete = (not truncated and not read_error and not trailing_bytes
-                and len(raw_directory) % _DIRECTORY_ENTRY_SIZE == 0
-                and (total_slots is None or len(records) == total_slots))
+    complete = scan_complete
     chain_stats["sector_chain_catalog_complete"] = (
         bool(chain_stats.get("sector_chain_catalog_complete")) and complete
     )
@@ -768,6 +927,7 @@ def _read_directory_entries(compound: Any, container_info: dict[str, Any],
         "directory_entry_catalog_error": read_error,
         "directory_entry_catalog_truncated": truncated,
         "directory_path_index_available": path_index_available,
+        **record_validation_stats,
         **link_stats,
         **chain_stats,
     }
