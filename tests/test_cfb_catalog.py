@@ -158,7 +158,7 @@ class _FakeOleFileWithDirectory(_FakeOleFile):
     def __init__(self, stream):
         super().__init__(stream)
         leaf = _TreeEntry(2, "Payload", 2)
-        unlinked = _TreeEntry(3, "Unlinked", 2)
+        unlinked = _TreeEntry(3, "Meta", 2)
         storage = _TreeEntry(1, "Vendor", 1, [unlinked, leaf])
         self.root = _TreeEntry(0, "Root Entry", 5, [storage])
         self.fat = [0xFFFFFFFE] * 32
@@ -168,9 +168,9 @@ class _FakeOleFileWithDirectory(_FakeOleFile):
             _directory_record("Root Entry", 5, child_id=1, start_sector=10, size=512),
             _directory_record("Vendor", 1, child_id=2, clsid="11111111-2222-3333-4444-555555555555", state_bits=34),
             _directory_record("Payload", 2, left_id=3, start_sector=7, size=3),
-            _directory_record("Unlinked", 2, start_sector=9, size=12, color=0),
+            _directory_record("Meta", 2, start_sector=9, size=12, color=0),
             _directory_record("BadPointer", 2, right_id=99, start_sector=50, size=12),
-            bytes(128),
+            _directory_record("", 0, color=0),
         ]))
 
 
@@ -212,8 +212,8 @@ def test_directory_inventory_includes_directory_ids_links_and_orphan_entries(mon
     assert by_id[2].start_sector == 7
     assert by_id[2].stream_size == 3
     assert by_id[2].left_sibling_id == 3
-    assert by_id[3].name == "Unlinked"
-    assert by_id[3].path == ("Vendor", "Unlinked")
+    assert by_id[3].name == "Meta"
+    assert by_id[3].path == ("Vendor", "Meta")
     assert by_id[3].is_referenced is True
     assert by_id[4].name == "BadPointer"
     assert by_id[5].entry_type_name == "empty"
@@ -261,7 +261,7 @@ class _FakeOleFileWithDirectoryCycle(_FakeOleFileWithDirectory):
     def __init__(self, stream):
         super().__init__(stream)
         raw = bytearray(self.directory_fp.getvalue())
-        # Unlinked.right -> Payload while Payload.left -> Unlinked.
+        # Meta.right -> Payload while Payload.left -> Meta.
         raw[3 * 128 + 72:3 * 128 + 76] = struct.pack("<I", 2)
         self.directory_fp = _DirectoryStream(bytes(raw))
 
