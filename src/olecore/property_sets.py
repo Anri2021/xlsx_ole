@@ -254,7 +254,7 @@ def parse_property_set_stream(data: bytes, *, ansi_encoding: str | None = None) 
     descriptors = []
     for index in range(count):
         pos = 28 + index * 20
-        fmtid = str(uuid.UUID(bytes_le=data[pos:pos + 16]))
+        fmtid = str(uuid.UUID(bytes_le=data[pos:pos + 16])).upper()
         section_offset = struct.unpack_from("<I", data, pos + 16)[0]
         if section_offset < 28 + count * 20 or section_offset + 8 > len(data):
             raise PropertySetError("property-set section offset is outside stream bounds")
