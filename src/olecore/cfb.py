@@ -520,7 +520,7 @@ def _validate_directory_record_semantics(
         "directory_record_validation_complete": scan_complete,
         "directory_record_validation_anomaly_count": len(anomalies),
         "directory_record_validation_anomalies": anomalies,
-        "directory_record_semantically_valid": len(anomalies) == 0,
+        "directory_record_semantically_valid": scan_complete and len(anomalies) == 0,
         "directory_record_validation_warning_count": len(warnings),
         "directory_record_validation_warnings": warnings,
         "directory_v3_nonzero_size_high_dword_count": nonzero_v3_high_size_count,
@@ -786,7 +786,11 @@ def _audit_directory_links(
         "directory_tree_name_order_complete": (
             audit_complete and unresolved_references == 0 and not name_order_unresolved_ids
         ),
-        "directory_tree_valid": len(tree_anomalies) == 0 and len(anomalies) == 0,
+        "directory_tree_valid": (
+            audit_complete and unresolved_references == 0
+            and not name_order_unresolved_ids
+            and len(tree_anomalies) == 0 and len(anomalies) == 0
+        ),
     }
     return enriched, stats
 
@@ -968,6 +972,24 @@ def _read_directory_entries(compound: Any, container_info: dict[str, Any],
         records, major_version, scan_complete
     )
     records, link_stats = _audit_directory_links(records, total_slots, truncated)
+    link_stats["directory_link_audit_complete"] = (
+        bool(link_stats.get("directory_link_audit_complete")) and scan_complete
+    )
+    link_stats["directory_tree_validation_complete"] = (
+        bool(link_stats.get("directory_tree_validation_complete")) and scan_complete
+    )
+    link_stats["directory_tree_name_order_complete"] = (
+        bool(link_stats.get("directory_tree_name_order_complete")) and scan_complete
+    )
+    link_stats["directory_link_graph_valid"] = (
+        bool(link_stats.get("directory_link_graph_valid"))
+        and link_stats["directory_link_audit_complete"]
+    )
+    link_stats["directory_tree_valid"] = (
+        bool(link_stats.get("directory_tree_valid"))
+        and link_stats["directory_tree_validation_complete"]
+        and link_stats["directory_tree_name_order_complete"]
+    )
     records, chain_stats = _attach_sector_chains(records, compound, container_info, raw_size)
     orphan_ids = [item.directory_id for item in records
                   if item.entry_type != 0 and item.is_referenced is False]
