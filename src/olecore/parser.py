@@ -259,6 +259,7 @@ def parse_ole(
     max_nested_bytes: int = 32 * 1024 * 1024,
     max_stream_bytes: int | None = None,
     max_total_stream_bytes: int | None = None,
+    max_directory_entries: int | None = 100_000,
     _depth: int = 0,
     _seen_hashes: set[bytes] | None = None,
 ) -> OleParseResult:
@@ -277,6 +278,7 @@ def parse_ole(
         raise ValueError("max_nested_bytes must be a non-negative integer")
     _validate_optional_limit("max_stream_bytes", max_stream_bytes)
     _validate_optional_limit("max_total_stream_bytes", max_total_stream_bytes)
+    _validate_optional_limit("max_directory_entries", max_directory_entries)
     if isinstance(raw, str):
         from pathlib import Path
         raw = Path(raw).read_bytes()
@@ -331,6 +333,7 @@ def parse_ole(
     storage_clsids: dict[tuple[str, ...], str | None] = {}
     metadata: dict[str, Any] = {}
     decoded_formats: list[ExtractedContent] = []
+    directory_entries = []
     objects: list[OleEmbeddedObject] = []
 
     try:
@@ -342,6 +345,7 @@ def parse_ole(
                 include_stream_blobs=include_stream_blobs,
                 max_stream_bytes=max_stream_bytes,
                 max_total_stream_bytes=max_total_stream_bytes,
+                max_directory_entries=max_directory_entries,
             )
             errors = list(catalog.errors)
             streams = catalog.streams
@@ -350,6 +354,7 @@ def parse_ole(
             stream_paths = catalog.stream_paths
             storage_paths = catalog.storage_paths
             storage_clsids = catalog.storage_clsids
+            directory_entries = catalog.directory_entries
             metadata = dict(catalog.metadata)
             metadata["property_sets"] = _property_sets(ole, stream_paths, errors)
             detailed_property_sets = {}
@@ -524,6 +529,7 @@ def parse_ole(
                                 max_nested_bytes=max_nested_bytes,
                                 max_stream_bytes=max_stream_bytes,
                                 max_total_stream_bytes=max_total_stream_bytes,
+                                max_directory_entries=max_directory_entries,
                                 signature_registry=signature_registry,
                                 _depth=_depth + 1, _seen_hashes=_seen_hashes,
                             )
@@ -638,6 +644,7 @@ def parse_ole(
                 streams=streams, errors=errors, storages=storages,
                 objects=objects, metadata=metadata,
                 container_info=container_info, decoded_formats=decoded_formats,
+                directory_entries=directory_entries,
             )
     except Exception as exc:
         return OleParseResult(
@@ -645,4 +652,5 @@ def parse_ole(
             format_id="cfb", streams=streams, storages=storages,
             errors=errors + [str(exc)], container_info=container_info,
             metadata=metadata, objects=objects, decoded_formats=decoded_formats,
+            directory_entries=directory_entries,
         )
