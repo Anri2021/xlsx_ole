@@ -47,7 +47,7 @@ for stream in catalog.streams:
 parsed = parse_ole("object.cfb")
 ~~~
 
-`read_cfb_catalog()` מחזירה את הבתים המקוריים, כותרת CFB, את כל רשומות ה־Storage/Stream ואת bytes של Streams שנקראו בהצלחה. היא אינה מפרשת CompObj/Ole/Ole10Native/Property Sets ואינה מפעילה decoder. אפשר להגדיר `max_stream_bytes` ו־`max_total_stream_bytes`; גם כאשר Stream לא נקרא בגלל מגבלה, נתיבו וגודלו נשמרים עם `read_status` ו־`parse_error`.
+`read_cfb_catalog()` מחזירה את הבתים המקוריים, כותרת CFB, את כל רשומות ה־Storage/Stream ואת bytes של Streams שנקראו בהצלחה. היא אינה מפרשת CompObj/Ole/Ole10Native/Property Sets ואינה מפעילה decoder. בנוסף, `directory_entries` מציגה את רשומות ה־Directory הפיזיות: Directory ID, סוג/צבע, קישורי left/right/child, CLSID, State Bits, ערכי FILETIME גולמיים, start sector וגודל. רשומה שאינה נגישה מעץ ה־Storage נשמרת עם `path=None` ואינה נעלמת. ברירת המחדל סורקת עד 100,000 רשומות (`max_directory_entries`); ניתן להעביר `None` לסריקה ללא תקרה. `directory_entry_catalog_complete` ו־`directory_entry_catalog_truncated` מציינים במפורש אם האינדקס מלא. אפשר להגדיר `max_stream_bytes` ו־`max_total_stream_bytes`; גם כאשר Stream לא נקרא בגלל מגבלה, נתיבו וגודלו נשמרים עם `read_status` ו־`parse_error`.
 
 `parse_ole()` משתמשת באותה שכבת CFB ומוסיפה פענוח מבנים סטנדרטיים, זיהוי קבצים מקוננים ו־Registry אופציונלי. כל Stream שלא הוכר מוצג ב־`streams` וב־`metadata["unclassified_stream_paths"]`. תוצאות Extensions נמצאות גם ב־`decoded_formats` וגם ב־`objects`, גם כשאין להן Payload.
 
@@ -206,6 +206,7 @@ print(report)
 - בקרי ActiveX/Form ויחסי OLE יתומים נשמרים ב־`_internal.controls` וב־`_internal.orphan_relationships`; שדות בקרי VML נשמרים גם ב־`fields_json`. אובייקטי CFB שנמצאים בתוך כל attachment (רמה ראשונה וגם descendants) נשמרים ב־`_internal.nested_objects` עם parent IDs ורמת קינון.
 - _internal.attachments מכילה את כל האובייקטים, כולל אובייקטים חיצוניים/לא משויכים לתא, יחד עם icon, raw BLOB, payload, סטטוס ושגיאות.
 - _internal.ole_streams ו־_internal.ole_storages שומרות את קטלוג ה־CFB הגולמי לכל attachment: נתיבים, גדלים, CLSID, זמנים, SHA-256, read_status ושגיאות; Stream bytes נשמרים ב־BLOB אם `include_stream_blobs=True`.
+- _internal.ole_directory_entries שומרת את ה־Directory ID, קישורי העץ, State Bits, CLSID, FILETIME, start sector וגודל; גם רשומות orphan נשמרות. מגבלת ברירת המחדל היא 100,000 רשומות (`max_directory_entries`) והקטיעה מסומנת.
 - _internal.ole_decoded_formats שומרת תוצאות Parser רשומות, כולל תוצאות metadata-only, decoder_id, source_streams, fields ו־Payload אופציונלי.
 - שם או טקסט לא ידועים נשארים NULL; ProgID נשמר בשדה נפרד ולא מוצג בתור שם קובץ.
 
