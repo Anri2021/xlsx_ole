@@ -51,6 +51,16 @@ class OleEmbeddedObject:
     native_stream_path: tuple[str, ...] | None = None
     fields: dict[str, Any] = field(default_factory=dict)
     presentations: list[dict[str, Any]] = field(default_factory=list)
+    # Stable, descriptive relationships. These are additive and do not replace
+    # the original storage/stream paths or byte blobs.
+    object_id: str | None = None
+    parent_object_id: str | None = None
+    object_kind: str | None = None
+    clsid: str | None = None
+    prog_id: str | None = None
+    source_moniker: dict[str, Any] | None = None
+    nesting_level: int = 0
+    nested_objects: list["OleEmbeddedObject"] = field(default_factory=list)
 
 
 @dataclass
@@ -132,6 +142,41 @@ class XlsxOleObject:
     row_offset: int = 0
     column_offset: int = 0
     shape_id: str | None = None
+    object_kind: str = "unknown"
+    anchor_type: str | None = None
+    end_row: int | None = None
+    end_column: int | None = None
+    end_row_offset: int = 0
+    end_column_offset: int = 0
+
+    @property
+    def cell_address(self) -> CellAddress | None:
+        if self.row is not None and self.column is not None:
+            return CellAddress(self.sheet_name, self.row, self.column)
+        return None
+
+
+@dataclass
+class XlsxControl:
+    """Static metadata and raw parts for an Excel form/ActiveX control."""
+
+    ordinal: int
+    sheet_name: str
+    sheet_index: int
+    name: str | None = None
+    shape_id: str | None = None
+    relationship_id: str | None = None
+    control_part: str | None = None
+    binary_part: str | None = None
+    properties_part: str | None = None
+    control_type: str | None = None
+    raw_control: bytes | None = None
+    raw_binary: bytes | None = None
+    raw_properties: bytes | None = None
+    row: int | None = None
+    column: int | None = None
+    external_target: str | None = None
+    read_error: str | None = None
 
     @property
     def cell_address(self) -> CellAddress | None:

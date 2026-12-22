@@ -12,7 +12,7 @@ import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from urllib.parse import unquote
 
-from .model import XlsxOleObject, XlsxSheet
+from .model import XlsxControl, XlsxOleObject, XlsxSheet
 
 
 class XlsxPackageError(ValueError):
@@ -24,6 +24,8 @@ class XlsxManifest:
     sheets: tuple[XlsxSheet, ...]
     objects: tuple[XlsxOleObject, ...]
     external_object_count: int = 0
+    controls: tuple[XlsxControl, ...] = ()
+    orphan_relationships: tuple[dict, ...] = ()
 
 
 def local(tag: str) -> str:
@@ -234,7 +236,10 @@ def read_xlsx_manifest(source) -> XlsxManifest:
             sheets.append(XlsxSheet(index, node.get("name"), sheet_part))
 
         objects = []
+        controls = []
+        orphan_relationships = []
         ordinal = 0
+        control_ordinal = 0
         external_count = 0
         for sheet in sheets:
             if sheet.part_name not in names:
@@ -245,11 +250,14 @@ def read_xlsx_manifest(source) -> XlsxManifest:
                 raise XlsxPackageError(f"invalid worksheet XML: {sheet.part_name}") from exc
             relationships = rels(package, sheet.part_name)
             drawing_anchors = _drawing_anchors(package, sheet.part_name, relationships, names)
+            used_relationship_ids = set()
             for node in sheet_xml.iter():
                 if local(node.tag) != "oleObject":
                     continue
                 ordinal += 1
                 rel_id = _relationship_id(node)
+                if rel_id:
+                    used_relationship_ids.add(rel_id)
                 relationship = relationships.get(rel_id)
                 relationship_type = None
                 embedding_part = icon_part = external_target = None
@@ -277,6 +285,21 @@ def read_xlsx_manifest(source) -> XlsxManifest:
                 if icon_relationship and icon_relationship[0] == "image" and not icon_relationship[2]:
                     icon_part = icon_relationship[1]
 
+                anchor_node = child(object_properties, "anchor") if object_properties is not None else child(node, "anchor")
+                anchor_type = local(anchor_node.tag) if anchor_node is not None else None
+                end_row = end_column = None
+                end_row_offset = end_column_offset = 0
+                end_node = child(anchor_node, "to")
+                if end_node is not None:
+                    try:
+                        rn, cn = child(end_node, "row"), child(end_node, "col")
+                        end_row = int(rn.text) + 1 if rn is not None and rn.text else None
+                        end_column = int(cn.text) + 1 if cn is not None and cn.text else None
+                        ro, co = child(end_node, "rowOff"), child(end_node, "colOff")
+                        end_row_offset = int(ro.text) if ro is not None and ro.text else 0
+                        end_column_offset = int(co.text) if co is not None and co.text else 0
+                    except (TypeError, ValueError):
+                        end_row = end_column = None
                 raw_blob = package.read(embedding_part) if embedding_part in names else None
                 icon_blob = package.read(icon_part) if icon_part in names else None
                 read_error = None
@@ -304,6 +327,86 @@ def read_xlsx_manifest(source) -> XlsxManifest:
                     row_offset=row_offset,
                     column_offset=column_offset,
                     shape_id=shape_id,
+                    object_kind=(
+                        "external_link" if is_external else
+                        "package" if (node.get("progId") or "").casefold() == "package" or relationship_type == "package" else
+                        "activex" if "activex" in (node.get("progId") or "").casefold() else
+                        "embedded_ole" if embedding_part else "unknown"
+                    ),
+                    anchor_type=anchor_type,
+                    end_row=end_row,
+                    end_column=end_column,
+                    end_row_offset=end_row_offset,
+                    end_column_offset=end_column_offset,
                 ))
 
-        return XlsxManifest(tuple(sheets), tuple(objects), external_count)
+            for node in sheet_xml.iter():
+                if local(node.tag) != "control":
+                    continue
+                control_ordinal += 1
+                rel_id = _relationship_id(node)
+                if rel_id:
+                    used_relationship_ids.add(rel_id)
+                relation = relationships.get(rel_id)
+                control_part = relation[1] if relation and not relation[2] else None
+                external_target = relation[1] if relation and relation[2] else None
+                related = rels(package, control_part) if control_part else {}
+                binary_part = next(
+                    (target for rel_type, target, external in related.values()
+                     if rel_type in {"activeXControlBinary", "activeXControl"} and not external),
+                    None,
+                )
+                properties_part = next(
+                    (target for rel_type, target, external in related.values()
+                     if rel_type in {"ctrlProp", "controlProperties"} and not external),
+                    None,
+                )
+                raw_control = package.read(control_part) if control_part in names else None
+                raw_binary = package.read(binary_part) if binary_part in names else None
+                raw_properties = package.read(properties_part) if properties_part in names else None
+                control_type = node.get("type")
+                if raw_control:
+                    try:
+                        control_xml = ET.fromstring(raw_control)
+                        control_type = control_type or control_xml.get("classid") or local(control_xml.tag)
+                    except ET.ParseError:
+                        pass
+                shape_id = node.get("shapeId")
+                anchor = drawing_anchors.get(_normalise_shape_id(shape_id))
+                controls.append(XlsxControl(
+                    ordinal=control_ordinal,
+                    sheet_name=sheet.name,
+                    sheet_index=sheet.index,
+                    name=node.get("name"),
+                    shape_id=shape_id,
+                    relationship_id=rel_id,
+                    control_part=control_part,
+                    binary_part=binary_part,
+                    properties_part=properties_part,
+                    control_type=control_type,
+                    raw_control=raw_control,
+                    raw_binary=raw_binary,
+                    raw_properties=raw_properties,
+                    row=anchor[0] if anchor else None,
+                    column=anchor[1] if anchor else None,
+                    external_target=external_target,
+                    read_error=(
+                        f"control part missing: {control_part}" if control_part and raw_control is None else
+                        f"ActiveX binary part missing: {binary_part}" if binary_part and raw_binary is None else None
+                    ),
+                ))
+            for rel_id, (rel_type, target, external) in relationships.items():
+                if rel_type in {"oleObject", "package"} and rel_id not in used_relationship_ids:
+                    orphan_relationships.append({
+                        "sheet_name": sheet.name, "sheet_part": sheet.part_name,
+                        "relationship_id": rel_id, "relationship_type": rel_type,
+                        "target": target, "is_external": external,
+                    })
+
+        return XlsxManifest(tuple(sheets), tuple(objects), external_count,
+                            tuple(controls), tuple(orphan_relationships))
+
+
+def read_xlsx_controls(source) -> tuple[XlsxControl, ...]:
+    """Return raw/static ActiveX and worksheet form-control records."""
+    return read_xlsx_manifest(source).controls

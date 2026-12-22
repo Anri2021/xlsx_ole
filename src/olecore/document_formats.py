@@ -19,6 +19,7 @@ from pathlib import Path
 
 from .model import DocumentParseResult, DocumentRecord
 from .parser import CFB_MAGIC, parse_ole
+from .biff_drawing import parse_biff_drawing_stream
 
 
 def _read_bytes(source):
@@ -254,6 +255,12 @@ def parse_biff_xls(
             try:
                 import olefile
                 with olefile.OleFileIO(io.BytesIO(data)) as compound:
+                    metadata["ole_storage_paths"] = [
+                        "/".join(path) for path in compound.listdir(streams=False, storages=True)
+                    ]
+                    metadata["ole_stream_paths"] = [
+                        "/".join(path) for path in compound.listdir(streams=True, storages=False)
+                    ]
                     for stream_name in ("Workbook", "Book"):
                         if compound.exists([stream_name]):
                             stream_blob = compound.openstream([stream_name]).read()
@@ -262,11 +269,63 @@ def parse_biff_xls(
                                 raw_blob=stream_blob, format_id="biff-stream",
                                 fields={"size": len(stream_blob)},
                             ))
+                            try:
+                                drawing = parse_biff_drawing_stream(stream_blob)
+                                records.append(DocumentRecord(
+                                    kind="biff_drawing_inventory",
+                                    raw_blob=drawing.get("drawing_raw"),
+                                    format_id="biff-drawing",
+                                    fields={key: value for key, value in drawing.items()
+                                            if key != "drawing_raw"},
+                                ))
+                                metadata["biff_drawing_record_count"] = drawing["record_count"]
+                                metadata["biff_obj_record_count"] = drawing["obj_record_count"]
+                            except Exception as drawing_exc:
+                                errors.append(f"BIFF drawing inventory: {drawing_exc}")
+                                records.append(DocumentRecord(
+                                    kind="biff_drawing_inventory", status="invalid_or_unsupported",
+                                    format_id="biff-drawing",
+                                    fields={"parse_error": str(drawing_exc)},
+                                ))
                             break
             except ImportError:
                 errors.append("Install olefile to retain the original Workbook/Book stream separately.")
             except Exception as exc:
                 errors.append(f"raw BIFF stream preservation: {exc}")
+
+            try:
+                compound_result = parse_ole(data)
+                flattened = []
+                def collect_embedded(items, parent_id=None):
+                    for item in items:
+                        flattened.append((item, parent_id))
+                        collect_embedded(item.nested_objects, item.object_id)
+                collect_embedded(compound_result.objects)
+                for item, parent_id in flattened:
+                    records.append(DocumentRecord(
+                        kind="embedded_ole_object",
+                        name=item.name,
+                        text=item.text,
+                        raw_blob=item.raw_blob,
+                        payload_blob=item.payload_blob,
+                        format_id=item.format_id,
+                        status=item.status,
+                        fields={
+                            "object_id": item.object_id,
+                            "parent_object_id": item.parent_object_id or parent_id,
+                            "storage_path": list(item.storage_path),
+                            "native_stream_path": list(item.native_stream_path or ()),
+                            "object_kind": item.object_kind,
+                            "clsid": item.clsid,
+                            "prog_id": item.prog_id,
+                            "nesting_level": item.nesting_level,
+                            "presentations": item.presentations,
+                        },
+                    ))
+                metadata["embedded_ole_object_count"] = len(flattened)
+                metadata["ole_parse_errors"] = compound_result.errors
+            except Exception as exc:
+                errors.append(f"embedded OLE inventory: {exc}")
 
         return DocumentParseResult(
             data, "biff", "xlrd", "decoded", metadata=metadata,

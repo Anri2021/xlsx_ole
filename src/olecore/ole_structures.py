@@ -224,7 +224,12 @@ def _moniker_record(data: bytes, offset: int, size_including_dword: int, label: 
     offset += payload_size
     import uuid
     clsid = str(uuid.UUID(bytes_le=raw[:16])) if len(raw) >= 16 else None
-    return {"raw": raw, "clsid": clsid, "stream_data": raw[16:] if clsid else raw}, offset
+    stream_data = raw[16:] if clsid else raw
+    from .monikers import parse_moniker
+    return {
+        "raw": raw, "clsid": clsid, "stream_data": stream_data,
+        "decoded": parse_moniker(clsid, stream_data),
+    }, offset
 
 
 def parse_ole_stream(data: bytes) -> dict[str, Any]:
@@ -332,20 +337,36 @@ def parse_ole_presentation(data: bytes, *, ansi_encoding: str | None = None) -> 
     fmt = clip.get("format_id")
     if fmt == 2:
         raise OleStructureError("CF_BITMAP is not a valid OLE presentation format")
+    aspect_names = {1: "DVASPECT_CONTENT", 2: "DVASPECT_THUMBNAIL",
+                    4: "DVASPECT_ICON", 8: "DVASPECT_DOCPRINT"}
     result = {
         "clipboard_format": clip,
         "clipboard_format_standard_name": CLIPBOARD_FORMATS.get(fmt),
         "target_device_size": target_size,
         "target_device_raw": target_device,
         "aspect": aspect,
+        "aspect_name": aspect_names.get(aspect),
         "lindex": lindex,
         "advf": advf,
         "reserved1": reserved,
         "width": width,
         "height": height,
+        "width_himetric": width,
+        "height_himetric": height,
+        "width_cm": width / 1000.0 if width else None,
+        "height_cm": height / 1000.0 if height else None,
         "size": size,
         "data": payload,
     }
+    # Lightweight format classification; raw presentation bytes remain primary.
+    if fmt == 8 and len(payload) >= 12:
+        dib_header_size = struct.unpack_from("<I", payload, 0)[0]
+        if dib_header_size >= 12:
+            if dib_header_size >= 40 and len(payload) >= 40:
+                dib_width, dib_height = struct.unpack_from("<ii", payload, 4)
+            else:
+                dib_width, dib_height = struct.unpack_from("<HH", payload, 4)
+            result["dib_dimensions"] = {"width": abs(dib_width), "height": abs(dib_height)}
     if fmt == 3 and offset < len(data):
         if len(data) - offset < 18:
             raise OleStructureError("OLE presentation Reserved2 must contain 18 bytes")
