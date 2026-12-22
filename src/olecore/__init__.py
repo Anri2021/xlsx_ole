@@ -3,6 +3,7 @@ from .model import (
     CellAddress,
     DocumentParseResult,
     DocumentRecord,
+    ExtractedContent,
     OleEmbeddedObject,
     OleParseResult,
     SignatureMatch,
@@ -13,6 +14,7 @@ from .model import (
     XlsxControl,
 )
 from .parser import parse_ole
+from .cfb import CFB_MAGIC, CfbCatalog, CfbError, catalog_cfb, inspect_cfb_header, read_cfb_catalog
 from .document_formats import parse_biff_xls, parse_document, parse_msg, parse_msi, parse_vba
 from .duckdb_export import ConversionReport, convert_xlsx_to_duckdb
 from .ole1 import parse_ole1_object
@@ -43,7 +45,7 @@ from .stream_codec import (
 )
 
 __all__ = [
-    "CellAddress", "DocumentParseResult", "DocumentRecord", "OleEmbeddedObject", "OleParseResult", "SignatureMatch",
+    "CellAddress", "DocumentParseResult", "DocumentRecord", "ExtractedContent", "OleEmbeddedObject", "OleParseResult", "SignatureMatch",
     "StorageRecord", "StreamRecord", "XlsxOleObject", "XlsxSheet", "XlsxControl", "parse_ole", "parse_ole1_object",
     "OleStructureError", "parse_comp_obj", "parse_ole10native",
     "parse_ole_presentation", "parse_ole_stream",
@@ -57,4 +59,5 @@ __all__ = [
     "PropertySetError", "parse_property_set_stream", "parse_moniker",
     "BiffDrawingError", "parse_biff_drawing_stream",
     "ConversionReport", "convert_xlsx_to_duckdb",
+    "CFB_MAGIC", "CfbCatalog", "CfbError", "catalog_cfb", "inspect_cfb_header", "read_cfb_catalog",
 ]

@@ -2,11 +2,10 @@
 from __future__ import annotations
 
 import io
-import struct
-from datetime import datetime
 from typing import Any
 
-from .model import OleEmbeddedObject, OleParseResult, StorageRecord, StreamRecord
+from .cfb import CFB_MAGIC, catalog_cfb, inspect_cfb_header
+from .model import ExtractedContent, OleEmbeddedObject, OleParseResult
 from .ole_structures import (
     OleStructureError,
     parse_comp_obj,
@@ -16,71 +15,9 @@ from .ole_structures import (
 )
 from .signatures import detect_signature
 from .property_sets import parse_property_set_stream
-
-CFB_MAGIC = bytes.fromhex("D0CF11E0A1B11AE1")
 _NATIVE_NAMES = {"\x01ole10native", "package"}
 _COMP_OBJ = "\x01compobj"
 _OLE_STREAM = "\x01ole"
-
-
-def _cfb_header(raw: bytes) -> dict[str, Any]:
-    if len(raw) < 512:
-        raise ValueError("CFB header is shorter than 512 bytes")
-    minor, major = struct.unpack_from("<HH", raw, 24)
-    byte_order, = struct.unpack_from("<H", raw, 28)
-    sector_shift, mini_shift = struct.unpack_from("<HH", raw, 30)
-    if byte_order != 0xFFFE or sector_shift not in (9, 12) or mini_shift != 6:
-        raise ValueError("invalid CFB byte order or sector shifts")
-    if major not in (3, 4) or (major == 3 and sector_shift != 9) or (major == 4 and sector_shift != 12):
-        raise ValueError("CFB major version and sector size are inconsistent")
-    directory_sector_count = struct.unpack_from("<I", raw, 40)[0]
-    mini_stream_cutoff = struct.unpack_from("<I", raw, 56)[0]
-    if major == 3 and directory_sector_count != 0:
-        raise ValueError("CFB v3 directory sector count must be zero")
-    if mini_stream_cutoff != 4096:
-        raise ValueError("CFB mini stream cutoff must be 4096 bytes")
-    if raw[34:40] != b"\x00" * 6:
-        raise ValueError("CFB reserved header bytes must be zero")
-    return {
-        "signature": raw[:8],
-        "header_clsid": raw[8:24],
-        "minor_version": minor,
-        "major_version": major,
-        "byte_order": byte_order,
-        "sector_size": 1 << sector_shift,
-        "mini_sector_size": 1 << mini_shift,
-        "directory_sector_count": struct.unpack_from("<I", raw, 40)[0],
-        "fat_sector_count": struct.unpack_from("<I", raw, 44)[0],
-        "first_directory_sector": struct.unpack_from("<I", raw, 48)[0],
-        "transaction_signature": struct.unpack_from("<I", raw, 52)[0],
-        "mini_stream_cutoff": struct.unpack_from("<I", raw, 56)[0],
-        "first_mini_fat_sector": struct.unpack_from("<I", raw, 60)[0],
-        "mini_fat_sector_count": struct.unpack_from("<I", raw, 64)[0],
-        "first_difat_sector": struct.unpack_from("<I", raw, 68)[0],
-        "difat_sector_count": struct.unpack_from("<I", raw, 72)[0],
-    }
-
-
-def _safe_call(obj: Any, method: str, path: list[str]) -> Any:
-    fn = getattr(obj, method, None)
-    if fn is None:
-        return None
-    try:
-        return fn(path)
-    except Exception:
-        return None
-
-
-def _to_datetime(value: Any) -> datetime | None:
-    if isinstance(value, datetime):
-        return value
-    if isinstance(value, tuple) and len(value) >= 6:
-        try:
-            parts = tuple(int(x or 0) for x in value[:6])
-            return datetime(*parts)
-        except (TypeError, ValueError):
-            return None
-    return None
 
 
 def _native_with_oletools(data: bytes, *, package: bool, ansi_encoding: str | None) -> dict[str, Any] | None:
@@ -160,87 +97,186 @@ def _value_at(value: Any, dotted_path: str) -> Any:
     return value
 
 
-def _run_registry(registry: Any, streams: dict[tuple[str, ...], bytes], ansi_encoding: str | None, errors: list[str]):
-    """Run opt-in schemas and custom decoders for application-specific streams."""
+def _run_registry(
+    registry: Any,
+    streams: dict[tuple[str, ...], bytes],
+    storage_clsids: dict[tuple[str, ...], str | None],
+    ansi_encoding: str | None,
+    errors: list[str],
+) -> dict[str, ExtractedContent]:
+    """Run optional decoders after the generic CFB catalog has been built.
+
+    A parser may return metadata without a payload. Every successful result is
+    retained so parser output never becomes the only copy of source content.
+    """
     if registry is None:
         return {}
     parsed_by_format: dict[str, dict[str, Any]] = {}
-    streams_casefold = {
-        tuple(part.casefold() for part in path): value
-        for path, value in streams.items()
-    }
+    decoded: dict[str, ExtractedContent] = {}
+    streams_by_key: dict[tuple[str, ...], list[tuple[str, ...]]] = {}
+    for path in streams:
+        streams_by_key.setdefault(tuple(part.casefold() for part in path), []).append(path)
+
+    def pick(parsed: Any, fields: tuple[Any, ...]) -> str | None:
+        for field_spec in fields:
+            value = _value_at(parsed, field_spec.path)
+            if isinstance(value, (bytes, bytearray, memoryview)):
+                encoding = field_spec.encoding or ansi_encoding
+                if not encoding:
+                    continue
+                try:
+                    value = bytes(value).decode(encoding).rstrip("\x00")
+                except (LookupError, UnicodeDecodeError):
+                    continue
+            if isinstance(value, str):
+                return value.rstrip("\x00")
+        return None
+
     for spec in getattr(registry, "formats", ()):
-        data = streams_casefold.get(tuple(part.casefold() for part in spec.stream_path))
-        if data is None:
+        path_key = tuple(part.casefold() for part in spec.stream_path)
+        matches = streams_by_key.get(path_key, [])
+        if not matches:
             continue
+        if len(matches) > 1:
+            errors.append(
+                f"registered format {spec.format_id}: ambiguous case-insensitive stream path"
+            )
+            continue
+        actual_path = matches[0]
+        data = streams[actual_path]
+        if spec.max_input_bytes is not None and len(data) > spec.max_input_bytes:
+            errors.append(
+                f"registered format {spec.format_id}: input stream exceeds "
+                f"max_input_bytes ({len(data)} > {spec.max_input_bytes})"
+            )
+            continue
+        if spec.storage_clsid is not None:
+            actual_clsid = storage_clsids.get(actual_path[:-1])
+            if not actual_clsid or str(actual_clsid).strip("{}").upper() != spec.storage_clsid:
+                continue
         try:
             parsed = spec.schema.parse(data)
             if any(_value_at(parsed, key) != expected for key, expected in spec.required_values.items()):
                 continue
-
-            def pick(fields):
-                for field_spec in fields:
-                    value = _value_at(parsed, field_spec.path)
-                    if isinstance(value, bytes):
-                        encoding = field_spec.encoding or ansi_encoding
-                        if not encoding:
-                            continue
-                        try:
-                            value = value.decode(encoding).rstrip("\x00")
-                        except (LookupError, UnicodeDecodeError):
-                            continue
-                    if isinstance(value, str):
-                        return value.rstrip("\x00")
-                return None
-
-            payload = _value_at(parsed, spec.payload_field) if spec.payload_field else None
+            payload_value = _value_at(parsed, spec.payload_field) if spec.payload_field else None
+            payload = (
+                bytes(payload_value)
+                if isinstance(payload_value, (bytes, bytearray, memoryview)) else None
+            )
+            result = ExtractedContent(
+                format_id=spec.format_id,
+                payload=payload,
+                name=pick(parsed, spec.name_fields),
+                text=pick(parsed, spec.text_fields),
+                fields={"matched_stream_path": list(actual_path), "schema": type(spec.schema).__name__},
+                source_streams=(actual_path,),
+                decoder_id=f"schema:{spec.format_id}",
+                status="decoded",
+                priority=spec.priority,
+            )
+            decoded[spec.format_id] = result
             parsed_by_format[spec.format_id] = {
-                "payload": payload if isinstance(payload, bytes) else None,
-                "name": pick(spec.name_fields),
-                "text": pick(spec.text_fields),
-                "priority": spec.priority,
+                "payload": result.payload,
+                "name": result.name,
+                "text": result.text,
+                "fields": result.fields,
+                "source_streams": result.source_streams,
+                "status": result.status,
+                "priority": result.priority,
             }
         except Exception as exc:
             errors.append(f"registered format {spec.format_id}: {exc}")
+
     for decoder in getattr(registry, "decoders", ()):
+        format_id = getattr(decoder, "format_id", type(decoder).__name__)
         try:
             item = decoder.decode(streams, parsed_by_format)
-            if item is not None:
-                parsed_by_format[item.format_id] = {
-                    "payload": item.payload,
-                    "name": item.name,
-                    "text": item.text,
-                    "fields": item.fields,
-                    "priority": getattr(decoder, "priority", 0),
-                }
-        except Exception as exc:
-            errors.append(
-                f"registered decoder {getattr(decoder, 'format_id', type(decoder).__name__)}: {exc}"
+            if item is None:
+                continue
+            if not isinstance(item, ExtractedContent):
+                raise TypeError("decode() must return ExtractedContent or None")
+            if item.format_id != format_id:
+                raise ValueError(
+                    f"decoder format_id {format_id!r} returned {item.format_id!r}"
+                )
+            source_paths = tuple(tuple(path) for path in item.source_streams)
+            if not source_paths:
+                source_paths = tuple(streams.keys())
+            missing = [path for path in source_paths if path not in streams]
+            if missing:
+                raise ValueError(f"decoder referenced unknown source streams: {missing!r}")
+            payload = (
+                bytes(item.payload)
+                if isinstance(item.payload, (bytes, bytearray, memoryview)) else None
             )
-    return parsed_by_format
+            result = ExtractedContent(
+                format_id=item.format_id,
+                payload=payload,
+                name=item.name if isinstance(item.name, str) else None,
+                text=item.text if isinstance(item.text, str) else None,
+                fields=dict(item.fields) if isinstance(item.fields, dict) else {},
+                source_streams=source_paths,
+                decoder_id=item.decoder_id or type(decoder).__name__,
+                status=item.status or "decoded",
+                priority=getattr(decoder, "priority", item.priority),
+            )
+            decoded[result.format_id] = result
+            parsed_by_format[result.format_id] = {
+                "payload": result.payload,
+                "name": result.name,
+                "text": result.text,
+                "fields": result.fields,
+                "source_streams": result.source_streams,
+                "status": result.status,
+                "priority": result.priority,
+            }
+        except Exception as exc:
+            errors.append(f"registered decoder {format_id}: {exc}")
+    return decoded
+
+
+def _detect_embedded_signature(data: bytes, registry=None):
+    """Keep built-in signatures enabled while allowing caller-specific additions."""
+    match = detect_signature(data)
+    if match is not None or registry is None:
+        return match
+    return detect_signature(data, registry=registry)
+
+
+def _validate_optional_limit(name: str, value: int | None) -> None:
+    if value is not None and (not isinstance(value, int) or value < 0):
+        raise ValueError(f"{name} must be a non-negative integer or None")
 
 
 def parse_ole(
     raw,
     *,
     registry=None,
+    signature_registry=None,
     ansi_encoding: str | None = None,
     include_stream_blobs: bool = True,
     max_nesting_depth: int = 1,
     max_nested_bytes: int = 32 * 1024 * 1024,
+    max_stream_bytes: int | None = None,
+    max_total_stream_bytes: int | None = None,
     _depth: int = 0,
     _seen_hashes: set[bytes] | None = None,
 ) -> OleParseResult:
+    """Catalog a CFB/OLE container and enrich it with optional format parsers.
+
+    The generic layer always enumerates every Storage and Stream directory
+    entry. Stream bytes are retained by default; optional per-stream and
+    aggregate limits can mark oversized streams as unread without removing
+    their path/size from the catalog. Known OLE structures are decoded by core
+    standards readers. Vendor/application parsers run only when a registry is
+    supplied, and their outputs are additive.
+    """
     if not isinstance(max_nesting_depth, int) or max_nesting_depth < 0:
         raise ValueError("max_nesting_depth must be a non-negative integer")
     if not isinstance(max_nested_bytes, int) or max_nested_bytes < 0:
         raise ValueError("max_nested_bytes must be a non-negative integer")
-    """Parse a CFB file or classify an embedded file without losing its bytes.
-
-    CFB directory/FAT/MiniFAT handling is delegated to the established olefile
-    implementation.  Standard OLE streams are decoded here; unrecognized
-    application streams are retained as raw records.
-    """
+    _validate_optional_limit("max_stream_bytes", max_stream_bytes)
+    _validate_optional_limit("max_total_stream_bytes", max_total_stream_bytes)
     if isinstance(raw, str):
         from pathlib import Path
         raw = Path(raw).read_bytes()
@@ -260,7 +296,7 @@ def parse_ole(
     container_token = raw_digest.hex()[:16]
     if _seen_hashes is None:
         _seen_hashes = {raw_digest}
-    signature = detect_signature(raw)
+    signature = _detect_embedded_signature(raw, signature_registry)
     if not raw.startswith(CFB_MAGIC):
         if signature and signature.format_id == "rtf":
             return _parse_rtf(raw, ansi_encoding=ansi_encoding)
@@ -273,7 +309,7 @@ def parse_ole(
         return OleParseResult(raw, "UNKNOWN", False, "opaque_file")
 
     try:
-        container_info = _cfb_header(raw)
+        container_info = inspect_cfb_header(raw)
     except Exception as exc:
         return OleParseResult(raw, "OLE", True, "invalid_ole", errors=[str(exc)])
 
@@ -287,54 +323,34 @@ def parse_ole(
         )
 
     errors: list[str] = []
-    streams: list[StreamRecord] = []
-    storages: list[StorageRecord] = []
+    streams = []
+    storages = []
     stream_data: dict[tuple[str, ...], bytes] = {}
     stream_paths: list[list[str]] = []
     storage_paths: list[list[str]] = []
+    storage_clsids: dict[tuple[str, ...], str | None] = {}
     metadata: dict[str, Any] = {}
+    decoded_formats: list[ExtractedContent] = []
+    objects: list[OleEmbeddedObject] = []
 
     try:
         with olefile.OleFileIO(io.BytesIO(raw)) as ole:
-            stream_paths = ole.listdir(streams=True, storages=False)
-            storage_paths = ole.listdir(streams=False, storages=True)
-            root_entry = getattr(ole, "root", None)
-            root_clsid = getattr(root_entry, "clsid", None) if root_entry is not None else None
-            try:
-                root_ctime = root_entry.getctime() if root_entry is not None else None
-            except Exception:
-                root_ctime = None
-            try:
-                root_mtime = root_entry.getmtime() if root_entry is not None else None
-            except Exception:
-                root_mtime = None
-            storages.append(StorageRecord((), clsid=root_clsid, modified=_to_datetime(root_mtime)))
-            metadata["root_storage"] = {
-                "clsid": root_clsid,
-                "created": _to_datetime(root_ctime),
-                "modified": _to_datetime(root_mtime),
-            }
-            for path in stream_paths:
-                key = tuple(path)
-                try:
-                    data = ole.openstream(path).read()
-                    stream_data[key] = data
-                    streams.append(StreamRecord(
-                        key, len(data), data if include_stream_blobs else None,
-                        clsid=_safe_call(ole, "getclsid", path),
-                        modified=_to_datetime(_safe_call(ole, "getmtime", path)),
-                    ))
-                except Exception as exc:
-                    errors.append(f"stream {'/'.join(path)}: {exc}")
-                    streams.append(StreamRecord(key, 0, None, parse_error=str(exc)))
-
-            for path in storage_paths:
-                storages.append(StorageRecord(
-                    tuple(path),
-                    clsid=_safe_call(ole, "getclsid", path),
-                    modified=_to_datetime(_safe_call(ole, "getmtime", path)),
-                ))
-
+            catalog = catalog_cfb(
+                ole,
+                raw,
+                container_info=container_info,
+                include_stream_blobs=include_stream_blobs,
+                max_stream_bytes=max_stream_bytes,
+                max_total_stream_bytes=max_total_stream_bytes,
+            )
+            errors = list(catalog.errors)
+            streams = catalog.streams
+            storages = catalog.storages
+            stream_data = catalog.stream_data
+            stream_paths = catalog.stream_paths
+            storage_paths = catalog.storage_paths
+            storage_clsids = catalog.storage_clsids
+            metadata = dict(catalog.metadata)
             metadata["property_sets"] = _property_sets(ole, stream_paths, errors)
             detailed_property_sets = {}
             for property_path, property_blob in stream_data.items():
@@ -363,9 +379,21 @@ def parse_ole(
                 if required in lower_names and family not in document_families:
                     document_families.append(family)
             metadata["document_families"] = document_families
-            registered_formats = _run_registry(registry, stream_data, ansi_encoding, errors)
+            registered_formats = _run_registry(
+                registry, stream_data, storage_clsids, ansi_encoding, errors
+            )
+            decoded_formats = list(registered_formats.values())
             metadata["registered_formats"] = {
-                key: {name: value for name, value in item.items() if name != "payload"}
+                key: {
+                    "name": item.name,
+                    "text": item.text,
+                    "decoder_id": item.decoder_id,
+                    "status": item.status,
+                    "priority": item.priority,
+                    "source_streams": [list(path) for path in item.source_streams],
+                    "has_payload": item.payload is not None,
+                    "fields": item.fields,
+                }
                 for key, item in registered_formats.items()
             }
             metadata["parsing_issues"] = [
@@ -380,7 +408,7 @@ def parse_ole(
             candidate_storage_paths.update(storage_keys)
             candidate_storage_paths.update(tuple(p[:-1]) for p in stream_paths if p)
 
-            objects: list[OleEmbeddedObject] = []
+            objects = []
             for storage in sorted(candidate_storage_paths, key=lambda p: (len(p), p)):
                 def get_stream(name: str) -> tuple[tuple[str, ...], bytes] | None:
                     actual = by_lower.get(tuple(part.casefold() for part in storage + (name,)))
@@ -494,6 +522,9 @@ def parse_ole(
                                 include_stream_blobs=include_stream_blobs,
                                 max_nesting_depth=max_nesting_depth,
                                 max_nested_bytes=max_nested_bytes,
+                                max_stream_bytes=max_stream_bytes,
+                                max_total_stream_bytes=max_total_stream_bytes,
+                                signature_registry=signature_registry,
                                 _depth=_depth + 1, _seen_hashes=_seen_hashes,
                             )
                             embedded.fields["nested_parse_status"] = nested_result.status
@@ -524,23 +555,59 @@ def parse_ole(
                         nesting_level=_depth,
                     ))
 
-            for format_id, item in registered_formats.items():
-                payload = item.get("payload")
-                if not isinstance(payload, bytes):
-                    continue
-                match = detect_signature(payload)
+            classified_paths = {
+                tuple(part.casefold() for part in path)
+                for path in stream_data
+                if path and (
+                    path[-1].casefold() in {_COMP_OBJ.casefold(), _OLE_STREAM.casefold()}
+                    or path[-1].casefold() in _NATIVE_NAMES
+                    or path[-1].startswith("\x05")
+                    or (
+                        path[-1].casefold().startswith("\x02olepres")
+                        and path[-1][-3:].isdigit()
+                    )
+                )
+            }
+            for item in decoded_formats:
+                source_paths = item.source_streams
+                classified_paths.update(
+                    tuple(part.casefold() for part in path) for path in source_paths
+                )
+                payload = item.payload
+                match = _detect_embedded_signature(payload, signature_registry) if payload is not None else None
+                primary_source = source_paths[0] if source_paths else ()
+                storage_path = primary_source[:-1] if primary_source else ()
+                raw_source = (
+                    stream_data.get(primary_source)
+                    if len(source_paths) == 1 else None
+                )
+                fields = {
+                    **item.fields,
+                    "registered_format": item.format_id,
+                    "decoder_id": item.decoder_id,
+                    "source_streams": [list(path) for path in source_paths],
+                    "parser_priority": item.priority,
+                }
+                if match is not None:
+                    fields["payload_signature_format_id"] = match.format_id
                 objects.append(OleEmbeddedObject(
-                    storage_path=(),
-                    name=item.get("name"),
-                    text=item.get("text"),
+                    storage_path=storage_path,
+                    raw_blob=raw_source,
+                    name=item.name,
+                    text=item.text,
                     payload_blob=payload,
-                    format_id=match.format_id if match else format_id,
-                    status="decoded",
-                    fields={"registered_format": format_id, **item.get("fields", {})},
-                    object_id=f"ole:{container_token}:registered:{format_id}",
-                    object_kind="embedded",
+                    format_id=item.format_id,
+                    status=item.status,
+                    fields=fields,
+                    object_id=f"ole:{container_token}:registered:{item.format_id}",
+                    object_kind="embedded" if payload is not None else "structured",
                     nesting_level=_depth,
                 ))
+            metadata["unclassified_stream_paths"] = [
+                list(path) for path in stream_paths
+                if tuple(part.casefold() for part in path) not in classified_paths
+            ]
+            metadata["unclassified_stream_count"] = len(metadata["unclassified_stream_paths"])
 
             metadata["storage_count"] = len(storages)
             metadata["stream_count"] = len(streams)
@@ -570,11 +637,12 @@ def parse_ole(
                 format_id=format_id, payload_blob=payload_blob,
                 streams=streams, errors=errors, storages=storages,
                 objects=objects, metadata=metadata,
-                container_info=container_info,
+                container_info=container_info, decoded_formats=decoded_formats,
             )
     except Exception as exc:
         return OleParseResult(
             raw, "OLE_COMPOUND_FILE", True, "invalid_ole",
             format_id="cfb", streams=streams, storages=storages,
             errors=errors + [str(exc)], container_info=container_info,
+            metadata=metadata, objects=objects, decoded_formats=decoded_formats,
         )

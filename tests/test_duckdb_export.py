@@ -81,6 +81,9 @@ def test_xlsx_to_duckdb_keeps_typed_values_and_ole_list(tmp_path):
     assert report.placed_attachment_count == 1
     assert report.control_count == 0
     assert report.orphan_relationship_count == 0
+    assert report.stream_count == 0
+    assert report.storage_count == 0
+    assert report.decoded_format_count == 0
     connection = duckdb.connect(str(destination), read_only=True)
     try:
         row = connection.execute(
@@ -106,5 +109,16 @@ def test_xlsx_to_duckdb_keeps_typed_values_and_ole_list(tmp_path):
             "WHERE table_schema = '_internal' AND table_name = 'controls' "
             "AND column_name = 'fields_json'"
         ).fetchone()[0] == 1
+
+        internal_tables = {
+            row[0] for row in connection.execute(
+                "SELECT table_name FROM information_schema.tables "
+                "WHERE table_schema = '_internal'"
+            ).fetchall()
+        }
+        assert {
+            "attachments", "controls", "orphan_relationships", "nested_objects",
+            "ole_streams", "ole_storages", "ole_decoded_formats",
+        }.issubset(internal_tables)
     finally:
         connection.close()
