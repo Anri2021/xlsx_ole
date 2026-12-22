@@ -8,7 +8,7 @@ from datetime import datetime
 
 import pytest
 
-from olecore import CFB_MAGIC, catalog_cfb, read_cfb_catalog
+from olecore import CFB_MAGIC, catalog_cfb, parse_ole, read_cfb_catalog
 
 
 class _Entry:
@@ -162,8 +162,8 @@ class _FakeOleFileWithDirectory(_FakeOleFile):
         self.root = _TreeEntry(0, "Root Entry", 5, [storage])
         self.directory_fp = _DirectoryStream(b"".join([
             _directory_record("Root Entry", 5, child_id=1),
-            _directory_record("Vendor", 1, child_id=2, clsid="11111111-2222-3333-4444-555555555555"),
-            _directory_record("Payload", 2, start_sector=7, size=3),
+            _directory_record("Vendor", 1, child_id=2, clsid="11111111-2222-3333-4444-555555555555", state_bits=34),
+            _directory_record("Payload", 2, left_id=3, start_sector=7, size=3),
             _directory_record("Unlinked", 2, start_sector=9, size=12),
             bytes(128),
         ]))
@@ -200,9 +200,11 @@ def test_directory_inventory_includes_directory_ids_links_and_orphan_entries(mon
     assert by_id[1].path == ("Vendor",)
     assert by_id[1].clsid == "11111111-2222-3333-4444-555555555555"
     assert by_id[1].child_id == 2
+    assert by_id[1].state_bits == 34
     assert by_id[2].path == ("Vendor", "Payload")
     assert by_id[2].start_sector == 7
     assert by_id[2].stream_size == 3
+    assert by_id[2].left_sibling_id == 3
     assert by_id[3].name == "Unlinked"
     assert by_id[3].path is None
     assert by_id[3].is_referenced is False
@@ -227,3 +229,15 @@ def test_directory_inventory_limit_marks_catalog_as_truncated(monkeypatch):
     assert catalog.metadata["directory_entry_catalog_complete"] is False
     assert catalog.metadata["directory_entry_catalog_truncated"] is True
     assert catalog.metadata["directory_entry_count_total"] == 5
+
+
+def test_parse_ole_exposes_same_directory_inventory_and_applies_limit(monkeypatch):
+    module = types.ModuleType("olefile")
+    module.OleFileIO = _FakeOleFileWithDirectory
+    monkeypatch.setitem(sys.modules, "olefile", module)
+
+    parsed = parse_ole(_cfb_header(), max_directory_entries=3)
+    assert len(parsed.directory_entries) == 3
+    assert parsed.metadata["directory_entry_catalog_truncated"] is True
+    assert parsed.metadata["directory_entry_catalog_complete"] is False
+    assert parsed.streams[0].directory_id == 2
