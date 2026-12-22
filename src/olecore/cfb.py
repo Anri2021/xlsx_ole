@@ -489,11 +489,15 @@ def _validate_directory_record_semantics(
             if item.created_filetime is not None:
                 add(item, "created_filetime", "root_creation_time_must_be_zero", item.created_filetime)
 
-        if major_version == 3 and item.stream_size_high != 0:
-            nonzero_v3_high_size_count += 1
-            warn(item, "stream_size_high",
-                 "legacy_nonzero_v3_high_dword_ignored_for_compatibility",
-                 item.stream_size_high)
+        if major_version == 3 and item.entry_type in (2, 5):
+            if item.stream_size_low > 0x80000000:
+                add(item, "stream_size", "v3_stream_size_exceeds_2gib_limit",
+                    item.stream_size_low)
+            if item.stream_size_high != 0:
+                nonzero_v3_high_size_count += 1
+                warn(item, "stream_size_high",
+                     "legacy_nonzero_v3_high_dword_ignored_for_compatibility",
+                     item.stream_size_high)
 
     for item in root_entries:
         if item.directory_id != 0:
@@ -543,10 +547,10 @@ def _directory_name_sort_key(
     upper_units: list[int] = []
     for offset in range(0, len(name_bytes), 2):
         unit = int.from_bytes(name_bytes[offset:offset + 2], "little")
-        # Python's per-code-unit casing is not sufficient for surrogate
-        # pairs, so retain the raw name but mark this ordering comparison unknown.
+        # MS-CFB explicitly leaves each UTF-16 surrogate code point unchanged.
         if 0xD800 <= unit <= 0xDFFF:
-            return None
+            upper_units.append(unit)
+            continue
         upper = chr(unit).upper()
         # str.upper() applies full mappings. If it expands to multiple code
         # points, the exact Unicode simple-uppercase mapping is not knowable
