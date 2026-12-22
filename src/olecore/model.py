@@ -39,6 +39,12 @@ class CfbDirectoryEntry:
     path: tuple[str, ...] | None = None
     is_referenced: bool = False
     parse_error: str | None = None
+    is_mini_stream: bool = False
+    sector_chain_kind: str | None = None
+    sector_chain: tuple[int, ...] = ()
+    sector_chain_file_offsets: tuple[int | None, ...] = ()
+    sector_chain_status: str = "not_applicable"
+    sector_chain_mapping_status: str = "not_applicable"
 
 
 @dataclass
