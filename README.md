@@ -222,6 +222,8 @@ print(report)
 ~~~bash
 python -m pip install -e ".[test,cfbwriter]"
 python -m pytest -q
+
+בדיקות ה־CFB כוללות גם property-based fuzzing באמצעות Hypothesis: כותרות אקראיות, רשומות Directory פגומות ושרשראות FAT/MiniFAT אקראיות נבדקות תחת מגבלות זמן/גודל, כדי לוודא סיום מבוקר וזיהוי חריגות.
 ~~~
 
 GitHub Actions מריץ מטריצת Python 3.10–3.13. בדיקות CFB writer מדלגות כאשר cfbpy אינו זמין.

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "olecore-xlsx"
-version = "0.7.0"
+version = "0.8.0"
 description = "Lossless, extensible OLE/CFB and Office document extraction"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -22,6 +22,7 @@ xlsx = ["openpyxl>=3.1"]
 duckdb = ["olefile>=0.47", "oletools>=0.60", "openpyxl>=3.1", "duckdb>=1.1"]
 test = [
     "pytest>=8",
+    "hypothesis>=6.100",
     "build>=1.2",
     "olefile>=0.47",
     "oletools>=0.60",

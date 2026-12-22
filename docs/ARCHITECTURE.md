@@ -103,3 +103,8 @@ The adapter returns the entire input `raw_blob` even when the format library onl
 - VBA: olevba supports documented Office, OpenXML and related formats, but its own documentation notes known gaps for certain older PowerPoint VBA layouts. A "no macros" result therefore describes what the selected parser could detect, not a proof that every proprietary container was searched.
 
 No adapter executes file content, VBA, MSI CustomActions or embedded applications.
+
+
+## Validation and fuzz coverage
+
+GitHub Actions runs the test suite on Python 3.10–3.13, compiles the package, builds source and wheel distributions, installs the wheel, and smoke-tests the public API. The test extra includes Hypothesis property tests over arbitrary CFB headers, malformed 128-byte Directory records, and random FAT/MiniFAT pointer tables. Generated inputs verify bounded termination, explicit truncation/anomaly states, and the absence of low-level parser exceptions escaping the CFB API.
