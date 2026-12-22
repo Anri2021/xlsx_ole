@@ -42,6 +42,7 @@ class CfbDirectoryEntry:
     is_mini_stream: bool = False
     sector_chain_kind: str | None = None
     sector_chain: tuple[int, ...] = ()
+    sector_chain_expected_count: int | None = None
     sector_chain_file_offsets: tuple[int | None, ...] = ()
     sector_chain_status: str = "not_applicable"
     sector_chain_mapping_status: str = "not_applicable"
