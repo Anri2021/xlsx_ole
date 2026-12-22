@@ -254,6 +254,31 @@ def test_directory_tree_audit_detects_red_root(monkeypatch):
     assert "color:tree_root_not_black" in catalog.directory_entries[1].link_errors
 
 
+class _FakeOleFileWithDirectoryCycle(_FakeOleFileWithDirectory):
+    def __init__(self, stream):
+        super().__init__(stream)
+        raw = bytearray(self.directory_fp.getvalue())
+        # Unlinked.right -> Payload while Payload.left -> Unlinked.
+        raw[3 * 128 + 72:3 * 128 + 76] = struct.pack("<I", 2)
+        self.directory_fp = _DirectoryStream(bytes(raw))
+
+
+def test_directory_link_audit_detects_graph_and_red_black_tree_cycles(monkeypatch):
+    module = types.ModuleType("olefile")
+    module.OleFileIO = _FakeOleFileWithDirectoryCycle
+    monkeypatch.setitem(sys.modules, "olefile", module)
+
+    catalog = read_cfb_catalog(_cfb_header())
+    link_codes = {item["code"] for item in catalog.metadata["directory_link_anomalies"]}
+    tree_codes = {item["code"] for item in catalog.metadata["directory_tree_anomalies"]}
+
+    assert "link_cycle" in link_codes
+    assert "multiple_incoming_references" in link_codes
+    assert "tree_cycle" in tree_codes
+    assert catalog.metadata["directory_link_audit_complete"] is True
+    assert catalog.metadata["directory_tree_valid"] is False
+
+
 def test_directory_inventory_limit_marks_catalog_as_truncated(monkeypatch):
     module = types.ModuleType("olefile")
     module.OleFileIO = _FakeOleFileWithDirectory
