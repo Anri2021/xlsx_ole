@@ -493,6 +493,7 @@ def _audit_directory_links(
                     stack.append((target_id, False))
 
     tree_count = 0
+    globally_audited_tree_nodes: set[int] = set()
     for owner in records:
         if owner.entry_type not in (1, 5) or owner.child_id is None:
             continue
@@ -500,6 +501,10 @@ def _audit_directory_links(
         root_id = owner.child_id
         root = by_id.get(root_id)
         if root is None or root.entry_type == 0:
+            continue
+        if root_id in globally_audited_tree_nodes:
+            add_tree_anomaly(owner.directory_id, root_id, "child_id", root_id,
+                             "shared_tree_root")
             continue
         if root.color != 0:
             add_tree_anomaly(owner.directory_id, root_id, "color", None,
@@ -544,6 +549,11 @@ def _audit_directory_links(
                 add_tree_anomaly(owner.directory_id, current_id, "tree", current_id,
                                  "duplicate_tree_reference")
                 continue
+            if current_id in globally_audited_tree_nodes:
+                add_tree_anomaly(owner.directory_id, current_id, "tree", current_id,
+                                 "shared_tree_node")
+                continue
+            globally_audited_tree_nodes.add(current_id)
             local_state[current_id] = 1
             if node.color not in (0, 1):
                 add_tree_anomaly(owner.directory_id, current_id, "color", None,
@@ -573,6 +583,7 @@ def _audit_directory_links(
         "directory_tree_validation_complete": audit_complete and unresolved_references == 0,
         "directory_tree_anomaly_count": len(tree_anomalies),
         "directory_tree_anomalies": tree_anomalies,
+        "directory_tree_valid": len(tree_anomalies) == 0,
     }
     return enriched, stats
 
@@ -609,6 +620,7 @@ def _read_directory_entries(compound: Any, container_info: dict[str, Any],
             "directory_tree_validation_complete": False,
             "directory_tree_anomaly_count": 0,
             "directory_tree_anomalies": [],
+            "directory_tree_valid": False,
             "sector_chain_catalog_available": False,
             "sector_chain_catalog_complete": False,
             "sector_chain_entry_count": 0,
