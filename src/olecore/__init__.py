@@ -1,6 +1,7 @@
 """Reusable, lossless OLE/CFB and XLSX extraction primitives."""
 from .model import (
     CellAddress,
+    CfbDirectoryEntry,
     DocumentParseResult,
     DocumentRecord,
     ExtractedContent,
@@ -45,7 +46,7 @@ from .stream_codec import (
 )
 
 __all__ = [
-    "CellAddress", "DocumentParseResult", "DocumentRecord", "ExtractedContent", "OleEmbeddedObject", "OleParseResult", "SignatureMatch",
+    "CellAddress", "CfbDirectoryEntry", "DocumentParseResult", "DocumentRecord", "ExtractedContent", "OleEmbeddedObject", "OleParseResult", "SignatureMatch",
     "StorageRecord", "StreamRecord", "XlsxOleObject", "XlsxSheet", "XlsxControl", "parse_ole", "parse_ole1_object",
     "OleStructureError", "parse_comp_obj", "parse_ole10native",
     "parse_ole_presentation", "parse_ole_stream",
