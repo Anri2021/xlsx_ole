@@ -168,6 +168,7 @@ class _FakeOleFileWithDirectory(_FakeOleFile):
             _directory_record("Vendor", 1, child_id=2, clsid="11111111-2222-3333-4444-555555555555", state_bits=34),
             _directory_record("Payload", 2, left_id=3, start_sector=7, size=3),
             _directory_record("Unlinked", 2, start_sector=9, size=12),
+            _directory_record("BadPointer", 2, start_sector=50, size=12),
             bytes(128),
         ]))
 
@@ -211,10 +212,11 @@ def test_directory_inventory_includes_directory_ids_links_and_orphan_entries(mon
     assert by_id[3].name == "Unlinked"
     assert by_id[3].path is None
     assert by_id[3].is_referenced is False
-    assert by_id[4].entry_type_name == "empty"
+    assert by_id[4].name == "BadPointer"
+    assert by_id[5].entry_type_name == "empty"
     assert catalog.metadata["directory_entry_catalog_complete"] is True
-    assert catalog.metadata["directory_entry_orphan_count"] == 1
-    assert catalog.metadata["unreferenced_directory_entry_ids"] == [3]
+    assert catalog.metadata["directory_entry_orphan_count"] == 2
+    assert catalog.metadata["unreferenced_directory_entry_ids"] == [3, 4]
 
     stream = next(item for item in catalog.streams if item.path == ("Vendor", "Payload"))
     storage = next(item for item in catalog.storages if item.path == ("Vendor",))
@@ -231,7 +233,7 @@ def test_directory_inventory_limit_marks_catalog_as_truncated(monkeypatch):
     assert len(catalog.directory_entries) == 2
     assert catalog.metadata["directory_entry_catalog_complete"] is False
     assert catalog.metadata["directory_entry_catalog_truncated"] is True
-    assert catalog.metadata["directory_entry_count_total"] == 5
+    assert catalog.metadata["directory_entry_count_total"] == 6
 
 
 def test_parse_ole_exposes_same_directory_inventory_and_applies_limit(monkeypatch):
@@ -269,5 +271,6 @@ def test_fat_and_minifat_chains_map_to_original_file_offsets_and_detect_cycles(m
 
     assert by_id[3].sector_chain_status == "sector_chain_cycle"
     assert by_id[3].sector_chain_mapping_status == "mini_sector_outside_root_stream"
-    assert catalog.metadata["sector_chain_anomaly_count"] == 1
+    assert by_id[4].sector_chain_status == "sector_id_out_of_range"
+    assert catalog.metadata["sector_chain_anomaly_count"] == 2
     assert catalog.metadata["sector_chain_catalog_complete"] is False
