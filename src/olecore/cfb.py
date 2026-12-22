@@ -419,27 +419,8 @@ def _validate_directory_record_semantics(
 
     for item in records:
         if item.entry_type == 0:
-            invalid_fields = []
-            if any(item.raw_name):
-                invalid_fields.append("name")
-            if item.name_length != 0:
-                invalid_fields.append("name_length")
-            if item.color != 0:
-                invalid_fields.append("color")
-            if item.clsid is not None:
-                invalid_fields.append("clsid")
-            if item.state_bits != 0:
-                invalid_fields.append("state_bits")
-            if item.created_filetime is not None or item.modified_filetime is not None:
-                invalid_fields.append("timestamps")
-            if item.start_sector != 0:
-                invalid_fields.append("start_sector")
-            if item.stream_size_low != 0 or item.stream_size_high != 0:
-                invalid_fields.append("stream_size")
-            if item.left_sibling_id is not None or item.right_sibling_id is not None or item.child_id is not None:
-                invalid_fields.append("pointers")
-            for field in invalid_fields:
-                add(item, field, "nonzero_field_in_unallocated_entry")
+            # Unallocated entries are retained byte-for-byte; fields other than
+            # Object Type are not interpreted as active object metadata.
             continue
 
         if item.entry_type not in (1, 2, 5):
