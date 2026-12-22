@@ -13,6 +13,34 @@ class SignatureMatch:
     extension: str | None = None
 
 
+@dataclass(frozen=True)
+class CfbDirectoryEntry:
+    """Raw CFB Directory metadata, independent of application parsers."""
+
+    directory_id: int
+    name: str | None
+    raw_name: bytes
+    name_length: int
+    entry_type: int
+    entry_type_name: str
+    color: int
+    color_name: str | None
+    left_sibling_id: int | None
+    right_sibling_id: int | None
+    child_id: int | None
+    clsid: str | None
+    state_bits: int
+    created_filetime: int | None
+    modified_filetime: int | None
+    start_sector: int
+    stream_size: int
+    stream_size_low: int
+    stream_size_high: int
+    path: tuple[str, ...] | None = None
+    is_referenced: bool = False
+    parse_error: str | None = None
+
+
 @dataclass
 class ExtractedContent:
     """Output of an optional format parser; payload is deliberately optional."""
@@ -39,6 +67,7 @@ class StreamRecord:
     created: datetime | None = None
     sha256: str | None = None
     read_status: str = "read"
+    directory_id: int | None = None
 
 
 @dataclass
@@ -47,6 +76,7 @@ class StorageRecord:
     clsid: str | None = None
     modified: datetime | None = None
     created: datetime | None = None
+    directory_id: int | None = None
 
 
 @dataclass
@@ -90,6 +120,7 @@ class OleParseResult:
     metadata: dict[str, Any] = field(default_factory=dict)
     container_info: dict[str, Any] = field(default_factory=dict)
     decoded_formats: list[ExtractedContent] = field(default_factory=list)
+    directory_entries: list[CfbDirectoryEntry] = field(default_factory=list)
 
 
 @dataclass
