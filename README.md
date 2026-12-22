@@ -223,7 +223,7 @@ print(report)
 python -m pip install -e ".[test,cfbwriter]"
 python -m pytest -q
 
-בדיקות ה־CFB כוללות גם property-based fuzzing באמצעות Hypothesis: כותרות אקראיות, רשומות Directory פגומות ושרשראות FAT/MiniFAT אקראיות נבדקות תחת מגבלות זמן/גודל, כדי לוודא סיום מבוקר וזיהוי חריגות.
+בנוסף, שכבת ה־Directory מאמתת את קישורי left/right/child ואת עצי ה־red-black (root שחור, ללא red-red, ו־black-height מאוזן), מזהה מצביעים מחוץ לטווח, הפניות כפולות ומחזורים. תוצאות זמינות ב־`directory_link_anomalies`, `directory_tree_anomalies` וב־`CfbDirectoryEntry.link_errors`. בדיקות ה־CFB כוללות גם property-based fuzzing באמצעות Hypothesis: כותרות אקראיות, רשומות Directory פגומות ושרשראות FAT/MiniFAT אקראיות נבדקות תחת מגבלות זמן/גודל, כדי לוודא סיום מבוקר וזיהוי חריגות.
 ~~~
 
 GitHub Actions מריץ מטריצת Python 3.10–3.13. בדיקות CFB writer מדלגות כאשר cfbpy אינו זמין.
