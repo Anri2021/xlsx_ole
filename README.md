@@ -62,6 +62,17 @@ read_xlsx_attachments() מחזירה זוגות של (XlsxOleObject, OleParseRes
 
 Property Sets סטנדרטיים נקראים דרך olefile. זרמים שאינם מזוהים נשמרים כ־StreamRecord עם הנתיב והבתים שלהם.
 
+### הרחבות כיסוי שנוספו בגרסה 0.4
+
+- **MS-OLEPS:** `parse_property_set_stream()` מפענחת כותרת, FMTID, sections, טבלת property IDs, codepage, מילון שדות, טיפוסי VARTYPE נפוצים, FILETIME, CLSID, טקסט ו־BLOB. ה־property stream והבתים של כל property נשמרים. ערכים/טיפוסים שאינם נתמכים נשארים כ־raw ולא מפוענחים בכוח. ב־`parse_ole()` התוצאה המפורטת זמינה ב־`metadata["property_sets_detailed"]`.
+- **Monikers:** `parse_moniker()` מזהה File/URL/Item/Anti/Composite Monikers ומחזירה רמז טקסטואלי מוגבל כאשר ניתן לפענח אותו בבטחה. הספרייה לא פותחת URL, לא פותרת נתיב ולא מפעילה COM.
+- **OLE Presentation:** תוצאות Presentation כוללות גם שם DVASPECT, יחידות HIMETRIC וסיווג/מידות DIB בסיסיות, לצד ה־TargetDevice וה־payload המקוריים.
+- **XLS/BIFF:** `parse_biff_drawing_stream()` סורקת רשומות OBJ ו־MSODRAWING/MSODRAWINGGROUP, מזהה OBJ/Cmo, Shape IDs, Escher ClientAnchor וגבולות Shape. `parse_biff_xls()` מוסיפה רשומת `biff_drawing_inventory`, ושומרת את Workbook/Book stream ואת קטלוג ה־CFB. היא אינה מבטיחה התאמה חד־ערכית בין כל OBJ ל־Storage פרטי של יצרן.
+- **XLSX Controls:** `read_xlsx_manifest()` ו־`read_xlsx_controls()` מחזירות גם בקרי ActiveX/Form Controls, מזהי Shape/Relationships, מיקומי תא כאשר הם זמינים, קובץ XML, persistence בינארי ו־ctrlProp גולמיים. הייצוא ל־DuckDB שומר אותם ב־`_internal.controls` ואת יחסי OLE היתומים ב־`_internal.orphan_relationships`.
+- **קינון:** `parse_ole()` סורקת OLE/CFB מוטמע בתוך payload באופן רקורסיבי עד `max_nesting_depth=1` כברירת מחדל, עם מגבלת גודל `max_nested_bytes=32 MiB`, זיהוי כפילויות/מחזוריות ו־parent/object IDs. ניתן להגדיל או לכבות את העומק לפי הצורך. פענוח מקונן אינו מריץ קובץ מוטמע.
+
+הרחבות אלו מכוונות לכיסוי מבנים ציבוריים נפוצים, לא להבטחת פענוח סמנטי של כל OLE/Excel. קובצי CFB יכולים להכיל Streams פרטיים של יצרנים, ActiveX persistence בפורמטים שונים, ונתוני BIFF/Escher לא תקניים. כל תוכן שאינו מזוהה נשמר כ־bytes; יש להתייחס ל־"לא נמצא" כתוצאה של המפענחים הזמינים ולא כהוכחה שאין תוכן נוסף.
+
 ### קובצי Office ופורמטים של יצרנים
 
 קובצי Word/Excel/PowerPoint/Visio ישנים, Outlook MSG, MSI ומסמכי Structured Storage הם משפחות תוכן שיושבות מעל מעטפת CFB. הספרייה מזהה כמה משפחות לפי שמות Streams מפורשים ומחזירה את כל התוכן הגולמי. **זיהוי המשפחה אינו טענה שכל פורמט המסמך מפוענח סמנטית.** למשל, VBA, מאפייני MSG, טבלאות Word/Excel ומבני MSI דורשים שכבות פורמט ייעודיות.
@@ -151,6 +162,7 @@ print(report)
 
 - ערכי Excel נשמרים בטיפוסים מתאימים ככל שניתן להסיק אותם באופן עקבי.
 - תא שיש בו OLE מקבל STRUCT(value, ole STRUCT(...)[]) — גם אם קיימים כמה אובייקטים באותו תא.
+- בקרי ActiveX/Form ויחסי OLE יתומים נשמרים ב־`_internal.controls` וב־`_internal.orphan_relationships`; אובייקטים מקוננים נשמרים ב־`_internal.nested_objects` עם parent IDs ורמת קינון.
 - _internal.attachments מכילה את כל האובייקטים, כולל אובייקטים חיצוניים/לא משויכים לתא, יחד עם icon, raw BLOB, payload, סטטוס ושגיאות.
 - שם או טקסט לא ידועים נשארים NULL; ProgID נשמר בשדה נפרד ולא מוצג בתור שם קובץ.
 

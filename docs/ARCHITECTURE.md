@@ -50,6 +50,16 @@ OleFileStreamPatcher / patch_compound_file() copy the original file to a tempora
 
 CfbpyCompoundFileBuilder is an optional adapter for creating a new CFB v3 file from a tree of paths and stream bytes. It reopens the result with olefile and performs byte-for-byte stream verification. It is not a general CFB v4 editor and does not preserve original directory metadata.
 
+## Extended format readers
+
+- `property_sets.py` reads the MS-OLEPS stream header, section descriptors, property tables, code pages, dictionaries and common scalar/vector VARTYPEs. Unknown values retain their bounded raw bytes. The legacy `olefile.getproperties()` output remains available for compatibility; richer parsed values are exposed separately as `property_sets_detailed`.
+- `monikers.py` identifies common File, URL, Item, Anti, Composite and Pointer Monikers. It only emits a non-resolving textual hint; it never follows the reference.
+- `biff_drawing.py` inventories BIFF OBJ and Escher drawing records and extracts shape IDs and ClientAnchor coordinates. It exposes stable evidence for correlating OBJ records with CFB storages but deliberately does not invent a one-to-one mapping when a producer omits the required identifiers.
+- The XLSX reader also catalogs ActiveX/Form Control relationships and their XML, binary persistence and ctrlProp parts. Raw control bytes are stored in `_internal.controls`; OLE/package relationships not referenced from an object node are retained as `_internal.orphan_relationships`.
+- CFB payloads nested in native OLE objects are parsed recursively with depth, byte-size and SHA-256 cycle/duplicate guards. The default depth is one nested container. Parent IDs are attached to nested object records.
+
+These readers increase coverage of public structures, but cannot guarantee semantic decoding of every vendor-private storage, undocumented ActiveX persistence version, malformed Escher stream, or arbitrary package embedded in a workbook. The lossless raw representation is the fallback contract.
+
 ## Invariants
 
 - Preserve the exact input container bytes as OleParseResult.raw_blob.

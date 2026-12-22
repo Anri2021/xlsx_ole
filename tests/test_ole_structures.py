@@ -98,6 +98,7 @@ def test_ole_stream_reads_link_monikers_clsid_and_filetimes():
     assert result["class_id"] == str(object_clsid)
     assert result["relative_source_moniker_stream"]["clsid"] == str(moniker_clsid)
     assert result["absolute_source_moniker_stream"]["stream_data"] == b"absolute"
+    assert result["absolute_source_moniker_stream"]["decoded"]["kind"] == "FileMoniker"
     assert set(result["timestamps"]) == {
         "local_update_time", "local_check_update_time", "remote_update_time"
     }
@@ -112,6 +113,9 @@ def test_ole_presentation_reads_payload_and_standard_clipboard_format():
     )
     result = parse_ole_presentation(data)
     assert result["clipboard_format_standard_name"] == "CF_DIB"
+    assert result["aspect_name"] == "DVASPECT_CONTENT"
+    assert result["width_cm"] == 0.1
+    assert result["height_cm"] == 0.05
     assert result["data"] == b"DIB!"
     assert result["trailing_raw"] == b""
 

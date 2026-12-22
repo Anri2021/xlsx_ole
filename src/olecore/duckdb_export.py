@@ -13,6 +13,9 @@ class ConversionReport:
     attachment_count: int
     placed_attachment_count: int
     unplaced_attachment_count: int
+    control_count: int = 0
+    orphan_relationship_count: int = 0
+    nested_object_count: int = 0
 
 
 def _quote_identifier(value: str) -> str:
@@ -93,7 +96,9 @@ def convert_xlsx_to_duckdb(
 
     from .attachments import read_xlsx_attachments
     from .table_mapping import map_attachment
+    from .xlsx import read_xlsx_manifest
 
+    manifest = read_xlsx_manifest(source)
     attachments = read_xlsx_attachments(
         source,
         registry=registry,
@@ -114,6 +119,75 @@ def convert_xlsx_to_duckdb(
     placed_count = sum(1 for obj, _ in attachments if obj.cell_address is not None)
     try:
         connection.execute("CREATE SCHEMA IF NOT EXISTS _internal")
+        connection.execute(
+            """CREATE TABLE _internal.controls(
+                id BIGINT, sheet_name VARCHAR, sheet_index INTEGER, name VARCHAR,
+                shape_id VARCHAR, relationship_id VARCHAR, control_type VARCHAR,
+                control_part VARCHAR, binary_part VARCHAR, properties_part VARCHAR,
+                row_num INTEGER, column_num INTEGER, external_target VARCHAR,
+                raw_control BLOB, raw_binary BLOB, raw_properties BLOB, read_error VARCHAR
+            )"""
+        )
+        for control in manifest.controls:
+            connection.execute(
+                "INSERT INTO _internal.controls VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                [
+                    control.ordinal, control.sheet_name, control.sheet_index, control.name,
+                    control.shape_id, control.relationship_id, control.control_type,
+                    control.control_part, control.binary_part, control.properties_part,
+                    control.row, control.column, control.external_target,
+                    control.raw_control, control.raw_binary, control.raw_properties,
+                    control.read_error,
+                ],
+            )
+        connection.execute(
+            """CREATE TABLE _internal.orphan_relationships(
+                sheet_name VARCHAR, sheet_part VARCHAR, relationship_id VARCHAR,
+                relationship_type VARCHAR, target VARCHAR, is_external BOOLEAN
+            )"""
+        )
+        for relation in manifest.orphan_relationships:
+            connection.execute(
+                "INSERT INTO _internal.orphan_relationships VALUES (?,?,?,?,?,?)",
+                [
+                    relation.get("sheet_name"), relation.get("sheet_part"),
+                    relation.get("relationship_id"), relation.get("relationship_type"),
+                    relation.get("target"), relation.get("is_external"),
+                ],
+            )
+        connection.execute(
+            """CREATE TABLE _internal.nested_objects(
+                id BIGINT, parent_attachment_id BIGINT, object_id VARCHAR,
+                parent_object_id VARCHAR, storage_path VARCHAR, nesting_level INTEGER,
+                object_kind VARCHAR, clsid VARCHAR, name VARCHAR, text VARCHAR,
+                format_id VARCHAR, parse_status VARCHAR, raw_blob BLOB, payload_blob BLOB,
+                source_moniker_kind VARCHAR, source_moniker_hint VARCHAR
+            )"""
+        )
+        nested_object_count = 0
+        nested_insert = "INSERT INTO _internal.nested_objects VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
+        def store_nested(items, attachment_id):
+            nonlocal nested_object_count
+            for nested in items:
+                nested_object_count += 1
+                decoded_moniker = (nested.source_moniker or {}).get("decoded", {})
+                connection.execute(
+                    nested_insert,
+                    [
+                        nested_object_count, attachment_id, nested.object_id,
+                        nested.parent_object_id, "/".join(nested.storage_path),
+                        nested.nesting_level, nested.object_kind, nested.clsid,
+                        nested.name, nested.text, nested.format_id, nested.status,
+                        nested.raw_blob, nested.payload_blob,
+                        decoded_moniker.get("kind"), decoded_moniker.get("display_hint"),
+                    ],
+                )
+                store_nested(nested.nested_objects, attachment_id)
+
+        for attachment_id, (_, parsed) in enumerate(attachments, 1):
+            if parsed is not None:
+                for embedded in parsed.objects:
+                    store_nested(embedded.nested_objects, attachment_id)
         connection.execute(
             """CREATE TABLE _internal.attachments(
                 id BIGINT, ordinal BIGINT, sheet_name VARCHAR,
@@ -246,6 +320,9 @@ def convert_xlsx_to_duckdb(
             attachment_count=len(attachments),
             placed_attachment_count=placed_count,
             unplaced_attachment_count=len(attachments) - placed_count,
+            control_count=len(manifest.controls),
+            orphan_relationship_count=len(manifest.orphan_relationships),
+            nested_object_count=nested_object_count,
         )
     finally:
         connection.close()

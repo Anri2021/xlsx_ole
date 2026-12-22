@@ -15,6 +15,7 @@ from .ole_structures import (
     parse_ole_stream,
 )
 from .signatures import detect_signature
+from .property_sets import parse_property_set_stream
 
 CFB_MAGIC = bytes.fromhex("D0CF11E0A1B11AE1")
 _NATIVE_NAMES = {"\x01ole10native", "package"}
@@ -225,6 +226,10 @@ def parse_ole(
     registry=None,
     ansi_encoding: str | None = None,
     include_stream_blobs: bool = True,
+    max_nesting_depth: int = 1,
+    max_nested_bytes: int = 32 * 1024 * 1024,
+    _depth: int = 0,
+    _seen_hashes: set[bytes] | None = None,
 ) -> OleParseResult:
     """Parse a CFB file or classify an embedded file without losing its bytes.
 
@@ -246,6 +251,10 @@ def parse_ole(
         except (TypeError, OSError) as exc:
             raise TypeError("raw must be bytes-like, a filesystem path, or a binary file object") from exc
     raw = bytes(raw)
+    import hashlib
+    raw_digest = hashlib.sha256(raw).digest()
+    if _seen_hashes is None:
+        _seen_hashes = {raw_digest}
     signature = detect_signature(raw)
     if not raw.startswith(CFB_MAGIC):
         if signature and signature.format_id == "rtf":
@@ -322,6 +331,16 @@ def parse_ole(
                 ))
 
             metadata["property_sets"] = _property_sets(ole, stream_paths, errors)
+            detailed_property_sets = {}
+            for property_path, property_blob in stream_data.items():
+                if property_path and property_path[-1].startswith("\x05"):
+                    try:
+                        detailed_property_sets["/".join(property_path)] = parse_property_set_stream(
+                            property_blob, ansi_encoding=ansi_encoding
+                        )
+                    except Exception as exc:
+                        errors.append(f"property set {'/'.join(property_path)}: {exc}")
+            metadata["property_sets_detailed"] = detailed_property_sets
             lower_names = {part.casefold() for path in stream_paths for part in path}
             document_families = []
             for required, family in (
@@ -426,19 +445,52 @@ def parse_ole(
                         "presentation_count": len(presentations),
                         "native_stream_path": native_path,
                     }
-                    objects.append(OleEmbeddedObject(
+                    object_id = "ole:" + ("/".join(storage) or "root") + ":" + native_path[-1]
+                    object_kind = (
+                        "linked" if (native.get("is_link") is True or (ole_fields or {}).get("is_link"))
+                        else "embedded" if payload is not None else "structured"
+                    )
+                    source_moniker = (ole_fields or {}).get("absolute_source_moniker_stream")
+                    embedded = OleEmbeddedObject(
                         storage_path=storage, raw_blob=stream_data.get(tuple(native_path)),
                         name=name, text=text_value, payload_blob=payload,
                         format_id=payload_sig.format_id if payload_sig else ("ole10native" if payload is not None else None),
                         status=(
                             "decoded" if payload is not None
-                            else "linked_reference" if native.get("is_link") is True
+                            else "linked_reference" if object_kind == "linked"
                             else "invalid_native_stream"
                         ),
                         native_stream_path=native_path,
                         fields=fields,
                         presentations=presentations,
-                    ))
+                        object_id=object_id,
+                        object_kind=object_kind,
+                        clsid=(ole_fields or {}).get("class_id"),
+                        source_moniker=source_moniker,
+                        nesting_level=_depth,
+                    )
+                    if (
+                        isinstance(payload, bytes) and payload.startswith(CFB_MAGIC)
+                        and _depth < max_nesting_depth and len(payload) <= max_nested_bytes
+                    ):
+                        nested_digest = hashlib.sha256(payload).digest()
+                        if nested_digest not in _seen_hashes:
+                            nested_seen = set(_seen_hashes)
+                            nested_seen.add(nested_digest)
+                            nested_result = parse_ole(
+                                payload, registry=registry, ansi_encoding=ansi_encoding,
+                                include_stream_blobs=include_stream_blobs,
+                                max_nesting_depth=max_nesting_depth,
+                                max_nested_bytes=max_nested_bytes,
+                                _depth=_depth + 1, _seen_hashes=nested_seen,
+                            )
+                            if nested_result.is_ole and nested_result.status != "invalid_ole":
+                                embedded.nested_objects = nested_result.objects
+                                embedded.fields["nested_parse_status"] = nested_result.status
+                                embedded.fields["nested_stream_count"] = len(nested_result.streams)
+                                for nested_object in embedded.nested_objects:
+                                    nested_object.parent_object_id = object_id
+                    objects.append(embedded)
 
                 if not native_items and has_ole_metadata:
                     comp_name = (comp_fields or {}).get("unicode_user_type") or (comp_fields or {}).get("ansi_user_type")

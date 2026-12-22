@@ -10,6 +10,7 @@ from .model import (
     StreamRecord,
     XlsxOleObject,
     XlsxSheet,
+    XlsxControl,
 )
 from .parser import parse_ole
 from .document_formats import parse_biff_xls, parse_document, parse_msg, parse_msi, parse_vba
@@ -22,8 +23,11 @@ from .ole_structures import (
     parse_ole_presentation,
     parse_ole_stream,
 )
-from .xlsx import XlsxManifest, XlsxPackageError, read_xlsx_manifest
+from .xlsx import XlsxManifest, XlsxPackageError, read_xlsx_manifest, read_xlsx_controls
 from .attachments import read_attachments, read_xlsx_attachments
+from .property_sets import PropertySetError, parse_property_set_stream
+from .monikers import parse_moniker
+from .biff_drawing import BiffDrawingError, parse_biff_drawing_stream
 from .cells import group_by_cell, objects_at
 from .signatures import SignatureRegistry, SignatureSpec, detect_signature
 from .registry import FieldSpec, OleFormatRegistry, PayloadDecoder, StreamFormatSpec
@@ -40,15 +44,17 @@ from .stream_codec import (
 
 __all__ = [
     "CellAddress", "DocumentParseResult", "DocumentRecord", "OleEmbeddedObject", "OleParseResult", "SignatureMatch",
-    "StorageRecord", "StreamRecord", "XlsxOleObject", "XlsxSheet", "parse_ole", "parse_ole1_object",
+    "StorageRecord", "StreamRecord", "XlsxOleObject", "XlsxSheet", "XlsxControl", "parse_ole", "parse_ole1_object",
     "OleStructureError", "parse_comp_obj", "parse_ole10native",
     "parse_ole_presentation", "parse_ole_stream",
-    "XlsxManifest", "XlsxPackageError", "read_xlsx_manifest",
+    "XlsxManifest", "XlsxPackageError", "read_xlsx_manifest", "read_xlsx_controls",
     "read_attachments", "read_xlsx_attachments", "group_by_cell", "objects_at",
     "SignatureRegistry", "SignatureSpec", "detect_signature",
     "FieldSpec", "OleFormatRegistry", "PayloadDecoder", "StreamFormatSpec",
     "make_default_registry", "parse_stream", "build_stream", "CompoundFileBuilder", "CfbpyCompoundFileBuilder",
     "OleFileStreamPatcher", "build_compound_file", "patch_compound_file",
     "parse_document", "parse_msg", "parse_msi", "parse_biff_xls", "parse_vba",
+    "PropertySetError", "parse_property_set_stream", "parse_moniker",
+    "BiffDrawingError", "parse_biff_drawing_stream",
     "ConversionReport", "convert_xlsx_to_duckdb",
 ]
