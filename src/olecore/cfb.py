@@ -528,6 +528,35 @@ def _validate_directory_record_semantics(
     return enriched, stats
 
 
+
+def _directory_name_sort_key(
+    item: CfbDirectoryEntry,
+) -> tuple[int, tuple[int, ...]] | None:
+    """Return the MS-CFB sibling-tree key, or None when simple casing is unknown."""
+    if item.name is None or item.name_length < 2 or item.name_length > 64 or item.name_length % 2:
+        return None
+    if item.raw_name[item.name_length - 2:item.name_length] != bytes((0, 0)):
+        return None
+    name_bytes = item.raw_name[:item.name_length - 2]
+    if len(name_bytes) % 2:
+        return None
+    upper_units: list[int] = []
+    for offset in range(0, len(name_bytes), 2):
+        unit = int.from_bytes(name_bytes[offset:offset + 2], "little")
+        # UTF-16 surrogate code units are compared unchanged by MS-CFB.
+        if 0xD800 <= unit <= 0xDFFF:
+            upper_units.append(unit)
+            continue
+        upper = chr(unit).upper()
+        # str.upper() applies full mappings. If it expands to multiple code
+        # points, the exact Unicode simple-uppercase mapping is not knowable
+        # from Python's full-case API, so mark this comparison unresolved.
+        if len(upper) != 1 or ord(upper) > 0xFFFF:
+            return None
+        upper_units.append(ord(upper))
+    return item.name_length, tuple(upper_units)
+
+
 def _audit_directory_links(
     records: list[CfbDirectoryEntry],
     total_slots: int | None,
@@ -636,6 +665,7 @@ def _audit_directory_links(
                     stack.append((target_id, False))
 
     tree_count = 0
+    name_order_unresolved_ids: set[int] = set()
     globally_audited_tree_nodes: set[int] = set()
     for owner in records:
         if owner.entry_type not in (1, 5) or owner.child_id is None:
@@ -655,9 +685,13 @@ def _audit_directory_links(
 
         local_state: dict[int, int] = {}
         black_height: dict[int, int | None] = {}
-        stack2: list[tuple[int, bool, bool]] = [(root_id, False, False)]
+        stack2: list[tuple[
+            int, bool, bool,
+            tuple[int, tuple[int, ...]] | None,
+            tuple[int, tuple[int, ...]] | None,
+        ]] = [(root_id, False, False, None, None)]
         while stack2:
-            current_id, exiting, parent_is_red = stack2.pop()
+            current_id, exiting, parent_is_red, lower_bound, upper_bound = stack2.pop()
             node = by_id.get(current_id)
             if node is None or node.entry_type == 0:
                 continue
@@ -698,19 +732,40 @@ def _audit_directory_links(
                 continue
             globally_audited_tree_nodes.add(current_id)
             local_state[current_id] = 1
+            sort_key = _directory_name_sort_key(node)
+            if sort_key is None:
+                name_order_unresolved_ids.add(current_id)
+            else:
+                if lower_bound is not None and not lower_bound < sort_key:
+                    code = "duplicate_sibling_name" if lower_bound == sort_key else "name_not_greater_than_lower_bound"
+                    add_tree_anomaly(owner.directory_id, current_id, "name_order", None, code)
+                if upper_bound is not None and not sort_key < upper_bound:
+                    code = "duplicate_sibling_name" if upper_bound == sort_key else "name_not_less_than_upper_bound"
+                    add_tree_anomaly(owner.directory_id, current_id, "name_order", None, code)
             if node.color not in (0, 1):
                 add_tree_anomaly(owner.directory_id, current_id, "color", None,
                                  "invalid_tree_color")
             if parent_is_red and node.color == 0:
                 add_tree_anomaly(owner.directory_id, current_id, "color", None,
                                  "red_node_has_red_child")
-            stack2.append((current_id, True, parent_is_red))
+            stack2.append((current_id, True, parent_is_red, lower_bound, upper_bound))
             is_red = node.color == 0
-            for child_id in (node.right_sibling_id, node.left_sibling_id):
-                if child_id is not None and child_id in by_id:
-                    child = by_id[child_id]
-                    if child.entry_type != 0:
-                        stack2.append((child_id, False, is_red))
+            if node.right_sibling_id is not None and node.right_sibling_id in by_id:
+                child = by_id[node.right_sibling_id]
+                if child.entry_type != 0:
+                    stack2.append((
+                        node.right_sibling_id, False, is_red,
+                        sort_key if sort_key is not None else lower_bound,
+                        upper_bound,
+                    ))
+            if node.left_sibling_id is not None and node.left_sibling_id in by_id:
+                child = by_id[node.left_sibling_id]
+                if child.entry_type != 0:
+                    stack2.append((
+                        node.left_sibling_id, False, is_red,
+                        lower_bound,
+                        sort_key if sort_key is not None else upper_bound,
+                    ))
 
     enriched = [
         replace(item, link_errors=tuple(errors_by_id.get(item.directory_id, ())))
@@ -727,6 +782,10 @@ def _audit_directory_links(
         "directory_tree_validation_complete": audit_complete and unresolved_references == 0,
         "directory_tree_anomaly_count": len(tree_anomalies),
         "directory_tree_anomalies": tree_anomalies,
+        "directory_tree_name_order_unresolved_count": len(name_order_unresolved_ids),
+        "directory_tree_name_order_complete": (
+            audit_complete and unresolved_references == 0 and not name_order_unresolved_ids
+        ),
         "directory_tree_valid": len(tree_anomalies) == 0 and len(anomalies) == 0,
     }
     return enriched, stats
@@ -774,6 +833,8 @@ def _read_directory_entries(compound: Any, container_info: dict[str, Any],
             "directory_tree_validation_complete": False,
             "directory_tree_anomaly_count": 0,
             "directory_tree_anomalies": [],
+            "directory_tree_name_order_unresolved_count": 0,
+            "directory_tree_name_order_complete": False,
             "directory_tree_valid": False,
             "sector_chain_catalog_available": False,
             "sector_chain_catalog_complete": False,
