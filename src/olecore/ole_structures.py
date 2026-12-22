@@ -311,6 +311,54 @@ CLIPBOARD_FORMATS = {
 }
 
 
+
+
+def _parse_target_device(data: bytes, *, ansi_encoding: str | None = None) -> dict[str, Any]:
+    """Decode DVTARGETDEVICE offsets without interpreting DEVMODE internals."""
+    if len(data) < 12:
+        raise OleStructureError("DVTARGETDEVICE is shorter than its 12-byte header")
+    size, driver_off, device_off, port_off, devmode_off = struct.unpack_from("<IHHHH", data, 0)
+    if size < 12 or size > len(data):
+        raise OleStructureError("DVTARGETDEVICE tdSize is outside the supplied bytes")
+    result: dict[str, Any] = {
+        "td_size": size,
+        "driver_name_offset": driver_off,
+        "device_name_offset": device_off,
+        "port_name_offset": port_off,
+        "ext_devmode_offset": devmode_off,
+        "raw": data[:size],
+        "trailing_raw": data[size:],
+    }
+
+    def read_name(label: str, offset: int) -> dict[str, Any] | None:
+        if offset == 0:
+            return None
+        if offset < 12 or offset >= size:
+            raise OleStructureError(f"DVTARGETDEVICE {label} offset is outside tdData")
+        end = data.find(b"\x00", offset, size)
+        if end < 0:
+            raise OleStructureError(f"DVTARGETDEVICE {label} is not NUL terminated")
+        raw = data[offset:end]
+        value = None
+        if ansi_encoding is not None:
+            try:
+                value = raw.decode(ansi_encoding)
+            except (LookupError, UnicodeDecodeError):
+                pass
+        return {"raw": raw, "value": value, "encoding": ansi_encoding}
+
+    result["driver_name"] = read_name("DriverName", driver_off)
+    result["device_name"] = read_name("DeviceName", device_off)
+    result["port_name"] = read_name("PortName", port_off)
+    if devmode_off:
+        if devmode_off < 12 or devmode_off >= size:
+            raise OleStructureError("DVTARGETDEVICE ExtDevMode offset is outside tdData")
+        result["ext_devmode_raw"] = data[devmode_off:size]
+    else:
+        result["ext_devmode_raw"] = None
+    return result
+
+
 def parse_ole_presentation(data: bytes, *, ansi_encoding: str | None = None) -> dict[str, Any]:
     """Parse OLEPresentationStream envelope and its optional presentation TOC."""
     clip, offset = _clipboard_ansi(data, 0, ansi_encoding, max_length=0x201)
@@ -339,11 +387,18 @@ def parse_ole_presentation(data: bytes, *, ansi_encoding: str | None = None) -> 
         raise OleStructureError("CF_BITMAP is not a valid OLE presentation format")
     aspect_names = {1: "DVASPECT_CONTENT", 2: "DVASPECT_THUMBNAIL",
                     4: "DVASPECT_ICON", 8: "DVASPECT_DOCPRINT"}
+    target_info = _parse_target_device(target_device, ansi_encoding=ansi_encoding) if target_device else None
+    width_units = {
+        8: "MM_HIMETRIC logical units (DIB)",
+        3: "MM_ANISOTROPIC logical units (metafile)",
+        14: "MM_HIMETRIC logical units (enhanced metafile)",
+    }.get(fmt, "format-specific units; raw integer retained")
     result = {
         "clipboard_format": clip,
         "clipboard_format_standard_name": CLIPBOARD_FORMATS.get(fmt),
         "target_device_size": target_size,
         "target_device_raw": target_device,
+        "target_device": target_info,
         "aspect": aspect,
         "aspect_name": aspect_names.get(aspect),
         "lindex": lindex,
@@ -351,22 +406,35 @@ def parse_ole_presentation(data: bytes, *, ansi_encoding: str | None = None) -> 
         "reserved1": reserved,
         "width": width,
         "height": height,
-        "width_himetric": width,
-        "height_himetric": height,
-        "width_cm": width / 1000.0 if width else None,
-        "height_cm": height / 1000.0 if height else None,
+        "width_units": width_units,
+        "height_units": width_units,
         "size": size,
         "data": payload,
     }
-    # Lightweight format classification; raw presentation bytes remain primary.
-    if fmt == 8 and len(payload) >= 12:
-        dib_header_size = struct.unpack_from("<I", payload, 0)[0]
-        if dib_header_size >= 12:
-            if dib_header_size >= 40 and len(payload) >= 40:
+    # DIB dimensions are taken from the actual bitmap header, separately from
+    # the OLE logical extents above. Keep signed source values for diagnostics.
+    if fmt == 8:
+        try:
+            if len(payload) < 4:
+                raise OleStructureError("DIB payload is shorter than its header-size field")
+            dib_header_size = struct.unpack_from("<I", payload, 0)[0]
+            if dib_header_size == 12:
+                if len(payload) < 12:
+                    raise OleStructureError("BITMAPCOREHEADER is truncated")
+                dib_width, dib_height = struct.unpack_from("<HH", payload, 4)
+            elif dib_header_size >= 40:
+                if dib_header_size > len(payload) or len(payload) < 40:
+                    raise OleStructureError("BITMAPINFOHEADER or later DIB header is truncated")
                 dib_width, dib_height = struct.unpack_from("<ii", payload, 4)
             else:
-                dib_width, dib_height = struct.unpack_from("<HH", payload, 4)
-            result["dib_dimensions"] = {"width": abs(dib_width), "height": abs(dib_height)}
+                raise OleStructureError(f"unsupported DIB header size: {dib_header_size}")
+            result["dib_dimensions"] = {
+                "width": abs(dib_width), "height": abs(dib_height),
+                "signed_width": dib_width, "signed_height": dib_height,
+                "header_size": dib_header_size,
+            }
+        except OleStructureError as exc:
+            result["dib_parse_error"] = str(exc)
     if fmt == 3 and offset < len(data):
         if len(data) - offset < 18:
             raise OleStructureError("OLE presentation Reserved2 must contain 18 bytes")

@@ -62,14 +62,16 @@ read_xlsx_attachments() מחזירה זוגות של (XlsxOleObject, OleParseRes
 
 Property Sets סטנדרטיים נקראים דרך olefile. זרמים שאינם מזוהים נשמרים כ־StreamRecord עם הנתיב והבתים שלהם.
 
-### הרחבות כיסוי שנוספו בגרסה 0.4
+### הרחבות כיסוי שנוספו בגרסאות 0.4–0.4.1
 
-- **MS-OLEPS:** `parse_property_set_stream()` מפענחת כותרת, FMTID, sections, טבלת property IDs, codepage, מילון שדות, טיפוסי VARTYPE נפוצים, FILETIME, CLSID, טקסט ו־BLOB. ה־property stream והבתים של כל property נשמרים. ערכים/טיפוסים שאינם נתמכים נשארים כ־raw ולא מפוענחים בכוח. ב־`parse_ole()` התוצאה המפורטת זמינה ב־`metadata["property_sets_detailed"]`.
+- **MS-OLEPS:** `parse_property_set_stream()` מפענחת PropertySetStream ו־sections, CodePage, Dictionary, יישור של scalar/vector values, ומגוון VARTYPEs נפוצים (כולל LPSTR/LPWSTR, BSTR, FILETIME, CY, DECIMAL, CLSID, CF ו־VersionedStream). טיפוסים שאינם נתמכים נשארים כ־raw bounded values. מגבלת ברירת המחדל היא 2 MiB, וניתן לעקוף אותה במפורש עם `max_size=None`. ב־`parse_ole()` התוצאה זמינה ב־`metadata["property_sets_detailed"]`.
 - **Monikers:** `parse_moniker()` מזהה File/URL/Item/Anti/Composite Monikers ומחזירה רמז טקסטואלי מוגבל כאשר ניתן לפענח אותו בבטחה. הספרייה לא פותחת URL, לא פותרת נתיב ולא מפעילה COM.
-- **OLE Presentation:** תוצאות Presentation כוללות גם שם DVASPECT, יחידות HIMETRIC וסיווג/מידות DIB בסיסיות, לצד ה־TargetDevice וה־payload המקוריים.
+- **OLE Presentation:** תוצאות Presentation כוללות DVASPECT, TargetDevice מפוענח (שמות Driver/Device/Port וה־DEVMODE הגולמי), ומידות DIB. יחידות Width/Height מדווחות לפי פורמט ה־Clipboard: DIB ו־EMF משתמשים ב־MM_HIMETRIC; MetaFilePICT משתמש ב־MM_ANISOTROPIC. הערכים הגולמיים נשמרים ללא המרה גורפת לפיקסלים או לסנטימטרים.
 - **XLS/BIFF:** `parse_biff_drawing_stream()` סורקת רשומות OBJ ו־MSODRAWING/MSODRAWINGGROUP, מזהה OBJ/Cmo, Shape IDs, Escher ClientAnchor וגבולות Shape. `parse_biff_xls()` מוסיפה רשומת `biff_drawing_inventory`, ושומרת את Workbook/Book stream ואת קטלוג ה־CFB. היא אינה מבטיחה התאמה חד־ערכית בין כל OBJ ל־Storage פרטי של יצרן.
-- **XLSX Controls:** `read_xlsx_manifest()` ו־`read_xlsx_controls()` מחזירות גם בקרי ActiveX/Form Controls, מזהי Shape/Relationships, מיקומי תא כאשר הם זמינים, קובץ XML, persistence בינארי ו־ctrlProp גולמיים. הייצוא ל־DuckDB שומר אותם ב־`_internal.controls` ואת יחסי OLE היתומים ב־`_internal.orphan_relationships`.
+- **XLSX Controls:** `read_xlsx_manifest()` ו־`read_xlsx_controls()` מחזירות ActiveX וגם Form Controls שמוגדרים דרך VML `ClientData`, כולל Shape IDs, מיקום, תכונות כגון Checked/FmlaLink, XML, persistence בינארי ו־ctrlProp. הייצוא ל־DuckDB שומר את המידע ב־`_internal.controls` (כולל `fields_json`) ואת יחסי OLE היתומים ב־`_internal.orphan_relationships`.
 - **קינון:** `parse_ole()` סורקת OLE/CFB מוטמע בתוך payload באופן רקורסיבי עד `max_nesting_depth=1` כברירת מחדל, עם מגבלת גודל `max_nested_bytes=32 MiB`, זיהוי כפילויות/מחזוריות ו־parent/object IDs. ניתן להגדיל או לכבות את העומק לפי הצורך. פענוח מקונן אינו מריץ קובץ מוטמע.
+
+**מגבלות קריאת XLSX:** `read_xlsx_manifest()` מגדירה ברירות מחדל של עד 100,000 ZIP entries, עד 512 MiB גודל לא־דחוס מצטבר, 16 MiB לכל XML part ו־64 MiB לכל embedding/icon/control binary. ניתן להעביר `max_entries`, `max_total_uncompressed`, `max_xml_size` ו־`max_blob_size`; חלקים בינאריים שגדולים מהמותר נשארים ברשומה עם `read_error` ולא נטענים לזיכרון.
 
 הרחבות אלו מכוונות לכיסוי מבנים ציבוריים נפוצים, לא להבטחת פענוח סמנטי של כל OLE/Excel. קובצי CFB יכולים להכיל Streams פרטיים של יצרנים, ActiveX persistence בפורמטים שונים, ונתוני BIFF/Escher לא תקניים. כל תוכן שאינו מזוהה נשמר כ־bytes; יש להתייחס ל־"לא נמצא" כתוצאה של המפענחים הזמינים ולא כהוכחה שאין תוכן נוסף.
 
@@ -162,7 +164,7 @@ print(report)
 
 - ערכי Excel נשמרים בטיפוסים מתאימים ככל שניתן להסיק אותם באופן עקבי.
 - תא שיש בו OLE מקבל STRUCT(value, ole STRUCT(...)[]) — גם אם קיימים כמה אובייקטים באותו תא.
-- בקרי ActiveX/Form ויחסי OLE יתומים נשמרים ב־`_internal.controls` וב־`_internal.orphan_relationships`; אובייקטים מקוננים נשמרים ב־`_internal.nested_objects` עם parent IDs ורמת קינון.
+- בקרי ActiveX/Form ויחסי OLE יתומים נשמרים ב־`_internal.controls` וב־`_internal.orphan_relationships`; שדות בקרי VML נשמרים גם ב־`fields_json`. אובייקטי CFB שנמצאים בתוך כל attachment (רמה ראשונה וגם descendants) נשמרים ב־`_internal.nested_objects` עם parent IDs ורמת קינון.
 - _internal.attachments מכילה את כל האובייקטים, כולל אובייקטים חיצוניים/לא משויכים לתא, יחד עם icon, raw BLOB, payload, סטטוס ושגיאות.
 - שם או טקסט לא ידועים נשארים NULL; ProgID נשמר בשדה נפרד ולא מוצג בתור שם קובץ.
 

@@ -12,3 +12,11 @@ def test_signature_registry_requires_exact_bytes():
     registry=SignatureRegistry([SignatureSpec("custom",b"ABC",offset=2)])
     assert registry.detect(b"xxABC").format_id=="custom"
     assert registry.detect(b"xxABD") is None
+
+
+def test_parse_ole_rejects_negative_recursive_limits():
+    import pytest
+    with pytest.raises(ValueError, match="max_nesting_depth"):
+        parse_ole(b"not a compound file", max_nesting_depth=-1)
+    with pytest.raises(ValueError, match="max_nested_bytes"):
+        parse_ole(b"not a compound file", max_nested_bytes=-1)

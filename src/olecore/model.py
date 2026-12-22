@@ -177,6 +177,7 @@ class XlsxControl:
     column: int | None = None
     external_target: str | None = None
     read_error: str | None = None
+    fields: dict[str, Any] = field(default_factory=dict)
 
     @property
     def cell_address(self) -> CellAddress | None:

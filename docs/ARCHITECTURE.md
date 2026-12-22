@@ -13,9 +13,9 @@ All parsed bytes are preserved. A failed or unknown stream is represented in the
 Core bounded parsers cover the standard MS-OLEDS records used by embedded and linked objects:
 
 - CompObj: ANSI and Unicode user type and clipboard format.
-- Ole: embedded/linked object state, moniker records, CLSID, display name and FILETIME fields. Moniker payloads are retained as raw bytes because moniker subtypes have their own binary schemas.
+- Ole: embedded/linked object state, moniker records, CLSID, display name and FILETIME fields. Common File/URL/Item/Anti/Composite/Pointer moniker classes are identified; URL hints are non-resolving, and version-specific paths remain opaque.
 - Ole10Native / Package: native payload, declared sizes and ANSI path/name fields. ANSI decoding requires an explicit caller codec.
-- OlePresNNN: clipboard presentation envelope and table of presentation entries.
+- OlePresNNN: clipboard presentation envelope, DVTARGETDEVICE offsets/names, format-specific logical extents, DIB header dimensions and table of presentation entries. Width/height are never labelled as universal pixels or HIMETRIC.
 - OLE 1.0 object records and RTF object extraction through oletools.
 
 Parsing helpers check offsets and sizes before every read. A malformed record is reported with its stream path; the original CFB Stream remains available in the stream catalog.
@@ -30,9 +30,9 @@ A single-stream schema can use StreamFormatSpec with any parser exposing parse(b
 
 ## 4. XLSX/OPC layer
 
-xlsx.py is standard-library-only. It resolves package-root and part-relative OPC relationships, reads embedded OLE/package bytes and icon images, and retains external links and orphaned/unplaced objects.
+xlsx.py is standard-library-only. It resolves package-root and part-relative OPC relationships, reads embedded OLE/package bytes and icon images, and retains external links and orphaned/unplaced objects. It applies configurable ZIP entry, cumulative uncompressed-size, XML-part and embedded-blob limits before loading parts; duplicate/non-canonical ZIP paths are rejected. Oversized payload parts remain catalogued with a read_error instead of being materialized.
 
-For placement it reads the objectPr/anchor coordinates and attempts shape-ID correlation through DrawingML graphic frames and legacy VML client data. Coordinates exposed to callers are one-based. When no supported anchor is available, row/column remain null; no cell location is fabricated.
+For placement it reads objectPr/anchor coordinates and correlates shape IDs through DrawingML graphic frames and VML client data. Start and end cells and both offsets are retained; coordinates exposed to callers are one-based. ActiveX controls and classic VML Form Controls are both inventoried; VML ClientData fields (including Checked/FmlaLink) are retained as metadata. When no supported anchor is available, row/column remain null; no cell location is fabricated.
 
 ## 5. Database-neutral mapping and DuckDB
 
@@ -40,7 +40,7 @@ table_mapping.py converts attachment results into a database-neutral record. The
 
     STRUCT(value <excel-type>, ole STRUCT(...)[])
 
-The _internal.attachments table keeps all attachments, including those with no supported cell placement or external-only relationships. Original embedding bytes and any extracted payload remain separate BLOB columns.
+The _internal.attachments table keeps all attachments, including those with no supported cell placement or external-only relationships. Original embedding bytes and any extracted payload remain separate BLOB columns; shape ID, anchor kind, start/end cells and offsets are also retained.
 
 ## 6. Write APIs
 
@@ -52,13 +52,13 @@ CfbpyCompoundFileBuilder is an optional adapter for creating a new CFB v3 file f
 
 ## Extended format readers
 
-- `property_sets.py` reads the MS-OLEPS stream header, section descriptors, property tables, code pages, dictionaries and common scalar/vector VARTYPEs. Unknown values retain their bounded raw bytes. The legacy `olefile.getproperties()` output remains available for compatibility; richer parsed values are exposed separately as `property_sets_detailed`.
-- `monikers.py` identifies common File, URL, Item, Anti, Composite and Pointer Monikers. It only emits a non-resolving textual hint; it never follows the reference.
-- `biff_drawing.py` inventories BIFF OBJ and Escher drawing records and extracts shape IDs and ClientAnchor coordinates. It exposes stable evidence for correlating OBJ records with CFB storages but deliberately does not invent a one-to-one mapping when a producer omits the required identifiers.
-- The XLSX reader also catalogs ActiveX/Form Control relationships and their XML, binary persistence and ctrlProp parts. Raw control bytes are stored in `_internal.controls`; OLE/package relationships not referenced from an object node are retained as `_internal.orphan_relationships`.
+- `property_sets.py` reads the MS-OLEPS stream header, section descriptors, property tables, CodePage and Dictionary entries, aligned scalar/vector values and common VARTYPEs (BSTR, LPSTR/LPWSTR, FILETIME, CY, DECIMAL, CF, CLSID, VersionedStream and indirect stream/storage references). Unsupported values retain bounded raw bytes. The default stream limit is 2 MiB; callers may explicitly pass `max_size=None`. The legacy `olefile.getproperties()` result remains for compatibility and the richer parser is exposed separately as `property_sets_detailed`.
+- `monikers.py` identifies common File, URL, Item, Anti, Composite and Pointer Monikers. URL/Item textual hints are non-resolving; FileMoniker's versioned path structure remains opaque rather than being guessed. The parser never follows references.
+- `biff_drawing.py` inventories BIFF OBJ, MSODRAWING/MSODRAWINGGROUP and immediate CONTINUE fragments, parses Escher containers, and extracts ftCmo object IDs, Shape IDs and ClientAnchor coordinates. OBJ IDs are correlated only when an exact Escher Shape ID match exists; the parser deliberately does not invent a one-to-one mapping to CFB storages when a producer omits the required identifiers.
+- The XLSX reader catalogs ActiveX and classic VML Form Controls, their XML, binary persistence, ctrlProp parts and VML ClientData properties. Raw control bytes and normalized fields are stored in `_internal.controls`; OLE/package relationships not referenced from an object node are retained as `_internal.orphan_relationships`.
 - CFB payloads nested in native OLE objects are parsed recursively with depth, byte-size and SHA-256 cycle/duplicate guards. The default depth is one nested container. Parent IDs are attached to nested object records.
 
-These readers increase coverage of public structures, but cannot guarantee semantic decoding of every vendor-private storage, undocumented ActiveX persistence version, malformed Escher stream, or arbitrary package embedded in a workbook. The lossless raw representation is the fallback contract.
+These readers increase coverage of public structures, but cannot guarantee semantic decoding of every vendor-private storage, undocumented ActiveX persistence version, malformed Escher stream, or arbitrary package embedded in a workbook. The lossless raw representation is the fallback contract. XLSX package resource limits default to 100,000 entries, 512 MiB cumulative uncompressed bytes, 16 MiB per XML part and 64 MiB per binary part; callers can override these on the manifest/attachment/DuckDB APIs.
 
 ## Invariants
 

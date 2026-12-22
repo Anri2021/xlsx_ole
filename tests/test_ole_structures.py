@@ -114,8 +114,8 @@ def test_ole_presentation_reads_payload_and_standard_clipboard_format():
     result = parse_ole_presentation(data)
     assert result["clipboard_format_standard_name"] == "CF_DIB"
     assert result["aspect_name"] == "DVASPECT_CONTENT"
-    assert result["width_cm"] == 0.1
-    assert result["height_cm"] == 0.05
+    assert result["width_units"] == "MM_HIMETRIC logical units (DIB)"
+    assert "dib_parse_error" in result
     assert result["data"] == b"DIB!"
     assert result["trailing_raw"] == b""
 
@@ -152,6 +152,40 @@ def test_ole_presentation_rejects_cf_bitmap():
         parse_ole_presentation(data)
 
 
+
+
+def test_ole_presentation_parses_target_device_and_dib_header_dimensions():
+    target = struct.pack("<IHHHH", 16, 12, 0, 0, 0) + b"Drv\x00"
+    dib = (
+        struct.pack("<IiiHHIIiiII", 40, 640, -480, 1, 24, 0, 0, 0, 0, 0, 0)
+    )
+    data = (
+        struct.pack("<II", 0xFFFFFFFE, 8)
+        + struct.pack("<I", len(target)) + target
+        + struct.pack("<IIIIII", 1, 0xFFFFFFFF, 2, 0, 6400, 4800)
+        + struct.pack("<I", len(dib)) + dib
+    )
+    result = parse_ole_presentation(data, ansi_encoding="cp1252")
+    assert result["target_device"]["td_size"] == len(target)
+    assert result["target_device"]["driver_name"]["value"] == "Drv"
+    assert result["target_device"]["device_name"] is None
+    assert result["dib_dimensions"]["width"] == 640
+    assert result["dib_dimensions"]["height"] == 480
+    assert result["width"] == 6400
+    assert result["width_units"] == "MM_HIMETRIC logical units (DIB)"
+
+
+def test_ole_presentation_rejects_invalid_target_device_offsets():
+    target = struct.pack("<IHHHH", 12, 11, 0, 0, 0)
+    data = (
+        struct.pack("<II", 0xFFFFFFFE, 8)
+        + struct.pack("<I", len(target)) + target
+        + struct.pack("<IIIIII", 1, 0xFFFFFFFF, 2, 0, 10, 10)
+        + struct.pack("<I", 0)
+    )
+    with pytest.raises(OleStructureError, match="offset"):
+        parse_ole_presentation(data)
+
 def test_embedded_ole_stream_does_not_decode_link_only_fields():
     data = struct.pack("<IIIII", 0x02000001, 0, 0, 0, 0) + b"extra"
     result = parse_ole_stream(data)
@@ -172,3 +206,16 @@ def test_embedded_ole_stream_does_not_decode_link_only_fields():
 def test_truncated_structures_fail_safely(parser, data):
     with pytest.raises(OleStructureError):
         parser(data)
+
+
+def test_ole_presentation_reports_metafile_units_without_claiming_himetric():
+    data = (
+        struct.pack("<II", 0xFFFFFFFE, 3)
+        + struct.pack("<I", 4)
+        + struct.pack("<IIIIII", 1, 0xFFFFFFFF, 2, 0, 100, 50)
+        + struct.pack("<I", 0) + b"\x00" * 18
+    )
+    result = parse_ole_presentation(data)
+    assert result["width"] == 100
+    assert result["width_units"] == "MM_ANISOTROPIC logical units (metafile)"
+    assert "width_cm" not in result

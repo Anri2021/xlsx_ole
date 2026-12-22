@@ -23,6 +23,15 @@ class TabularObject:
     external_target: str | None = None
     is_external: bool = False
     read_error: str | None = None
+    object_kind: str | None = None
+    shape_id: str | None = None
+    anchor_type: str | None = None
+    row_offset: int = 0
+    column_offset: int = 0
+    end_row: int | None = None
+    end_column: int | None = None
+    end_row_offset: int = 0
+    end_column_offset: int = 0
 
 
 def map_attachment(obj, parsed, object_id: int) -> TabularObject:
@@ -45,4 +54,13 @@ def map_attachment(obj, parsed, object_id: int) -> TabularObject:
         external_target=obj.external_target,
         is_external=obj.is_external,
         read_error=obj.read_error,
+        object_kind=obj.object_kind,
+        shape_id=obj.shape_id,
+        anchor_type=obj.anchor_type,
+        row_offset=obj.row_offset,
+        column_offset=obj.column_offset,
+        end_row=obj.end_row,
+        end_column=obj.end_column,
+        end_row_offset=obj.end_row_offset,
+        end_column_offset=obj.end_column_offset,
     )
