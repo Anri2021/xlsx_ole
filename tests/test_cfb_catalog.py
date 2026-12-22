@@ -160,8 +160,11 @@ class _FakeOleFileWithDirectory(_FakeOleFile):
         leaf = _TreeEntry(2, "Payload", 2)
         storage = _TreeEntry(1, "Vendor", 1, [leaf])
         self.root = _TreeEntry(0, "Root Entry", 5, [storage])
+        self.fat = [0xFFFFFFFE] * 32
+        self.minifat = [0xFFFFFFFE] * 32
+        self.minifat[9] = 9  # deliberate MiniFAT cycle in the orphan entry
         self.directory_fp = _DirectoryStream(b"".join([
-            _directory_record("Root Entry", 5, child_id=1),
+            _directory_record("Root Entry", 5, child_id=1, start_sector=10, size=512),
             _directory_record("Vendor", 1, child_id=2, clsid="11111111-2222-3333-4444-555555555555", state_bits=34),
             _directory_record("Payload", 2, left_id=3, start_sector=7, size=3),
             _directory_record("Unlinked", 2, start_sector=9, size=12),
@@ -241,3 +244,30 @@ def test_parse_ole_exposes_same_directory_inventory_and_applies_limit(monkeypatc
     assert parsed.metadata["directory_entry_catalog_truncated"] is True
     assert parsed.metadata["directory_entry_catalog_complete"] is False
     assert parsed.streams[0].directory_id == 2
+
+
+def test_fat_and_minifat_chains_map_to_original_file_offsets_and_detect_cycles(monkeypatch):
+    module = types.ModuleType("olefile")
+    module.OleFileIO = _FakeOleFileWithDirectory
+    monkeypatch.setitem(sys.modules, "olefile", module)
+
+    raw = _cfb_header() + bytes(12 * 512)
+    catalog = read_cfb_catalog(raw)
+    by_id = {item.directory_id: item for item in catalog.directory_entries}
+
+    assert by_id[0].sector_chain_kind == "fat"
+    assert by_id[0].sector_chain == (10,)
+    assert by_id[0].sector_chain_file_offsets == (5632,)
+    assert by_id[0].sector_chain_status == "complete"
+
+    assert by_id[2].is_mini_stream is True
+    assert by_id[2].sector_chain_kind == "minifat"
+    assert by_id[2].sector_chain == (7,)
+    assert by_id[2].sector_chain_file_offsets == (6080,)
+    assert by_id[2].sector_chain_status == "complete"
+    assert by_id[2].sector_chain_mapping_status == "mapped"
+
+    assert by_id[3].sector_chain_status == "sector_chain_cycle"
+    assert by_id[3].sector_chain_mapping_status == "mini_sector_outside_root_stream"
+    assert catalog.metadata["sector_chain_anomaly_count"] == 1
+    assert catalog.metadata["sector_chain_catalog_complete"] is False
