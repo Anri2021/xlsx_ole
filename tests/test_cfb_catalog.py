@@ -168,7 +168,7 @@ class _FakeOleFileWithDirectory(_FakeOleFile):
             _directory_record("Root Entry", 5, child_id=1, start_sector=10, size=512),
             _directory_record("Vendor", 1, child_id=2, clsid="11111111-2222-3333-4444-555555555555", state_bits=34),
             _directory_record("Payload", 2, left_id=3, start_sector=7, size=3),
-            _directory_record("Unlinked", 2, start_sector=9, size=12, color=1),
+            _directory_record("Unlinked", 2, start_sector=9, size=12, color=0),
             _directory_record("BadPointer", 2, right_id=99, start_sector=50, size=12),
             bytes(128),
         ]))
@@ -176,7 +176,7 @@ class _FakeOleFileWithDirectory(_FakeOleFile):
 
 def _directory_record(name, entry_type, *, left_id=0xFFFFFFFF,
                       right_id=0xFFFFFFFF, child_id=0xFFFFFFFF,
-                      start_sector=0, size=0, clsid=None, state_bits=0, color=0):
+                      start_sector=0, size=0, clsid=None, state_bits=0, color=1):
     import uuid
     raw_name = (name.encode("utf-16le") + b"\x00\x00") if name else b""
     raw_name = raw_name.ljust(64, b"\x00")
@@ -201,6 +201,8 @@ def test_directory_inventory_includes_directory_ids_links_and_orphan_entries(mon
 
     assert len(by_id) == 6
     assert by_id[0].entry_type_name == "root"
+    assert by_id[0].color_name == "black"
+    assert by_id[3].color_name == "red"
     assert by_id[0].path == ()
     assert by_id[1].path == ("Vendor",)
     assert by_id[1].clsid == "11111111-2222-3333-4444-555555555555"
@@ -238,7 +240,7 @@ class _FakeOleFileWithRedTreeRoot(_FakeOleFileWithDirectory):
     def __init__(self, stream):
         super().__init__(stream)
         raw = bytearray(self.directory_fp.getvalue())
-        raw[128 + 67] = 1  # Vendor is red, but it is the root of a storage tree.
+        raw[128 + 67] = 0  # Vendor is red, but it is the root of a storage tree.
         self.directory_fp = _DirectoryStream(bytes(raw))
 
 
