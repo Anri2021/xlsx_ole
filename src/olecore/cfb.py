@@ -407,6 +407,15 @@ def _read_directory_entries(compound: Any, container_info: dict[str, Any],
             "directory_entry_parse_errors": [],
             "directory_entry_catalog_error": "olefile does not expose the raw Directory stream",
             "directory_entry_catalog_truncated": False,
+            "sector_chain_catalog_available": False,
+            "sector_chain_catalog_complete": False,
+            "sector_chain_entry_count": 0,
+            "sector_chain_complete_count": 0,
+            "sector_chain_anomaly_count": 0,
+            "sector_chain_anomalies": [],
+            "fat_chain_count": 0,
+            "mini_fat_chain_count": 0,
+            "mini_fat_load_error": None,
         }
 
     original_position = None
@@ -524,6 +533,9 @@ def _read_directory_entries(compound: Any, container_info: dict[str, Any],
     complete = (not truncated and not read_error and not trailing_bytes
                 and len(raw_directory) % _DIRECTORY_ENTRY_SIZE == 0
                 and (total_slots is None or len(records) == total_slots))
+    chain_stats["sector_chain_catalog_complete"] = (
+        bool(chain_stats.get("sector_chain_catalog_complete")) and complete
+    )
     stats = {
         "directory_entry_catalog_available": True,
         "directory_entry_catalog_complete": complete,
