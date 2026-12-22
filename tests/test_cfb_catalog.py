@@ -292,8 +292,8 @@ class _FakeOleFileWithInvalidDirectoryRecords(_FakeOleFileWithDirectory):
         raw = bytearray(self.directory_fp.getvalue())
         # Stream entry 2: non-zero CLSID and timestamps, plus an illegal name.
         raw[2 * 128:2 * 128 + 64] = (
-            "Pay/oad".encode("utf-16le") + b"\\x00\\x00"
-        ).ljust(64, b"\\x00")
+            "Pay/oad".encode("utf-16le") + bytes((0, 0))
+        ).ljust(64, bytes((0,)))
         raw[2 * 128 + 80:2 * 128 + 96] = bytes(range(1, 17))
         struct.pack_into("<Q", raw, 2 * 128 + 100, 1)
         struct.pack_into("<Q", raw, 2 * 128 + 108, 2)
