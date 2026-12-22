@@ -307,7 +307,7 @@ def _attach_sector_chains(
         if item.entry_type == 5:
             return "fat", False, fat, sector_size
         if item.entry_type == 2:
-            is_mini = item.stream_size < mini_cutoff
+            is_mini = 0 < item.stream_size < mini_cutoff
             if is_mini:
                 return "minifat", True, mini_fat, mini_sector_size
             return "fat", False, fat, sector_size
@@ -389,8 +389,9 @@ def _read_directory_entries(compound: Any, container_info: dict[str, Any],
                             ) -> tuple[list[CfbDirectoryEntry], dict[str, Any]]:
     """Read raw 128-byte Directory records exposed by olefile.
 
-    This supplemental inventory does not traverse FAT/MiniFAT chains.
-    olefile remains responsible for sector allocation and storage-tree parsing.
+    Directory records are decoded here; allocation-chain auditing walks only
+    the FAT/MiniFAT arrays already decoded by olefile. This code does not read
+    or decode allocation-table sectors independently.
     """
     directory_fp = getattr(compound, "directory_fp", None)
     if directory_fp is None or not all(callable(getattr(directory_fp, m, None))
