@@ -1,12 +1,23 @@
 # Architecture
 
-olecore separates the compound-file container from OLE object records, embedded-payload decoding, XLSX package relationships, cell mapping, and database adapters. The common path should require one function call; the registry is only needed for application/vendor-specific streams.
+olecore separates the generic CFB container catalog from standard OLE record parsing, optional vendor/application parsers, XLSX package relationships, cell mapping, and database adapters. The common path should require one function call; the registry is only needed for application/vendor-specific streams.
 
-## 1. CFB container layer
+## 1. Generic CFB container layer
 
-The CFB directory/FAT/MiniFAT/DIFAT implementation is delegated to olefile. The library enumerates all stream and storage directory entries and retains the stream bytes and directory metadata. It also exposes standard OLE property sets. olefile supports reading existing files and fixed-size updates to existing streams; it is not a variable-length CFB writer.
+`cfb.py` is format-agnostic. It validates the fixed CFB v3/v4 header and uses olefile for Directory/FAT/MiniFAT/DIFAT traversal. `read_cfb_catalog()` is a public entry point that does not parse any OLE record or vendor format. Its `CfbCatalog` contains:
 
-All parsed bytes are preserved. A failed or unknown stream is represented in the result instead of being silently dropped.
+- every Storage and Stream Directory entry with the original path;
+- CLSID and created/modified timestamps when available;
+- the exact source CFB bytes;
+- raw Stream bytes (both as a stream record BLOB by default and in the path-keyed `stream_data` map);
+- Stream size, SHA-256, read_status and parse_error;
+- catalog completeness versus content completeness counters.
+
+The two completeness flags mean different things: `stream_catalog_complete` means olefile enumerated the full Directory; `stream_content_complete` means all Stream bodies were read. A size-limited or damaged Stream remains catalogued with its path and declared size, and is not silently presented as empty.
+
+The optional `max_stream_bytes` and `max_total_stream_bytes` limits are checked against directory sizes before reading, and stream reads are bounded when the size is unknown. Default `None` means no CFB stream limit. The caller can set `include_stream_blobs=False` to avoid a duplicate BLOB on each StreamRecord while keeping the catalog's `stream_data` map for the current processing pass.
+
+All original CFB bytes remain in `CfbCatalog.raw_blob`. olefile supports reading existing files and fixed-size updates to existing streams; it is not a variable-length CFB writer.
 
 ## 2. Standard OLE record layer
 
@@ -20,13 +31,13 @@ Core bounded parsers cover the standard MS-OLEDS records used by embedded and li
 
 Parsing helpers check offsets and sizes before every read. A malformed record is reported with its stream path; the original CFB Stream remains available in the stream catalog.
 
-## 3. Application payloads
+## 3. Optional format parser layer
 
 CFB is a generic structured-storage container. It permits arbitrary application-defined Storage and Stream entries, so no parser can infer the meaning of every vendor stream from the CFB wrapper alone.
 
-The core recognizes common legacy document families from exact well-known stream names, and exposes standard property sets. Recognition is descriptive metadata, not a promise to decode every application document model (for example Word binary tables, Excel BIFF internals, Outlook MSG object graphs or MSI database tables). Application-specific decoders are registered explicitly.
+`parse_ole()` first builds the generic CFB catalog, then parses standard OLE records and finally runs any explicitly registered schemas/decoders. A registered parser may return a Payload, name/text, metadata only, or a combination. Its output is additive: the source Stream bytes, path, size, hash and directory metadata are retained independently. Parser errors are added to the result's error list; they do not remove the source Streams.
 
-A single-stream schema can use StreamFormatSpec with any parser exposing parse(bytes). construct is an optional convenient schema engine. Multi-stream formats implement PayloadDecoder. The registry never infers names or payloads from generic stream names.
+A single-stream schema can use StreamFormatSpec with any parser exposing `parse(bytes)`; optional `storage_clsid` and `max_input_bytes` constrain matching. construct is an optional convenient schema engine. Multi-stream formats implement PayloadDecoder and should state their `source_streams` so provenance is explicit. The registry never guesses a vendor format from arbitrary stream names.
 
 ## 4. XLSX/OPC layer
 
@@ -53,12 +64,13 @@ CfbpyCompoundFileBuilder is an optional adapter for creating a new CFB v3 file f
 ## Extended format readers
 
 - `property_sets.py` reads the MS-OLEPS stream header, section descriptors, property tables, CodePage and Dictionary entries, aligned scalar/vector values and common VARTYPEs (BSTR, LPSTR/LPWSTR, FILETIME, CY, DECIMAL, CF, CLSID, VersionedStream and indirect stream/storage references). Unsupported values retain bounded raw bytes. The default stream limit is 2 MiB; callers may explicitly pass `max_size=None`. The legacy `olefile.getproperties()` result remains for compatibility and the richer parser is exposed separately as `property_sets_detailed`.
+- `cfb.py` is the generic, reusable reader. `read_cfb_catalog()` can be used without invoking any semantic parser; `parse_ole()` composes it with the standard OLEDS readers and optional extensions.
 - `monikers.py` identifies common File, URL, Item, Anti, Composite and Pointer Monikers. URL/Item textual hints are non-resolving; FileMoniker's versioned path structure remains opaque rather than being guessed. The parser never follows references.
 - `biff_drawing.py` inventories BIFF OBJ, MSODRAWING/MSODRAWINGGROUP and immediate CONTINUE fragments, parses Escher containers, and extracts ftCmo object IDs, Shape IDs and ClientAnchor coordinates. OBJ IDs are correlated only when an exact Escher Shape ID match exists; the parser deliberately does not invent a one-to-one mapping to CFB storages when a producer omits the required identifiers.
 - The XLSX reader catalogs ActiveX and classic VML Form Controls, their XML, binary persistence, ctrlProp parts and VML ClientData properties. Raw control bytes and normalized fields are stored in `_internal.controls`; OLE/package relationships not referenced from an object node are retained as `_internal.orphan_relationships`.
 - CFB payloads nested in native OLE objects are parsed recursively with depth, byte-size and SHA-256 cycle/duplicate guards. The default depth is one nested container. Parent IDs are attached to nested object records.
 
-These readers increase coverage of public structures, but cannot guarantee semantic decoding of every vendor-private storage, undocumented ActiveX persistence version, malformed Escher stream, or arbitrary package embedded in a workbook. The lossless raw representation is the fallback contract. XLSX package resource limits default to 100,000 entries, 512 MiB cumulative uncompressed bytes, 16 MiB per XML part and 64 MiB per binary part; callers can override these on the manifest/attachment/DuckDB APIs.
+These readers increase coverage of public structures, but cannot guarantee semantic decoding of every vendor-private storage, undocumented ActiveX persistence version, malformed Escher stream, or arbitrary package embedded in a workbook. This does not affect the generic CFB contract: an unknown format remains fully present as raw Storage/Stream catalog data unless the caller explicitly sets a read limit or disables BLOB copies. XLSX package resource limits default to 100,000 entries, 512 MiB cumulative uncompressed bytes, 16 MiB per XML part and 64 MiB per binary part; callers can override these on the manifest/attachment/DuckDB APIs.
 
 ## Invariants
 

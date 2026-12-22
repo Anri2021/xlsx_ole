@@ -1,12 +1,14 @@
 # xlsx_ole — olecore
 
-olecore היא ספריית עזר מודולרית ל־OLE/CFB ול־XLSX. המטרה היא API פשוט לשימוש חוזר: הקוד שלך מוסר קובץ או חוברת עבודה, והספרייה מטפלת בקריאת המעטפת, בזרמים, בקבצים המוטמעים, באייקונים, בקישור לתאים ובייצוא למסד נתונים.
+olecore היא ספריית עזר מודולרית ל־CFB/OLE ול־XLSX. הליבה קוראת את מעטפת CFB ומקטלגת את כל ה־Storages וה־Streams באופן כללי, ללא תלות בפענוח תוכנם. מפענחי MS-OLEDS ומפענחים ייעודיים לפורמטים פרטיים הם שכבות העשרה אופציונליות.
 
 ## עקרונות
 
 - **Lossless first** — הבתים המקוריים נשמרים ב־raw_blob; תוכן שחולץ נשמר בנפרד ב־payload_blob.
 - **No guessing** — לא ממציאים שם, סיומת, טקסט או סוג על סמך שם זרם מקרי. ANSI מפוענח רק אם המשתמש סיפק קידוד מפורש.
-- **Opaque is valid** — זרם שלא מכירים נשאר זמין כ־BLOB עם נתיב וסטטוס.
+- **Opaque is valid** — כל Stream/Storage מקוטלג לפי הנתיב המקורי. Stream לא מוכר נשאר BLOB גולמי עם גודל, CLSID, זמני יצירה/עדכון ו־SHA-256; כשל או דילוג בגלל מגבלת משאבים מסומנים במפורש.
+- **Generic CFB first** — אפשר לקרוא CFB בלי להריץ אף מפענח OLE/Office, באמצעות `read_cfb_catalog()`.
+- **Parsers are additive** — מפענח רשום מוסיף ExtractedContent/metadata/Object ואינו מחליף, צורך או משנה את הבתים המקוריים. גם תוצאת parser ללא payload נשמרת.
 - **Use existing engines** — olefile מטפלת בקריאת CFB; oletools משמשת למבני OLE1/RTF ולתאימות ל־OleNativeStream; openpyxl ו־DuckDB משמשות במתאם הייצוא.
 - **Small glue code** — API חד־קריאתי למשימות הנפוצות, ו־Registry דקלרטיבי להרחבות.
 - **No execution** — הספרייה קוראת ומחלצת bytes; אינה מפעילה קבצים מוטמעים, פקודות, מאקרואים או יישומי Office.
@@ -30,15 +32,24 @@ python -m pip install -e ".[test]"
 python -m pip install -e ".[cfbwriter]"
 ~~~
 
-## שימוש — שלוש שורות
+## שימוש — קריאת CFB כללית או פענוח OLE
 
 ~~~python
-from olecore import parse_ole, read_xlsx_attachments, convert_xlsx_to_duckdb
+from olecore import read_cfb_catalog, parse_ole
 
-ole = parse_ole("embedded-object.bin")
-attachments = read_xlsx_attachments("workbook.xlsx")
-report = convert_xlsx_to_duckdb("workbook.xlsx", "workbook.duckdb")
+# שכבת container בלבד: אין ניסיון לפענח פורמטים של Microsoft או ספקים.
+catalog = read_cfb_catalog("object.cfb")
+for stream in catalog.streams:
+    print(stream.path, stream.size, stream.sha256, stream.read_status)
+    raw_bytes = catalog.stream_data.get(stream.path)
+
+# אותו קובץ, בתוספת מפענחי MS-OLEDS ו-extensions שנרשמו במפורש.
+parsed = parse_ole("object.cfb")
 ~~~
+
+`read_cfb_catalog()` מחזירה את הבתים המקוריים, כותרת CFB, את כל רשומות ה־Storage/Stream ואת bytes של Streams שנקראו בהצלחה. היא אינה מפרשת CompObj/Ole/Ole10Native/Property Sets ואינה מפעילה decoder. אפשר להגדיר `max_stream_bytes` ו־`max_total_stream_bytes`; גם כאשר Stream לא נקרא בגלל מגבלה, נתיבו וגודלו נשמרים עם `read_status` ו־`parse_error`.
+
+`parse_ole()` משתמשת באותה שכבת CFB ומוסיפה פענוח מבנים סטנדרטיים, זיהוי קבצים מקוננים ו־Registry אופציונלי. כל Stream שלא הוכר מוצג ב־`streams` וב־`metadata["unclassified_stream_paths"]`. תוצאות Extensions נמצאות גם ב־`decoded_formats` וגם ב־`objects`, גם כשאין להן Payload.
 
 parse_ole() מקבלת bytes, נתיב לקובץ או אובייקט בינארי עם read(). עבור CFB היא מחזירה את כל ה־Storages וה־Streams; עבור קובץ רגיל היא מזהה רק חתימות מפורשות ומשאירה את ה־BLOB המקורי.
 
@@ -62,7 +73,7 @@ read_xlsx_attachments() מחזירה זוגות של (XlsxOleObject, OleParseRes
 
 Property Sets סטנדרטיים נקראים דרך olefile. זרמים שאינם מזוהים נשמרים כ־StreamRecord עם הנתיב והבתים שלהם.
 
-### הרחבות כיסוי שנוספו בגרסאות 0.4–0.4.1
+### שכבות OLE ו־extensions (גרסה 0.5.0; הרחבות קודמות נשמרו)
 
 - **MS-OLEPS:** `parse_property_set_stream()` מפענחת PropertySetStream ו־sections, CodePage, Dictionary, יישור של scalar/vector values, ומגוון VARTYPEs נפוצים (כולל LPSTR/LPWSTR, BSTR, FILETIME, CY, DECIMAL, CLSID, CF ו־VersionedStream). טיפוסים שאינם נתמכים נשארים כ־raw bounded values. מגבלת ברירת המחדל היא 2 MiB, וניתן לעקוף אותה במפורש עם `max_size=None`. ב־`parse_ole()` התוצאה זמינה ב־`metadata["property_sets_detailed"]`.
 - **Monikers:** `parse_moniker()` מזהה File/URL/Item/Anti/Composite Monikers ומחזירה רמז טקסטואלי מוגבל כאשר ניתן לפענח אותו בבטחה. הספרייה לא פותחת URL, לא פותרת נתיב ולא מפעילה COM.
@@ -119,6 +130,34 @@ sudo apt-get install msitools
 
 הגבולות נשמרים: `xlrd` אינו מפענח VBA, תרשימים ואובייקטים מוטמעים בתוך XLS; אלה נשארים בשכבת OLE או מפוענחים באמצעות `parse_vba()`. `oletools` אינו מזהה פרויקטי VBA בכל מבנה PowerPoint ישן, ולכן תוצאת "לא נמצא" אינה הבטחה שאין קוד מאקרו בפורמט שאינו נתמך. ב־MSI, `msiinfo` מספק את הטבלאות וה־Streams; ניתוח ה־Custom Actions דרך `pymsi` הוא תוספת סטטית בלבד.
 
+## קריאת CFB כללית ופענוח סמנטי כשכבות נפרדות
+
+החוזה הציבורי מחולק לשתי שכבות:
+
+1. **CFB catalog** — `read_cfb_catalog()` / `catalog_cfb()` קוראות את מבנה המעטפת בלבד ומחזירות כל Storage/Stream, כולל נתיב, גודל, CLSID, זמני יצירה/עדכון, SHA-256, bytes גולמיים וסטטוס קריאה.
+2. **OLE/format parsers** — `parse_ole()` מפעילה מפענחי תקנים מובנים ומפענחים שנרשמו ב־`OleFormatRegistry`. התוצאות הן תוספת למודל הגולמי. Parser רשאי להחזיר מטא־דאטה בלבד בלי Payload; התוצאה עדיין נשמרת.
+
+דוגמה למגבלות קריאה ב־CFB:
+
+~~~python
+catalog = read_cfb_catalog(
+    "large-object.cfb",
+    include_stream_blobs=True,
+    max_stream_bytes=64 * 1024 * 1024,
+    max_total_stream_bytes=512 * 1024 * 1024,
+)
+
+print(catalog.metadata["stream_catalog_complete"])
+print(catalog.metadata["stream_content_complete"])
+for item in catalog.streams:
+    if item.read_status != "read":
+        print(item.path, item.size, item.read_status, item.parse_error)
+~~~
+
+`stream_catalog_complete` אומר שכל רשומות ה־Directory נקטלגו. `stream_content_complete` אומר שכל תוכן ה־Streams נקרא. אין להסיק שהקובץ ריק או שאין בו נתונים פרטיים כאשר Stream סומן כלא־נקרא.
+
+כאשר `parse_ole()` משתמשת ב־Registry, תוצאות ה־Parsers נשמרות ב־`OleParseResult.decoded_formats`. אובייקט סמנטי מופיע גם ב־`objects`, עם `object_id`, נתיבי המקור, שם/טקסט/שדות ו־Payload אופציונלי. ה־BLOB הגולמי נשאר בנפרד ב־`streams`.
+
 ## הרחבת פורמט בלי לשנות את הליבה
 
 ה־Registry תומך ב־Schema יחיד לנתיב Stream מדויק וב־Decoder שמרכיב אובייקט מכמה Streams. אפשר להשתמש ישירות ב־Construct או בכל Schema עם parse(bytes):
@@ -166,6 +205,8 @@ print(report)
 - תא שיש בו OLE מקבל STRUCT(value, ole STRUCT(...)[]) — גם אם קיימים כמה אובייקטים באותו תא.
 - בקרי ActiveX/Form ויחסי OLE יתומים נשמרים ב־`_internal.controls` וב־`_internal.orphan_relationships`; שדות בקרי VML נשמרים גם ב־`fields_json`. אובייקטי CFB שנמצאים בתוך כל attachment (רמה ראשונה וגם descendants) נשמרים ב־`_internal.nested_objects` עם parent IDs ורמת קינון.
 - _internal.attachments מכילה את כל האובייקטים, כולל אובייקטים חיצוניים/לא משויכים לתא, יחד עם icon, raw BLOB, payload, סטטוס ושגיאות.
+- _internal.ole_streams ו־_internal.ole_storages שומרות את קטלוג ה־CFB הגולמי לכל attachment: נתיבים, גדלים, CLSID, זמנים, SHA-256, read_status ושגיאות; Stream bytes נשמרים ב־BLOB אם `include_stream_blobs=True`.
+- _internal.ole_decoded_formats שומרת תוצאות Parser רשומות, כולל תוצאות metadata-only, decoder_id, source_streams, fields ו־Payload אופציונלי.
 - שם או טקסט לא ידועים נשארים NULL; ProgID נשמר בשדה נפרד ולא מוצג בתור שם קובץ.
 
 ## כתיבה ועדכון

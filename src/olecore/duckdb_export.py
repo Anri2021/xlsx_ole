@@ -17,6 +17,9 @@ class ConversionReport:
     control_count: int = 0
     orphan_relationship_count: int = 0
     nested_object_count: int = 0
+    stream_count: int = 0
+    storage_count: int = 0
+    decoded_format_count: int = 0
 
 
 def _quote_identifier(value: str) -> str:
@@ -87,6 +90,11 @@ def convert_xlsx_to_duckdb(
     max_total_uncompressed: int = 512 * 1024 * 1024,
     max_xml_size: int = 16 * 1024 * 1024,
     max_blob_size: int = 64 * 1024 * 1024,
+    max_stream_bytes: int | None = None,
+    max_total_stream_bytes: int | None = None,
+    max_nesting_depth: int = 1,
+    max_nested_bytes: int = 32 * 1024 * 1024,
+    signature_registry=None,
 ):
     """Convert a workbook to DuckDB; each OLE-bearing cell is a typed struct.
 
@@ -113,6 +121,11 @@ def convert_xlsx_to_duckdb(
         ansi_encoding=ansi_encoding,
         include_stream_blobs=include_stream_blobs,
         max_blob_size=max_blob_size,
+        signature_registry=signature_registry,
+        max_stream_bytes=max_stream_bytes,
+        max_total_stream_bytes=max_total_stream_bytes,
+        max_nesting_depth=max_nesting_depth,
+        max_nested_bytes=max_nested_bytes,
     )
     by_cell = {}
     by_sheet_column = {}
@@ -167,16 +180,43 @@ def convert_xlsx_to_duckdb(
                 ],
             )
         connection.execute(
+            """CREATE TABLE _internal.ole_streams(
+                id BIGINT, attachment_id BIGINT, stream_path VARCHAR,
+                size_bytes BIGINT, clsid VARCHAR, created TIMESTAMP, modified TIMESTAMP,
+                sha256 VARCHAR, read_status VARCHAR, parse_error VARCHAR, stream_blob BLOB
+            )"""
+        )
+        connection.execute(
+            """CREATE TABLE _internal.ole_storages(
+                id BIGINT, attachment_id BIGINT, storage_path VARCHAR,
+                clsid VARCHAR, created TIMESTAMP, modified TIMESTAMP
+            )"""
+        )
+        connection.execute(
+            """CREATE TABLE _internal.ole_decoded_formats(
+                id BIGINT, attachment_id BIGINT, format_id VARCHAR, decoder_id VARCHAR,
+                status VARCHAR, priority INTEGER, name VARCHAR, text VARCHAR,
+                source_streams_json VARCHAR, fields_json VARCHAR, payload_blob BLOB
+            )"""
+        )
+        connection.execute(
             """CREATE TABLE _internal.nested_objects(
                 id BIGINT, parent_attachment_id BIGINT, object_id VARCHAR,
                 parent_object_id VARCHAR, storage_path VARCHAR, nesting_level INTEGER,
                 object_kind VARCHAR, clsid VARCHAR, name VARCHAR, text VARCHAR,
                 format_id VARCHAR, parse_status VARCHAR, raw_blob BLOB, payload_blob BLOB,
-                source_moniker_kind VARCHAR, source_moniker_hint VARCHAR
+                source_moniker_kind VARCHAR, source_moniker_hint VARCHAR,
+                decoder_id VARCHAR, source_streams_json VARCHAR, fields_json VARCHAR
             )"""
         )
         nested_object_count = 0
-        nested_insert = "INSERT INTO _internal.nested_objects VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
+        stream_count = 0
+        storage_count = 0
+        decoded_format_count = 0
+        stream_insert = "INSERT INTO _internal.ole_streams VALUES (?,?,?,?,?,?,?,?,?,?,?)"
+        storage_insert = "INSERT INTO _internal.ole_storages VALUES (?,?,?,?,?,?)"
+        decoded_insert = "INSERT INTO _internal.ole_decoded_formats VALUES (?,?,?,?,?,?,?,?,?,?,?)"
+        nested_insert = "INSERT INTO _internal.nested_objects VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
         def store_nested(items, attachment_id):
             nonlocal nested_object_count
             for nested in items:
@@ -191,15 +231,50 @@ def convert_xlsx_to_duckdb(
                         nested.name, nested.text, nested.format_id, nested.status,
                         nested.raw_blob, nested.payload_blob,
                         decoded_moniker.get("kind"), decoded_moniker.get("display_hint"),
+                        nested.fields.get("decoder_id"),
+                        json.dumps(nested.fields.get("source_streams", []), ensure_ascii=False, default=str),
+                        json.dumps(nested.fields, ensure_ascii=False, sort_keys=True, default=str),
                     ],
                 )
                 store_nested(nested.nested_objects, attachment_id)
 
         for attachment_id, (_, parsed) in enumerate(attachments, 1):
-            if parsed is not None:
-                # Include the first CFB object level as well as its descendants.
-                # This makes parent_object_id joins complete inside the catalog.
-                store_nested(parsed.objects, attachment_id)
+            if parsed is None:
+                continue
+            for stream in parsed.streams:
+                stream_count += 1
+                connection.execute(
+                    stream_insert,
+                    [
+                        stream_count, attachment_id, "/".join(stream.path),
+                        stream.size, stream.clsid, stream.created, stream.modified,
+                        stream.sha256, stream.read_status, stream.parse_error, stream.blob,
+                    ],
+                )
+            for storage in parsed.storages:
+                storage_count += 1
+                connection.execute(
+                    storage_insert,
+                    [
+                        storage_count, attachment_id, "/".join(storage.path),
+                        storage.clsid, storage.created, storage.modified,
+                    ],
+                )
+            for item in parsed.decoded_formats:
+                decoded_format_count += 1
+                connection.execute(
+                    decoded_insert,
+                    [
+                        decoded_format_count, attachment_id, item.format_id, item.decoder_id,
+                        item.status, item.priority, item.name, item.text,
+                        json.dumps(item.source_streams, ensure_ascii=False, default=str),
+                        json.dumps(item.fields, ensure_ascii=False, sort_keys=True, default=str),
+                        item.payload,
+                    ],
+                )
+            # Include first-level objects plus descendants; streams remain
+            # independently available in _internal.ole_streams.
+            store_nested(parsed.objects, attachment_id)
         connection.execute(
             """CREATE TABLE _internal.attachments(
                 id BIGINT, ordinal BIGINT, sheet_name VARCHAR,
@@ -341,6 +416,9 @@ def convert_xlsx_to_duckdb(
             control_count=len(manifest.controls),
             orphan_relationship_count=len(manifest.orphan_relationships),
             nested_object_count=nested_object_count,
+            stream_count=stream_count,
+            storage_count=storage_count,
+            decoded_format_count=decoded_format_count,
         )
     finally:
         connection.close()

@@ -15,11 +15,17 @@ class SignatureMatch:
 
 @dataclass
 class ExtractedContent:
+    """Output of an optional format parser; payload is deliberately optional."""
+
     format_id: str
     payload: bytes | None = None
     name: str | None = None
     text: str | None = None
     fields: dict[str, Any] = field(default_factory=dict)
+    source_streams: tuple[tuple[str, ...], ...] = ()
+    decoder_id: str | None = None
+    status: str = "decoded"
+    priority: int = 0
 
 
 @dataclass
@@ -30,6 +36,9 @@ class StreamRecord:
     parse_error: str | None = None
     clsid: str | None = None
     modified: datetime | None = None
+    created: datetime | None = None
+    sha256: str | None = None
+    read_status: str = "read"
 
 
 @dataclass
@@ -37,6 +46,7 @@ class StorageRecord:
     path: tuple[str, ...]
     clsid: str | None = None
     modified: datetime | None = None
+    created: datetime | None = None
 
 
 @dataclass
@@ -79,6 +89,7 @@ class OleParseResult:
     objects: list[OleEmbeddedObject] = field(default_factory=list)
     metadata: dict[str, Any] = field(default_factory=dict)
     container_info: dict[str, Any] = field(default_factory=dict)
+    decoded_formats: list[ExtractedContent] = field(default_factory=list)
 
 
 @dataclass
