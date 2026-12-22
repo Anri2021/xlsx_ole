@@ -579,11 +579,12 @@ def _audit_directory_links(
         "directory_link_unresolved_reference_count": unresolved_references,
         "directory_link_anomaly_count": len(anomalies),
         "directory_link_anomalies": anomalies,
+        "directory_link_graph_valid": len(anomalies) == 0,
         "directory_tree_count": tree_count,
         "directory_tree_validation_complete": audit_complete and unresolved_references == 0,
         "directory_tree_anomaly_count": len(tree_anomalies),
         "directory_tree_anomalies": tree_anomalies,
-        "directory_tree_valid": len(tree_anomalies) == 0,
+        "directory_tree_valid": len(tree_anomalies) == 0 and len(anomalies) == 0,
     }
     return enriched, stats
 
@@ -616,6 +617,7 @@ def _read_directory_entries(compound: Any, container_info: dict[str, Any],
             "directory_link_unresolved_reference_count": 0,
             "directory_link_anomaly_count": 0,
             "directory_link_anomalies": [],
+            "directory_link_graph_valid": False,
             "directory_tree_count": 0,
             "directory_tree_validation_complete": False,
             "directory_tree_anomaly_count": 0,
