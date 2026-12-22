@@ -140,7 +140,7 @@ def _validate_limit(name: str, value: int | None) -> None:
 _DIRECTORY_ENTRY_STRUCT = "<64sHBBIII16sIQQIII"
 _DIRECTORY_ENTRY_SIZE = struct.calcsize(_DIRECTORY_ENTRY_STRUCT)
 _DIRECTORY_ENTRY_TYPES = {0: "empty", 1: "storage", 2: "stream", 3: "lockbytes", 4: "property", 5: "root"}
-_DIRECTORY_ENTRY_COLORS = {0: "black", 1: "red"}
+_DIRECTORY_ENTRY_COLORS = {0: "red", 1: "black"}
 _NOSTREAM = 0xFFFFFFFF
 
 
@@ -506,7 +506,7 @@ def _audit_directory_links(
             add_tree_anomaly(owner.directory_id, root_id, "child_id", root_id,
                              "shared_tree_root")
             continue
-        if root.color != 0:
+        if root.color != 1:
             add_tree_anomaly(owner.directory_id, root_id, "color", None,
                              "tree_root_not_black")
 
@@ -533,7 +533,7 @@ def _audit_directory_links(
                                          "black_height", None,
                                          "unequal_black_height")
                     black_height[current_id] = max(left_height, right_height) + (
-                        1 if node.color == 0 else 0
+                        1 if node.color == 1 else 0
                     )
                 else:
                     black_height[current_id] = None
@@ -558,11 +558,11 @@ def _audit_directory_links(
             if node.color not in (0, 1):
                 add_tree_anomaly(owner.directory_id, current_id, "color", None,
                                  "invalid_tree_color")
-            if parent_is_red and node.color == 1:
+            if parent_is_red and node.color == 0:
                 add_tree_anomaly(owner.directory_id, current_id, "color", None,
                                  "red_node_has_red_child")
             stack2.append((current_id, True, parent_is_red))
-            is_red = node.color == 1
+            is_red = node.color == 0
             for child_id in (node.right_sibling_id, node.left_sibling_id):
                 if child_id is not None and child_id in by_id:
                     child = by_id[child_id]
