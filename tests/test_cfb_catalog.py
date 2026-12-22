@@ -163,7 +163,7 @@ class _FakeOleFileWithDirectory(_FakeOleFile):
         self.root = _TreeEntry(0, "Root Entry", 5, [storage])
         self.fat = [0xFFFFFFFE] * 32
         self.minifat = [0xFFFFFFFE] * 32
-        self.minifat[9] = 9  # deliberate MiniFAT cycle in the orphan entry
+        self.minifat[9] = 9  # deliberate MiniFAT cycle in a linked stream
         self.directory_fp = _DirectoryStream(b"".join([
             _directory_record("Root Entry", 5, child_id=1, start_sector=10, size=512),
             _directory_record("Vendor", 1, child_id=2, clsid="11111111-2222-3333-4444-555555555555", state_bits=34),
@@ -230,6 +230,27 @@ def test_directory_inventory_includes_directory_ids_links_and_orphan_entries(mon
     storage = next(item for item in catalog.storages if item.path == ("Vendor",))
     assert stream.directory_id == 2
     assert storage.directory_id == 1
+
+
+class _FakeOleFileWithRedTreeRoot(_FakeOleFileWithDirectory):
+    def __init__(self, stream):
+        super().__init__(stream)
+        raw = bytearray(self.directory_fp.getvalue())
+        raw[128 + 67] = 1  # Vendor is red, but it is the root of a storage tree.
+        self.directory_fp = _DirectoryStream(bytes(raw))
+
+
+def test_directory_tree_audit_detects_red_root(monkeypatch):
+    module = types.ModuleType("olefile")
+    module.OleFileIO = _FakeOleFileWithRedTreeRoot
+    monkeypatch.setitem(sys.modules, "olefile", module)
+
+    catalog = read_cfb_catalog(_cfb_header())
+    assert catalog.metadata["directory_tree_validation_complete"] is True
+    assert catalog.metadata["directory_tree_valid"] is False
+    assert catalog.metadata["directory_tree_anomaly_count"] == 1
+    assert catalog.metadata["directory_tree_anomalies"][0]["code"] == "tree_root_not_black"
+    assert "color:tree_root_not_black" in catalog.directory_entries[1].link_errors
 
 
 def test_directory_inventory_limit_marks_catalog_as_truncated(monkeypatch):
