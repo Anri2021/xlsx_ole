@@ -84,6 +84,7 @@ def test_xlsx_to_duckdb_keeps_typed_values_and_ole_list(tmp_path):
     assert report.stream_count == 0
     assert report.storage_count == 0
     assert report.decoded_format_count == 0
+    assert report.directory_entry_count == 0
     connection = duckdb.connect(str(destination), read_only=True)
     try:
         row = connection.execute(
@@ -119,6 +120,7 @@ def test_xlsx_to_duckdb_keeps_typed_values_and_ole_list(tmp_path):
         assert {
             "attachments", "controls", "orphan_relationships", "nested_objects",
             "ole_streams", "ole_storages", "ole_decoded_formats",
+            "ole_directory_entries",
         }.issubset(internal_tables)
     finally:
         connection.close()
