@@ -198,7 +198,7 @@ def test_directory_inventory_includes_directory_ids_links_and_orphan_entries(mon
     catalog = read_cfb_catalog(_cfb_header())
     by_id = {item.directory_id: item for item in catalog.directory_entries}
 
-    assert len(by_id) == 5
+    assert len(by_id) == 6
     assert by_id[0].entry_type_name == "root"
     assert by_id[0].path == ()
     assert by_id[1].path == ("Vendor",)
