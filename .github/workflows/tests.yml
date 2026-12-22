@@ -2,13 +2,13 @@ name: tests
 
 on:
   push:
-    branches:
-      - main
-      - feat/universal-ole-libraries
-      - feat/msg-msi-biff-vba-decoders
+    branches: [main]
   pull_request:
-    branches:
-      - main
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   test:
@@ -25,7 +25,15 @@ jobs:
           cache: pip
       - name: Install package and optional integration dependencies
         run: |
-          python -m pip install --upgrade pip
+          python -m pip install --upgrade pip build
           python -m pip install -e ".[test,cfbwriter]"
+      - name: Compile package
+        run: python -m compileall -q src
       - name: Run tests
         run: python -m pytest -q
+      - name: Build source and wheel distributions
+        run: python -m build
+      - name: Install wheel and smoke-test public API
+        run: |
+          python -m pip install --no-deps --force-reinstall dist/*.whl
+          python -c "import olecore; assert callable(olecore.read_cfb_catalog); assert callable(olecore.parse_ole)"

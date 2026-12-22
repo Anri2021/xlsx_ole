@@ -6,7 +6,8 @@ olecore separates the generic CFB container catalog from standard OLE record par
 
 `cfb.py` is format-agnostic. It validates the fixed CFB v3/v4 header and uses olefile for Directory/FAT/MiniFAT/DIFAT traversal. `read_cfb_catalog()` is a public entry point that does not parse any OLE record or vendor format. Its `CfbCatalog` contains:
 
-- every Storage and Stream Directory entry with the original path;
+- every reachable Storage and Stream with the original path;
+- a supplemental raw 128-byte Directory-entry inventory, including unreachable/orphan entries, Directory IDs, red-black sibling/child links, entry type/color, CLSID, State Bits, FILETIME values, starting sector and stream-size fields;
 - CLSID and created/modified timestamps when available;
 - the exact source CFB bytes;
 - raw Stream bytes (both as a stream record BLOB by default and in the path-keyed `stream_data` map);
@@ -15,7 +16,7 @@ olecore separates the generic CFB container catalog from standard OLE record par
 
 The two completeness flags mean different things: `stream_catalog_complete` means olefile enumerated the full Directory; `stream_content_complete` means all Stream bodies were read. A size-limited or damaged Stream remains catalogued with its path and declared size, and is not silently presented as empty.
 
-The optional `max_stream_bytes` and `max_total_stream_bytes` limits are checked against directory sizes before reading, and stream reads are bounded when the size is unknown. Default `None` means no CFB stream limit. The caller can set `include_stream_blobs=False` to avoid a duplicate BLOB on each StreamRecord while keeping the catalog's `stream_data` map for the current processing pass.
+The optional `max_stream_bytes` and `max_total_stream_bytes` limits are checked against directory sizes before reading, and stream reads are bounded when the size is unknown. The raw Directory inventory is capped at 100,000 entries by default through `max_directory_entries`; set it to `None` for an uncapped scan. `directory_entry_catalog_complete`, `directory_entry_catalog_truncated`, and `unreferenced_directory_entry_ids` make partial and orphaned inventories explicit. The raw Directory pass does not traverse FAT chains; `olefile` remains responsible for container allocation. Default `None` means no CFB stream limit. The caller can set `include_stream_blobs=False` to avoid a duplicate BLOB on each StreamRecord while keeping the catalog's `stream_data` map for the current processing pass.
 
 All original CFB bytes remain in `CfbCatalog.raw_blob`. olefile supports reading existing files and fixed-size updates to existing streams; it is not a variable-length CFB writer.
 
@@ -51,7 +52,7 @@ table_mapping.py converts attachment results into a database-neutral record. The
 
     STRUCT(value <excel-type>, ole STRUCT(...)[])
 
-The _internal.attachments table keeps all attachments, including those with no supported cell placement or external-only relationships. Original embedding bytes and any extracted payload remain separate BLOB columns; shape ID, anchor kind, start/end cells and offsets are also retained.
+The `_internal.attachments` table keeps all attachments, including those with no supported cell placement or external-only relationships. `_internal.ole_directory_entries` retains physical CFB Directory metadata and orphan entries; `_internal.ole_streams` and `_internal.ole_storages` include their matching Directory IDs. Original embedding bytes and any extracted payload remain separate BLOB columns; shape ID, anchor kind, start/end cells and offsets are also retained.
 
 ## 6. Write APIs
 

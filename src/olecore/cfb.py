@@ -10,12 +10,13 @@ from __future__ import annotations
 import hashlib
 import io
 import struct
+import uuid
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from .model import StorageRecord, StreamRecord
+from .model import CfbDirectoryEntry, StorageRecord, StreamRecord
 
 CFB_MAGIC = bytes.fromhex("D0CF11E0A1B11AE1")
 
@@ -42,6 +43,7 @@ class CfbCatalog:
     storage_clsids: dict[tuple[str, ...], str | None] = field(default_factory=dict)
     stream_paths: list[list[str]] = field(default_factory=list)
     storage_paths: list[list[str]] = field(default_factory=list)
+    directory_entries: list[CfbDirectoryEntry] = field(default_factory=list)
     metadata: dict[str, Any] = field(default_factory=dict)
     errors: list[str] = field(default_factory=list)
 
@@ -134,6 +136,200 @@ def _validate_limit(name: str, value: int | None) -> None:
         raise ValueError(f"{name} must be a non-negative integer or None")
 
 
+
+_DIRECTORY_ENTRY_STRUCT = "<64sHBBIII16sIQQIII"
+_DIRECTORY_ENTRY_SIZE = struct.calcsize(_DIRECTORY_ENTRY_STRUCT)
+_DIRECTORY_ENTRY_TYPES = {0: "empty", 1: "storage", 2: "stream", 3: "lockbytes", 4: "property", 5: "root"}
+_DIRECTORY_ENTRY_COLORS = {0: "black", 1: "red"}
+_NOSTREAM = 0xFFFFFFFF
+
+
+def _directory_path_index(compound: Any) -> dict[int, tuple[str, ...]]:
+    """Map olefile's reachable Directory SIDs to their canonical paths."""
+    result: dict[int, tuple[str, ...]] = {}
+    root = getattr(compound, "root", None)
+    if root is None:
+        return result
+    root_sid = getattr(root, "sid", None)
+    if isinstance(root_sid, int):
+        result[root_sid] = ()
+    visited: set[int] = set()
+
+    def visit(storage: Any, parent: tuple[str, ...]) -> None:
+        for child in getattr(storage, "kids", None) or ():
+            sid = getattr(child, "sid", None)
+            if isinstance(sid, int):
+                if sid in visited:
+                    continue
+                visited.add(sid)
+            name = getattr(child, "name", None)
+            if isinstance(name, bytes):
+                name = name.decode("utf-8", errors="replace")
+            if not isinstance(name, str):
+                continue
+            path = parent + (name,)
+            if isinstance(sid, int):
+                result[sid] = path
+            if getattr(child, "entry_type", None) == 1:
+                visit(child, path)
+    visit(root, ())
+    return result
+
+
+def _read_directory_entries(compound: Any, container_info: dict[str, Any],
+                            max_directory_entries: int | None
+                            ) -> tuple[list[CfbDirectoryEntry], dict[str, Any]]:
+    """Read raw 128-byte Directory records exposed by olefile.
+
+    This supplemental inventory does not traverse FAT/MiniFAT chains.
+    olefile remains responsible for sector allocation and storage-tree parsing.
+    """
+    directory_fp = getattr(compound, "directory_fp", None)
+    if directory_fp is None or not all(callable(getattr(directory_fp, m, None))
+                                       for m in ("read", "seek")):
+        return [], {
+            "directory_entry_catalog_available": False,
+            "directory_entry_catalog_complete": False,
+            "directory_entry_count": 0,
+            "directory_entry_count_total": None,
+            "directory_entry_referenced_count": 0,
+            "directory_entry_orphan_count": 0,
+            "unreferenced_directory_entry_ids": [],
+            "directory_entry_parse_errors": [],
+            "directory_entry_catalog_error": "olefile does not expose the raw Directory stream",
+            "directory_entry_catalog_truncated": False,
+        }
+
+    original_position = None
+    try:
+        if callable(getattr(directory_fp, "tell", None)):
+            original_position = directory_fp.tell()
+    except Exception:
+        pass
+
+    read_error = None
+    try:
+        declared_size = getattr(directory_fp, "size", None)
+        if not isinstance(declared_size, int) or declared_size < 0:
+            declared_size = None
+        if declared_size is None:
+            try:
+                directory_fp.seek(0, 2)
+                declared_size = int(directory_fp.tell())
+            except Exception:
+                declared_size = None
+        directory_fp.seek(0)
+        if declared_size is not None:
+            total_slots = declared_size // _DIRECTORY_ENTRY_SIZE
+            slot_count = min(total_slots, max_directory_entries) if max_directory_entries is not None else total_slots
+            raw_directory = directory_fp.read(slot_count * _DIRECTORY_ENTRY_SIZE)
+            truncated = max_directory_entries is not None and total_slots > max_directory_entries
+            trailing_bytes = declared_size % _DIRECTORY_ENTRY_SIZE
+        else:
+            if max_directory_entries is None:
+                raw_directory = directory_fp.read()
+                truncated = False
+            else:
+                raw_directory = directory_fp.read(max_directory_entries * _DIRECTORY_ENTRY_SIZE + 1)
+                truncated = len(raw_directory) > max_directory_entries * _DIRECTORY_ENTRY_SIZE
+                raw_directory = raw_directory[:max_directory_entries * _DIRECTORY_ENTRY_SIZE]
+            total_slots = None
+            trailing_bytes = 0
+    except Exception as exc:
+        raw_directory = b""
+        truncated = False
+        total_slots = None
+        trailing_bytes = 0
+        read_error = str(exc)
+    finally:
+        if original_position is not None:
+            try:
+                directory_fp.seek(original_position)
+            except Exception:
+                pass
+
+    complete_records = len(raw_directory) // _DIRECTORY_ENTRY_SIZE
+    path_by_id = _directory_path_index(compound)
+    records: list[CfbDirectoryEntry] = []
+    parse_errors: list[str] = []
+    major_version = int(container_info.get("major_version", 3))
+    for directory_id in range(complete_records):
+        offset = directory_id * _DIRECTORY_ENTRY_SIZE
+        values = struct.unpack(_DIRECTORY_ENTRY_STRUCT, raw_directory[offset:offset + _DIRECTORY_ENTRY_SIZE])
+        (raw_name, name_length, entry_type, color, left_id, right_id, child_id,
+         clsid_raw, state_bits, created, modified, start_sector, size_low, size_high) = values
+        entry_errors: list[str] = []
+        name = None
+        if entry_type != 0:
+            if name_length < 2 or name_length > 64 or name_length % 2:
+                entry_errors.append("invalid UTF-16 name length: {}".format(name_length))
+            else:
+                name_bytes = raw_name[:name_length - 2]
+                if raw_name[name_length - 2:name_length] != b"\x00\x00":
+                    entry_errors.append("directory name is not null-terminated")
+                try:
+                    name = name_bytes.decode("utf-16le", errors="strict")
+                except UnicodeDecodeError as exc:
+                    name = name_bytes.decode("utf-16le", errors="replace")
+                    entry_errors.append("invalid UTF-16 directory name: {}".format(exc))
+        if entry_type not in _DIRECTORY_ENTRY_TYPES:
+            entry_errors.append("unknown directory entry type: {}".format(entry_type))
+        if color not in _DIRECTORY_ENTRY_COLORS:
+            entry_errors.append("unknown directory entry color: {}".format(color))
+        clsid = None
+        if clsid_raw != b"\x00" * 16:
+            try:
+                clsid = str(uuid.UUID(bytes_le=clsid_raw))
+            except ValueError:
+                entry_errors.append("invalid CLSID bytes")
+        path = path_by_id.get(directory_id)
+        stream_size = size_low if major_version == 3 else ((size_high << 32) | size_low)
+        if entry_errors:
+            parse_errors.append("directory entry {}: {}".format(directory_id, "; ".join(entry_errors)))
+        records.append(CfbDirectoryEntry(
+            directory_id=directory_id, name=name, raw_name=raw_name,
+            name_length=name_length, entry_type=entry_type,
+            entry_type_name=_DIRECTORY_ENTRY_TYPES.get(entry_type, "unknown"),
+            color=color, color_name=_DIRECTORY_ENTRY_COLORS.get(color),
+            left_sibling_id=None if left_id == _NOSTREAM else left_id,
+            right_sibling_id=None if right_id == _NOSTREAM else right_id,
+            child_id=None if child_id == _NOSTREAM else child_id,
+            clsid=clsid, state_bits=state_bits,
+            created_filetime=created or None, modified_filetime=modified or None,
+            start_sector=start_sector, stream_size=stream_size,
+            stream_size_low=size_low, stream_size_high=size_high,
+            path=path, is_referenced=path is not None,
+            parse_error="; ".join(entry_errors) if entry_errors else None,
+        ))
+
+    if len(raw_directory) % _DIRECTORY_ENTRY_SIZE:
+        parse_errors.append("Directory stream has incomplete trailing record bytes")
+    if trailing_bytes:
+        parse_errors.append("Directory stream declares {} trailing bytes".format(trailing_bytes))
+    if read_error:
+        parse_errors.append("Directory stream read failed: {}".format(read_error))
+    orphan_ids = [item.directory_id for item in records
+                  if item.entry_type != 0 and not item.is_referenced]
+    referenced_count = sum(1 for item in records if item.is_referenced)
+    complete = (not truncated and not read_error and not trailing_bytes
+                and len(raw_directory) % _DIRECTORY_ENTRY_SIZE == 0
+                and (total_slots is None or len(records) == total_slots))
+    stats = {
+        "directory_entry_catalog_available": True,
+        "directory_entry_catalog_complete": complete,
+        "directory_entry_count": len(records),
+        "directory_entry_count_total": total_slots,
+        "directory_entry_referenced_count": referenced_count,
+        "directory_entry_orphan_count": len(orphan_ids),
+        "unreferenced_directory_entry_ids": orphan_ids,
+        "directory_entry_parse_errors": parse_errors,
+        "directory_entry_catalog_error": read_error,
+        "directory_entry_catalog_truncated": truncated,
+    }
+    return records, stats
+
+
+
 def catalog_cfb(
     compound: Any,
     raw_blob: bytes,
@@ -142,10 +338,12 @@ def catalog_cfb(
     include_stream_blobs: bool = True,
     max_stream_bytes: int | None = None,
     max_total_stream_bytes: int | None = None,
+    max_directory_entries: int | None = 100_000,
 ) -> CfbCatalog:
     """Build a generic catalog from an already-open olefile.OleFileIO handle."""
     _validate_limit("max_stream_bytes", max_stream_bytes)
     _validate_limit("max_total_stream_bytes", max_total_stream_bytes)
+    _validate_limit("max_directory_entries", max_directory_entries)
     raw_blob = bytes(raw_blob)
     info = container_info or inspect_cfb_header(raw_blob)
     catalog = CfbCatalog(raw_blob=raw_blob, container_info=dict(info))
@@ -267,6 +465,15 @@ def catalog_cfb(
             "type": getattr(kind, "__name__", str(kind)),
             "message": str(message),
         })
+    catalog.directory_entries, directory_stats = _read_directory_entries(
+        compound, catalog.container_info, max_directory_entries
+    )
+    directory_ids_by_path = {item.path: item.directory_id for item in catalog.directory_entries if item.path is not None}
+    for stream in catalog.streams:
+        stream.directory_id = directory_ids_by_path.get(stream.path)
+    for storage in catalog.storages:
+        storage.directory_id = directory_ids_by_path.get(storage.path)
+    catalog.metadata.update(directory_stats)
     catalog.metadata.update({
         "parsing_issues": parsing_issues,
         "stream_count": len(catalog.stream_paths),
@@ -288,6 +495,7 @@ def read_cfb_catalog(
     include_stream_blobs: bool = True,
     max_stream_bytes: int | None = None,
     max_total_stream_bytes: int | None = None,
+    max_directory_entries: int | None = 100_000,
 ) -> CfbCatalog:
     """Open a CFB file and return its generic catalog without OLE format parsers.
 
@@ -307,4 +515,5 @@ def read_cfb_catalog(
             include_stream_blobs=include_stream_blobs,
             max_stream_bytes=max_stream_bytes,
             max_total_stream_bytes=max_total_stream_bytes,
+            max_directory_entries=max_directory_entries,
         )
