@@ -345,7 +345,49 @@ def test_directory_tree_audit_checks_case_insensitive_bst_name_order(monkeypatch
     assert catalog.metadata["directory_tree_valid"] is False
 
 
-def test_directory_inventory_limit_marks_catalog_as_truncated(monkeypatch):
+
+class _FakeOleFileWithLegacyV3HighSize(_FakeOleFileWithDirectory):
+    def __init__(self, stream):
+        super().__init__(stream)
+        raw = bytearray(self.directory_fp.getvalue())
+        struct.pack_into("<I", raw, 2 * 128 + 124, 0x12345678)
+        self.directory_fp = _DirectoryStream(bytes(raw))
+
+
+def test_v3_nonzero_high_size_dword_is_a_compatibility_warning(monkeypatch):
+    module = types.ModuleType("olefile")
+    module.OleFileIO = _FakeOleFileWithLegacyV3HighSize
+    monkeypatch.setitem(sys.modules, "olefile", module)
+
+    catalog = read_cfb_catalog(_cfb_header())
+    stream = next(item for item in catalog.directory_entries if item.directory_id == 2)
+
+    assert stream.stream_size == 3
+    assert stream.stream_size_high == 0x12345678
+    assert catalog.metadata["directory_v3_nonzero_size_high_dword_count"] == 1
+    assert catalog.metadata["directory_record_validation_warning_count"] >= 1
+    assert catalog.metadata["directory_record_semantically_valid"] is True
+
+
+class _FakeOleFileWithCorruptFreeEntry(_FakeOleFileWithDirectory):
+    def __init__(self, stream):
+        super().__init__(stream)
+        raw = bytearray(self.directory_fp.getvalue())
+        raw[5 * 128 + 67] = 1  # Free entries are zero-filled except NOSTREAM links.
+        self.directory_fp = _DirectoryStream(bytes(raw))
+
+
+def test_unallocated_directory_entries_must_be_zero_filled_except_links(monkeypatch):
+    module = types.ModuleType("olefile")
+    module.OleFileIO = _FakeOleFileWithCorruptFreeEntry
+    monkeypatch.setitem(sys.modules, "olefile", module)
+
+    catalog = read_cfb_catalog(_cfb_header())
+    free_entry = catalog.directory_entries[5]
+
+    assert "color:nonzero_field_in_unallocated_entry" in free_entry.validation_errors
+    assert catalog.metadata["directory_record_semantically_valid"] is False
+\n\ndef test_directory_inventory_limit_marks_catalog_as_truncated(monkeypatch):
     module = types.ModuleType("olefile")
     module.OleFileIO = _FakeOleFileWithDirectory
     monkeypatch.setitem(sys.modules, "olefile", module)
