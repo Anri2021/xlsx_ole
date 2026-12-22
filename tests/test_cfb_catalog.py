@@ -158,24 +158,25 @@ class _FakeOleFileWithDirectory(_FakeOleFile):
     def __init__(self, stream):
         super().__init__(stream)
         leaf = _TreeEntry(2, "Payload", 2)
-        storage = _TreeEntry(1, "Vendor", 1, [leaf])
+        unlinked = _TreeEntry(3, "Unlinked", 2)
+        storage = _TreeEntry(1, "Vendor", 1, [unlinked, leaf])
         self.root = _TreeEntry(0, "Root Entry", 5, [storage])
         self.fat = [0xFFFFFFFE] * 32
         self.minifat = [0xFFFFFFFE] * 32
-        self.minifat[9] = 9  # deliberate MiniFAT cycle in the orphan entry
+        self.minifat[9] = 9  # deliberate MiniFAT cycle in a linked stream
         self.directory_fp = _DirectoryStream(b"".join([
             _directory_record("Root Entry", 5, child_id=1, start_sector=10, size=512),
             _directory_record("Vendor", 1, child_id=2, clsid="11111111-2222-3333-4444-555555555555", state_bits=34),
             _directory_record("Payload", 2, left_id=3, start_sector=7, size=3),
-            _directory_record("Unlinked", 2, start_sector=9, size=12),
-            _directory_record("BadPointer", 2, start_sector=50, size=12),
+            _directory_record("Unlinked", 2, start_sector=9, size=12, color=0),
+            _directory_record("BadPointer", 2, right_id=99, start_sector=50, size=12),
             bytes(128),
         ]))
 
 
 def _directory_record(name, entry_type, *, left_id=0xFFFFFFFF,
                       right_id=0xFFFFFFFF, child_id=0xFFFFFFFF,
-                      start_sector=0, size=0, clsid=None, state_bits=0):
+                      start_sector=0, size=0, clsid=None, state_bits=0, color=1):
     import uuid
     raw_name = (name.encode("utf-16le") + b"\x00\x00") if name else b""
     raw_name = raw_name.ljust(64, b"\x00")
@@ -185,7 +186,7 @@ def _directory_record(name, entry_type, *, left_id=0xFFFFFFFF,
     return struct.pack(
         "<64sHBBIII16sIQQIII",
         raw_name, (len(name.encode("utf-16le")) + 2) if name else 0,
-        entry_type, 0, left_id, right_id, child_id, clsid_raw,
+        entry_type, color, left_id, right_id, child_id, clsid_raw,
         state_bits, 0, 0, start_sector, size_low, size_high,
     )
 
@@ -200,6 +201,8 @@ def test_directory_inventory_includes_directory_ids_links_and_orphan_entries(mon
 
     assert len(by_id) == 6
     assert by_id[0].entry_type_name == "root"
+    assert by_id[0].color_name == "black"
+    assert by_id[3].color_name == "red"
     assert by_id[0].path == ()
     assert by_id[1].path == ("Vendor",)
     assert by_id[1].clsid == "11111111-2222-3333-4444-555555555555"
@@ -210,18 +213,73 @@ def test_directory_inventory_includes_directory_ids_links_and_orphan_entries(mon
     assert by_id[2].stream_size == 3
     assert by_id[2].left_sibling_id == 3
     assert by_id[3].name == "Unlinked"
-    assert by_id[3].path is None
-    assert by_id[3].is_referenced is False
+    assert by_id[3].path == ("Vendor", "Unlinked")
+    assert by_id[3].is_referenced is True
     assert by_id[4].name == "BadPointer"
     assert by_id[5].entry_type_name == "empty"
     assert catalog.metadata["directory_entry_catalog_complete"] is True
-    assert catalog.metadata["directory_entry_orphan_count"] == 2
-    assert catalog.metadata["unreferenced_directory_entry_ids"] == [3, 4]
+    assert catalog.metadata["directory_path_index_available"] is True
+    assert catalog.metadata["directory_entry_orphan_count"] == 1
+    assert catalog.metadata["unreferenced_directory_entry_ids"] == [4]
+    assert catalog.metadata["directory_link_audit_complete"] is True
+    assert catalog.metadata["directory_link_anomaly_count"] == 1
+    assert catalog.metadata["directory_link_anomalies"][0]["code"] == "target_out_of_range"
+    assert catalog.metadata["directory_tree_count"] == 2
+    assert catalog.metadata["directory_tree_anomaly_count"] == 0
+    assert catalog.metadata["directory_link_graph_valid"] is False
+    assert catalog.metadata["directory_tree_valid"] is False
+    assert by_id[4].link_errors == ("right_sibling_id:target_out_of_range",)
 
     stream = next(item for item in catalog.streams if item.path == ("Vendor", "Payload"))
     storage = next(item for item in catalog.storages if item.path == ("Vendor",))
     assert stream.directory_id == 2
     assert storage.directory_id == 1
+
+
+class _FakeOleFileWithRedTreeRoot(_FakeOleFileWithDirectory):
+    def __init__(self, stream):
+        super().__init__(stream)
+        raw = bytearray(self.directory_fp.getvalue())
+        raw[128 + 67] = 0  # Vendor is red, but it is the root of a storage tree.
+        self.directory_fp = _DirectoryStream(bytes(raw))
+
+
+def test_directory_tree_audit_detects_red_root(monkeypatch):
+    module = types.ModuleType("olefile")
+    module.OleFileIO = _FakeOleFileWithRedTreeRoot
+    monkeypatch.setitem(sys.modules, "olefile", module)
+
+    catalog = read_cfb_catalog(_cfb_header())
+    assert catalog.metadata["directory_tree_validation_complete"] is True
+    assert catalog.metadata["directory_tree_valid"] is False
+    assert catalog.metadata["directory_tree_anomaly_count"] == 1
+    assert catalog.metadata["directory_tree_anomalies"][0]["code"] == "tree_root_not_black"
+    assert "color:tree_root_not_black" in catalog.directory_entries[1].link_errors
+
+
+class _FakeOleFileWithDirectoryCycle(_FakeOleFileWithDirectory):
+    def __init__(self, stream):
+        super().__init__(stream)
+        raw = bytearray(self.directory_fp.getvalue())
+        # Unlinked.right -> Payload while Payload.left -> Unlinked.
+        raw[3 * 128 + 72:3 * 128 + 76] = struct.pack("<I", 2)
+        self.directory_fp = _DirectoryStream(bytes(raw))
+
+
+def test_directory_link_audit_detects_graph_and_red_black_tree_cycles(monkeypatch):
+    module = types.ModuleType("olefile")
+    module.OleFileIO = _FakeOleFileWithDirectoryCycle
+    monkeypatch.setitem(sys.modules, "olefile", module)
+
+    catalog = read_cfb_catalog(_cfb_header())
+    link_codes = {item["code"] for item in catalog.metadata["directory_link_anomalies"]}
+    tree_codes = {item["code"] for item in catalog.metadata["directory_tree_anomalies"]}
+
+    assert "link_cycle" in link_codes
+    assert "multiple_incoming_references" in link_codes
+    assert "tree_cycle" in tree_codes
+    assert catalog.metadata["directory_link_audit_complete"] is True
+    assert catalog.metadata["directory_tree_valid"] is False
 
 
 def test_directory_inventory_limit_marks_catalog_as_truncated(monkeypatch):
@@ -234,6 +292,8 @@ def test_directory_inventory_limit_marks_catalog_as_truncated(monkeypatch):
     assert catalog.metadata["directory_entry_catalog_complete"] is False
     assert catalog.metadata["directory_entry_catalog_truncated"] is True
     assert catalog.metadata["directory_entry_count_total"] == 6
+    assert catalog.metadata["directory_link_audit_complete"] is False
+    assert catalog.metadata["directory_link_unresolved_reference_count"] == 1
 
 
 def test_parse_ole_exposes_same_directory_inventory_and_applies_limit(monkeypatch):

@@ -37,8 +37,9 @@ class CfbDirectoryEntry:
     stream_size_low: int
     stream_size_high: int
     path: tuple[str, ...] | None = None
-    is_referenced: bool = False
+    is_referenced: bool | None = None
     parse_error: str | None = None
+    link_errors: tuple[str, ...] = ()
     is_mini_stream: bool = False
     sector_chain_kind: str | None = None
     sector_chain: tuple[int, ...] = ()

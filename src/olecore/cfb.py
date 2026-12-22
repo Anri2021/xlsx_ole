@@ -140,7 +140,7 @@ def _validate_limit(name: str, value: int | None) -> None:
 _DIRECTORY_ENTRY_STRUCT = "<64sHBBIII16sIQQIII"
 _DIRECTORY_ENTRY_SIZE = struct.calcsize(_DIRECTORY_ENTRY_STRUCT)
 _DIRECTORY_ENTRY_TYPES = {0: "empty", 1: "storage", 2: "stream", 3: "lockbytes", 4: "property", 5: "root"}
-_DIRECTORY_ENTRY_COLORS = {0: "black", 1: "red"}
+_DIRECTORY_ENTRY_COLORS = {0: "red", 1: "black"}
 _NOSTREAM = 0xFFFFFFFF
 
 
@@ -384,6 +384,211 @@ def _attach_sector_chains(
 
 
 
+
+def _audit_directory_links(
+    records: list[CfbDirectoryEntry],
+    total_slots: int | None,
+    truncated: bool,
+) -> tuple[list[CfbDirectoryEntry], dict[str, Any]]:
+    """Validate Directory pointers and red-black trees rooted at storages.
+
+    The audit only inspects bounded, already-read 128-byte records. It never
+    follows a pointer outside the scanned inventory, and treats references
+    into a deliberately truncated tail as unresolved rather than invalid.
+    """
+    by_id = {item.directory_id: item for item in records}
+    errors_by_id: dict[int, list[str]] = {item.directory_id: [] for item in records}
+    anomalies: list[dict[str, Any]] = []
+    tree_anomalies: list[dict[str, Any]] = []
+    unresolved_references = 0
+    incoming: dict[int, list[tuple[int, str]]] = {}
+    adjacency: dict[int, list[tuple[int, str]]] = {item.directory_id: [] for item in records}
+
+    def add_anomaly(source_id: int, field: str, target_id: int | None, code: str) -> None:
+        message = "{}:{}".format(field, code)
+        if message not in errors_by_id.get(source_id, []):
+            errors_by_id.setdefault(source_id, []).append(message)
+        anomalies.append({
+            "directory_id": source_id,
+            "field": field,
+            "target_directory_id": target_id,
+            "code": code,
+        })
+
+    def add_tree_anomaly(owner_id: int, source_id: int, field: str,
+                         target_id: int | None, code: str) -> None:
+        tree_anomalies.append({
+            "owner_directory_id": owner_id,
+            "directory_id": source_id,
+            "field": field,
+            "target_directory_id": target_id,
+            "code": code,
+        })
+        add_anomaly(source_id, field, target_id, code)
+
+    audit_complete = not truncated
+    for item in records:
+        if item.entry_type == 0:
+            continue
+        pointers = (
+            ("left_sibling_id", item.left_sibling_id),
+            ("right_sibling_id", item.right_sibling_id),
+            ("child_id", item.child_id),
+        )
+        if item.child_id is not None and item.entry_type not in (1, 5):
+            add_anomaly(item.directory_id, "child_id", item.child_id,
+                        "child_pointer_on_non_storage")
+        for field, target_id in pointers:
+            if target_id is None:
+                continue
+            if target_id == item.directory_id:
+                add_anomaly(item.directory_id, field, target_id, "self_reference")
+                continue
+            upper_bound = total_slots if total_slots is not None else len(records)
+            if target_id >= upper_bound:
+                add_anomaly(item.directory_id, field, target_id, "target_out_of_range")
+                continue
+            target = by_id.get(target_id)
+            if target is None:
+                if truncated and total_slots is not None and target_id < total_slots:
+                    unresolved_references += 1
+                    audit_complete = False
+                else:
+                    add_anomaly(item.directory_id, field, target_id, "target_not_present")
+                continue
+            if target.entry_type == 0:
+                add_anomaly(item.directory_id, field, target_id, "target_is_empty_entry")
+                continue
+            if field in ("left_sibling_id", "right_sibling_id") and target.entry_type == 5:
+                add_anomaly(item.directory_id, field, target_id, "root_entry_in_sibling_tree")
+                continue
+            adjacency[item.directory_id].append((target_id, field))
+            incoming.setdefault(target_id, []).append((item.directory_id, field))
+
+    for target_id, sources in incoming.items():
+        if len(sources) > 1:
+            for source_id, field in sources:
+                add_anomaly(source_id, field, target_id, "multiple_incoming_references")
+
+    # Iterative graph traversal avoids Python recursion limits on hostile trees.
+    graph_state: dict[int, int] = {}
+    for start_id in adjacency:
+        if graph_state.get(start_id, 0) != 0:
+            continue
+        stack: list[tuple[int, bool]] = [(start_id, False)]
+        while stack:
+            current_id, exiting = stack.pop()
+            if exiting:
+                graph_state[current_id] = 2
+                continue
+            if graph_state.get(current_id, 0) != 0:
+                continue
+            graph_state[current_id] = 1
+            stack.append((current_id, True))
+            for target_id, field in reversed(adjacency.get(current_id, [])):
+                target_state = graph_state.get(target_id, 0)
+                if target_state == 1:
+                    add_anomaly(current_id, field, target_id, "link_cycle")
+                elif target_state == 0:
+                    stack.append((target_id, False))
+
+    tree_count = 0
+    globally_audited_tree_nodes: set[int] = set()
+    for owner in records:
+        if owner.entry_type not in (1, 5) or owner.child_id is None:
+            continue
+        tree_count += 1
+        root_id = owner.child_id
+        root = by_id.get(root_id)
+        if root is None or root.entry_type == 0:
+            continue
+        if root_id in globally_audited_tree_nodes:
+            add_tree_anomaly(owner.directory_id, root_id, "child_id", root_id,
+                             "shared_tree_root")
+            continue
+        if root.color != 1:
+            add_tree_anomaly(owner.directory_id, root_id, "color", None,
+                             "tree_root_not_black")
+
+        local_state: dict[int, int] = {}
+        black_height: dict[int, int | None] = {}
+        stack2: list[tuple[int, bool, bool]] = [(root_id, False, False)]
+        while stack2:
+            current_id, exiting, parent_is_red = stack2.pop()
+            node = by_id.get(current_id)
+            if node is None or node.entry_type == 0:
+                continue
+            if exiting:
+                left_height = (
+                    1 if node.left_sibling_id is None
+                    else black_height.get(node.left_sibling_id)
+                )
+                right_height = (
+                    1 if node.right_sibling_id is None
+                    else black_height.get(node.right_sibling_id)
+                )
+                if left_height is not None and right_height is not None:
+                    if left_height != right_height:
+                        add_tree_anomaly(owner.directory_id, current_id,
+                                         "black_height", None,
+                                         "unequal_black_height")
+                    black_height[current_id] = max(left_height, right_height) + (
+                        1 if node.color == 1 else 0
+                    )
+                else:
+                    black_height[current_id] = None
+                local_state[current_id] = 2
+                continue
+
+            current_state = local_state.get(current_id, 0)
+            if current_state == 1:
+                add_tree_anomaly(owner.directory_id, current_id, "tree", current_id,
+                                 "tree_cycle")
+                continue
+            if current_state == 2:
+                add_tree_anomaly(owner.directory_id, current_id, "tree", current_id,
+                                 "duplicate_tree_reference")
+                continue
+            if current_id in globally_audited_tree_nodes:
+                add_tree_anomaly(owner.directory_id, current_id, "tree", current_id,
+                                 "shared_tree_node")
+                continue
+            globally_audited_tree_nodes.add(current_id)
+            local_state[current_id] = 1
+            if node.color not in (0, 1):
+                add_tree_anomaly(owner.directory_id, current_id, "color", None,
+                                 "invalid_tree_color")
+            if parent_is_red and node.color == 0:
+                add_tree_anomaly(owner.directory_id, current_id, "color", None,
+                                 "red_node_has_red_child")
+            stack2.append((current_id, True, parent_is_red))
+            is_red = node.color == 0
+            for child_id in (node.right_sibling_id, node.left_sibling_id):
+                if child_id is not None and child_id in by_id:
+                    child = by_id[child_id]
+                    if child.entry_type != 0:
+                        stack2.append((child_id, False, is_red))
+
+    enriched = [
+        replace(item, link_errors=tuple(errors_by_id.get(item.directory_id, ())))
+        for item in records
+    ]
+    stats = {
+        "directory_link_audit_available": True,
+        "directory_link_audit_complete": audit_complete and unresolved_references == 0,
+        "directory_link_unresolved_reference_count": unresolved_references,
+        "directory_link_anomaly_count": len(anomalies),
+        "directory_link_anomalies": anomalies,
+        "directory_link_graph_valid": len(anomalies) == 0,
+        "directory_tree_count": tree_count,
+        "directory_tree_validation_complete": audit_complete and unresolved_references == 0,
+        "directory_tree_anomaly_count": len(tree_anomalies),
+        "directory_tree_anomalies": tree_anomalies,
+        "directory_tree_valid": len(tree_anomalies) == 0 and len(anomalies) == 0,
+    }
+    return enriched, stats
+
+
 def _read_directory_entries(compound: Any, container_info: dict[str, Any],
                             raw_size: int, max_directory_entries: int | None
                             ) -> tuple[list[CfbDirectoryEntry], dict[str, Any]]:
@@ -407,6 +612,18 @@ def _read_directory_entries(compound: Any, container_info: dict[str, Any],
             "directory_entry_parse_errors": [],
             "directory_entry_catalog_error": "olefile does not expose the raw Directory stream",
             "directory_entry_catalog_truncated": False,
+            "directory_path_index_available": False,
+            "directory_link_audit_available": False,
+            "directory_link_audit_complete": False,
+            "directory_link_unresolved_reference_count": 0,
+            "directory_link_anomaly_count": 0,
+            "directory_link_anomalies": [],
+            "directory_link_graph_valid": False,
+            "directory_tree_count": 0,
+            "directory_tree_validation_complete": False,
+            "directory_tree_anomaly_count": 0,
+            "directory_tree_anomalies": [],
+            "directory_tree_valid": False,
             "sector_chain_catalog_available": False,
             "sector_chain_catalog_complete": False,
             "sector_chain_entry_count": 0,
@@ -467,6 +684,7 @@ def _read_directory_entries(compound: Any, container_info: dict[str, Any],
                 pass
 
     complete_records = len(raw_directory) // _DIRECTORY_ENTRY_SIZE
+    path_index_available = getattr(compound, "root", None) is not None
     path_by_id = _directory_path_index(compound)
     records: list[CfbDirectoryEntry] = []
     parse_errors: list[str] = []
@@ -516,7 +734,8 @@ def _read_directory_entries(compound: Any, container_info: dict[str, Any],
             created_filetime=created or None, modified_filetime=modified or None,
             start_sector=start_sector, stream_size=stream_size,
             stream_size_low=size_low, stream_size_high=size_high,
-            path=path, is_referenced=path is not None,
+            path=path,
+            is_referenced=(path is not None) if path_index_available else None,
             parse_error="; ".join(entry_errors) if entry_errors else None,
         ))
 
@@ -526,10 +745,11 @@ def _read_directory_entries(compound: Any, container_info: dict[str, Any],
         parse_errors.append("Directory stream declares {} trailing bytes".format(trailing_bytes))
     if read_error:
         parse_errors.append("Directory stream read failed: {}".format(read_error))
+    records, link_stats = _audit_directory_links(records, total_slots, truncated)
     records, chain_stats = _attach_sector_chains(records, compound, container_info, raw_size)
     orphan_ids = [item.directory_id for item in records
-                  if item.entry_type != 0 and not item.is_referenced]
-    referenced_count = sum(1 for item in records if item.is_referenced)
+                  if item.entry_type != 0 and item.is_referenced is False]
+    referenced_count = sum(1 for item in records if item.is_referenced is True)
     complete = (not truncated and not read_error and not trailing_bytes
                 and len(raw_directory) % _DIRECTORY_ENTRY_SIZE == 0
                 and (total_slots is None or len(records) == total_slots))
@@ -547,6 +767,8 @@ def _read_directory_entries(compound: Any, container_info: dict[str, Any],
         "directory_entry_parse_errors": parse_errors,
         "directory_entry_catalog_error": read_error,
         "directory_entry_catalog_truncated": truncated,
+        "directory_path_index_available": path_index_available,
+        **link_stats,
         **chain_stats,
     }
     return records, stats

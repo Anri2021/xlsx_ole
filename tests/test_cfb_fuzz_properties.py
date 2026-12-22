@@ -67,11 +67,14 @@ def test_raw_directory_parser_is_bounded_for_arbitrary_records(raw, limit):
     assert len(records) <= limit
     assert metadata["directory_entry_count"] == len(records)
     assert metadata["directory_entry_catalog_available"] is True
+    assert metadata["directory_path_index_available"] is False
+    assert metadata["directory_entry_orphan_count"] == 0
     assert metadata["directory_entry_catalog_complete"] is (
         metadata["directory_entry_catalog_truncated"] is False
         and len(raw) % 128 == 0
         and len(raw) // 128 <= limit
     )
+    assert all(item.is_referenced is None for item in records)
     assert all(len(item.raw_name) == 64 for item in records)
     assert all(item.directory_id == index for index, item in enumerate(records))
 
