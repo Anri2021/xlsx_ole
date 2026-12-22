@@ -86,6 +86,8 @@ def test_xlsx_to_duckdb_keeps_typed_values_and_ole_list(tmp_path):
     assert report.decoded_format_count == 0
     assert report.directory_entry_count == 0
     assert report.sector_chain_anomaly_count == 0
+    assert report.directory_link_anomaly_count == 0
+    assert report.directory_tree_anomaly_count == 0
     connection = duckdb.connect(str(destination), read_only=True)
     try:
         row = connection.execute(
@@ -130,5 +132,6 @@ def test_xlsx_to_duckdb_keeps_typed_values_and_ole_list(tmp_path):
             ).fetchall()
         }
         assert {"sector_chain_json", "sector_chain_file_offsets_json", "sector_chain_status"}.issubset(chain_columns)
+        assert "link_errors_json" in chain_columns
     finally:
         connection.close()
