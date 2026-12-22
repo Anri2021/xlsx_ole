@@ -145,13 +145,16 @@ def test_xlsx_to_duckdb_persists_physical_cfb_directory_and_sector_chains(tmp_pa
     pytest.importorskip("olefile")
     duckdb = pytest.importorskip("duckdb")
 
-    from olecore import CfbpyCompoundFileBuilder
+    from olecore import CfbpyCompoundFileBuilder, parse_ole
     from olecore.duckdb_export import convert_xlsx_to_duckdb
 
     embedded = CfbpyCompoundFileBuilder().build({
         ("Vendor", "Tiny"): b"tiny stream",
         ("LargeStream",): b"L" * 5000,
     })
+    parsed_cfb = parse_ole(embedded)
+    assert parsed_cfb.metadata["directory_link_anomaly_count"] == 0, parsed_cfb.metadata["directory_link_anomalies"]
+    assert parsed_cfb.metadata["directory_tree_anomaly_count"] == 0, parsed_cfb.metadata["directory_tree_anomalies"]
     source = tmp_path / "cfb-attachment.xlsx"
     destination = tmp_path / "cfb-attachment.duckdb"
     _workbook_with_ole(source, embedded)
