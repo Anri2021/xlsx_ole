@@ -85,6 +85,7 @@ def test_xlsx_to_duckdb_keeps_typed_values_and_ole_list(tmp_path):
     assert report.storage_count == 0
     assert report.decoded_format_count == 0
     assert report.directory_entry_count == 0
+    assert report.sector_chain_anomaly_count == 0
     connection = duckdb.connect(str(destination), read_only=True)
     try:
         row = connection.execute(
@@ -122,5 +123,12 @@ def test_xlsx_to_duckdb_keeps_typed_values_and_ole_list(tmp_path):
             "ole_streams", "ole_storages", "ole_decoded_formats",
             "ole_directory_entries",
         }.issubset(internal_tables)
+        chain_columns = {
+            row[0] for row in connection.execute(
+                "SELECT column_name FROM information_schema.columns "
+                "WHERE table_schema = '_internal' AND table_name = 'ole_directory_entries'"
+            ).fetchall()
+        }
+        assert {"sector_chain_json", "sector_chain_file_offsets_json", "sector_chain_status"}.issubset(chain_columns)
     finally:
         connection.close()

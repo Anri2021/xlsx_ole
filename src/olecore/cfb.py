@@ -11,7 +11,7 @@ import hashlib
 import io
 import struct
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -176,13 +176,222 @@ def _directory_path_index(compound: Any) -> dict[int, tuple[str, ...]]:
     return result
 
 
+
+_ENDOFCHAIN = 0xFFFFFFFE
+_FREESECT = 0xFFFFFFFF
+_FATSECT = 0xFFFFFFFD
+_DIFSECT = 0xFFFFFFFC
+_MAXREGSECT = 0xFFFFFFFA
+
+
+def _walk_sector_chain(start_sector: int, size: int, table: Any,
+                       sector_size: int) -> tuple[tuple[int, ...], int, str]:
+    """Walk a decoded FAT/MiniFAT chain with bounds and cycle detection."""
+    if sector_size <= 0:
+        return (), 0, "invalid_sector_size"
+    expected = (size + sector_size - 1) // sector_size if size else 0
+    if size == 0:
+        if start_sector in (_ENDOFCHAIN, _FREESECT):
+            return (), expected, "empty"
+        return (), expected, "empty_stream_has_start_sector"
+    if table is None:
+        return (), expected, "allocation_table_unavailable"
+
+    try:
+        table_length = len(table)
+    except TypeError:
+        return (), expected, "allocation_table_unavailable"
+
+    chain: list[int] = []
+    visited: set[int] = set()
+    current = int(start_sector) & 0xFFFFFFFF
+    while True:
+        if current == _ENDOFCHAIN:
+            break
+        if current in (_FREESECT, _FATSECT, _DIFSECT):
+            return tuple(chain), expected, "special_sector_marker"
+        if current >= _MAXREGSECT:
+            return tuple(chain), expected, "reserved_sector_marker"
+        if current >= table_length:
+            return tuple(chain), expected, "sector_id_out_of_range"
+        if current in visited:
+            return tuple(chain), expected, "sector_chain_cycle"
+        visited.add(current)
+        chain.append(current)
+        # A valid chain cannot contain more distinct members than its table.
+        if len(chain) > table_length:
+            return tuple(chain), expected, "sector_chain_step_limit"
+        current = int(table[current]) & 0xFFFFFFFF
+
+    if len(chain) < expected:
+        status = "chain_shorter_than_declared"
+    elif len(chain) > expected:
+        status = "chain_longer_than_declared"
+    else:
+        status = "complete"
+    return tuple(chain), expected, status
+
+
+def _chain_file_offsets(
+    chain: tuple[int, ...],
+    kind: str,
+    *,
+    sector_size: int,
+    mini_sector_size: int,
+    raw_size: int,
+    root_chain: tuple[int, ...] = (),
+    root_chain_status: str = "allocation_table_unavailable",
+) -> tuple[tuple[int | None, ...], str]:
+    """Map FAT or MiniFAT sector IDs to byte offsets in the original file."""
+    if not chain:
+        return (), "not_applicable"
+    offsets: list[int | None] = []
+    mapping_status = "mapped"
+    if kind == "fat":
+        for sector_id in chain:
+            offset = (sector_id + 1) * sector_size
+            if offset < 0 or offset + sector_size > raw_size:
+                offsets.append(None)
+                mapping_status = "sector_offset_out_of_bounds"
+            else:
+                offsets.append(offset)
+        return tuple(offsets), mapping_status
+
+    if mini_sector_size <= 0 or sector_size % mini_sector_size:
+        return tuple(None for _ in chain), "invalid_mini_sector_geometry"
+    sectors_per_root_sector = sector_size // mini_sector_size
+    for mini_sector_id in chain:
+        root_index = mini_sector_id // sectors_per_root_sector
+        if root_index >= len(root_chain):
+            offsets.append(None)
+            mapping_status = "mini_sector_outside_root_stream"
+            continue
+        root_sector_id = root_chain[root_index]
+        within_sector = (mini_sector_id % sectors_per_root_sector) * mini_sector_size
+        offset = (root_sector_id + 1) * sector_size + within_sector
+        if offset < 0 or offset + mini_sector_size > raw_size:
+            offsets.append(None)
+            mapping_status = "sector_offset_out_of_bounds"
+        else:
+            offsets.append(offset)
+    if mapping_status == "mapped" and root_chain_status not in ("complete", "chain_longer_than_declared"):
+        mapping_status = "root_mini_stream_chain_incomplete"
+    return tuple(offsets), mapping_status
+
+
+def _attach_sector_chains(
+    records: list[CfbDirectoryEntry],
+    compound: Any,
+    container_info: dict[str, Any],
+    raw_size: int,
+) -> tuple[list[CfbDirectoryEntry], dict[str, Any]]:
+    """Add bounded physical allocation-chain details using olefile's tables."""
+    fat = getattr(compound, "fat", None)
+    mini_fat = getattr(compound, "minifat", None)
+    mini_fat_load_error = None
+    if mini_fat is None and int(container_info.get("mini_fat_sector_count", 0)) > 0:
+        loader = getattr(compound, "loadminifat", None)
+        if callable(loader):
+            try:
+                loader()
+                mini_fat = getattr(compound, "minifat", None)
+            except Exception as exc:
+                mini_fat_load_error = str(exc)
+
+    sector_size = int(container_info.get("sector_size", 0))
+    mini_sector_size = int(container_info.get("mini_sector_size", 0))
+    mini_cutoff = int(container_info.get("mini_stream_cutoff", 4096))
+    root_entry = next((item for item in records if item.entry_type == 5), None)
+
+    def allocation_for(item: CfbDirectoryEntry):
+        if item.entry_type == 5:
+            return "fat", False, fat, sector_size
+        if item.entry_type == 2:
+            is_mini = 0 < item.stream_size < mini_cutoff
+            if is_mini:
+                return "minifat", True, mini_fat, mini_sector_size
+            return "fat", False, fat, sector_size
+        return None, False, None, 0
+
+    root_chain: tuple[int, ...] = ()
+    root_chain_status = "allocation_table_unavailable"
+    root_expected = None
+    if root_entry is not None:
+        _, _, root_table, root_unit = allocation_for(root_entry)
+        root_chain, root_expected, root_chain_status = _walk_sector_chain(
+            root_entry.start_sector, root_entry.stream_size, root_table, root_unit
+        )
+
+    enriched: list[CfbDirectoryEntry] = []
+    for item in records:
+        kind, is_mini, table, unit_size = allocation_for(item)
+        if kind is None:
+            enriched.append(item)
+            continue
+        chain, expected, chain_status = _walk_sector_chain(
+            item.start_sector, item.stream_size, table, unit_size
+        )
+        offsets, mapping_status = _chain_file_offsets(
+            chain, kind,
+            sector_size=sector_size,
+            mini_sector_size=mini_sector_size,
+            raw_size=raw_size,
+            root_chain=root_chain,
+            root_chain_status=root_chain_status,
+        )
+        enriched.append(replace(
+            item,
+            is_mini_stream=is_mini,
+            sector_chain_kind=kind,
+            sector_chain=chain,
+            sector_chain_expected_count=expected,
+            sector_chain_file_offsets=offsets,
+            sector_chain_status=chain_status,
+            sector_chain_mapping_status=mapping_status,
+        ))
+
+    applicable = [item for item in enriched if item.sector_chain_kind is not None]
+    anomalies = []
+    for item in applicable:
+        if item.sector_chain_status not in ("complete", "empty") or item.sector_chain_mapping_status not in ("mapped", "not_applicable"):
+            anomalies.append({
+                "directory_id": item.directory_id,
+                "path": list(item.path) if item.path is not None else None,
+                "chain_kind": item.sector_chain_kind,
+                "chain_status": item.sector_chain_status,
+                "mapping_status": item.sector_chain_mapping_status,
+                "allocated_count": len(item.sector_chain),
+                "expected_count": item.sector_chain_expected_count,
+            })
+    required_tables_available = fat is not None and (
+        not any(item.sector_chain_kind == "minifat" for item in applicable)
+        or mini_fat is not None
+    )
+    stats = {
+        "sector_chain_catalog_available": fat is not None,
+        "sector_chain_catalog_complete": required_tables_available and not anomalies,
+        "sector_chain_entry_count": len(applicable),
+        "sector_chain_complete_count": sum(
+            1 for item in applicable if item.sector_chain_status in ("complete", "empty")
+        ),
+        "sector_chain_anomaly_count": len(anomalies),
+        "sector_chain_anomalies": anomalies,
+        "fat_chain_count": sum(1 for item in applicable if item.sector_chain_kind == "fat"),
+        "mini_fat_chain_count": sum(1 for item in applicable if item.sector_chain_kind == "minifat"),
+        "mini_fat_load_error": mini_fat_load_error,
+    }
+    return enriched, stats
+
+
+
 def _read_directory_entries(compound: Any, container_info: dict[str, Any],
-                            max_directory_entries: int | None
+                            raw_size: int, max_directory_entries: int | None
                             ) -> tuple[list[CfbDirectoryEntry], dict[str, Any]]:
     """Read raw 128-byte Directory records exposed by olefile.
 
-    This supplemental inventory does not traverse FAT/MiniFAT chains.
-    olefile remains responsible for sector allocation and storage-tree parsing.
+    Directory records are decoded here; allocation-chain auditing walks only
+    the FAT/MiniFAT arrays already decoded by olefile. This code does not read
+    or decode allocation-table sectors independently.
     """
     directory_fp = getattr(compound, "directory_fp", None)
     if directory_fp is None or not all(callable(getattr(directory_fp, m, None))
@@ -198,6 +407,15 @@ def _read_directory_entries(compound: Any, container_info: dict[str, Any],
             "directory_entry_parse_errors": [],
             "directory_entry_catalog_error": "olefile does not expose the raw Directory stream",
             "directory_entry_catalog_truncated": False,
+            "sector_chain_catalog_available": False,
+            "sector_chain_catalog_complete": False,
+            "sector_chain_entry_count": 0,
+            "sector_chain_complete_count": 0,
+            "sector_chain_anomaly_count": 0,
+            "sector_chain_anomalies": [],
+            "fat_chain_count": 0,
+            "mini_fat_chain_count": 0,
+            "mini_fat_load_error": None,
         }
 
     original_position = None
@@ -308,12 +526,16 @@ def _read_directory_entries(compound: Any, container_info: dict[str, Any],
         parse_errors.append("Directory stream declares {} trailing bytes".format(trailing_bytes))
     if read_error:
         parse_errors.append("Directory stream read failed: {}".format(read_error))
+    records, chain_stats = _attach_sector_chains(records, compound, container_info, raw_size)
     orphan_ids = [item.directory_id for item in records
                   if item.entry_type != 0 and not item.is_referenced]
     referenced_count = sum(1 for item in records if item.is_referenced)
     complete = (not truncated and not read_error and not trailing_bytes
                 and len(raw_directory) % _DIRECTORY_ENTRY_SIZE == 0
                 and (total_slots is None or len(records) == total_slots))
+    chain_stats["sector_chain_catalog_complete"] = (
+        bool(chain_stats.get("sector_chain_catalog_complete")) and complete
+    )
     stats = {
         "directory_entry_catalog_available": True,
         "directory_entry_catalog_complete": complete,
@@ -325,6 +547,7 @@ def _read_directory_entries(compound: Any, container_info: dict[str, Any],
         "directory_entry_parse_errors": parse_errors,
         "directory_entry_catalog_error": read_error,
         "directory_entry_catalog_truncated": truncated,
+        **chain_stats,
     }
     return records, stats
 
@@ -466,7 +689,7 @@ def catalog_cfb(
             "message": str(message),
         })
     catalog.directory_entries, directory_stats = _read_directory_entries(
-        compound, catalog.container_info, max_directory_entries
+        compound, catalog.container_info, len(raw_blob), max_directory_entries
     )
     directory_ids_by_path = {item.path: item.directory_id for item in catalog.directory_entries if item.path is not None}
     for stream in catalog.streams:
