@@ -396,6 +396,8 @@ def test_unallocated_directory_entries_must_be_zero_filled_except_links(monkeypa
     assert len(catalog.directory_entries) == 2
     assert catalog.metadata["directory_entry_catalog_complete"] is False
     assert catalog.metadata["directory_entry_catalog_truncated"] is True
+    assert catalog.metadata["directory_record_validation_complete"] is False
+    assert catalog.metadata["directory_record_semantically_valid"] is False
     assert catalog.metadata["directory_entry_count_total"] == 6
     assert catalog.metadata["directory_link_audit_complete"] is False
     assert catalog.metadata["directory_link_unresolved_reference_count"] == 1
