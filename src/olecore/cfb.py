@@ -543,10 +543,10 @@ def _directory_name_sort_key(
     upper_units: list[int] = []
     for offset in range(0, len(name_bytes), 2):
         unit = int.from_bytes(name_bytes[offset:offset + 2], "little")
-        # UTF-16 surrogate code units are compared unchanged by MS-CFB.
+        # Python's per-code-unit casing is not sufficient for surrogate
+        # pairs, so retain the raw name but mark this ordering comparison unknown.
         if 0xD800 <= unit <= 0xDFFF:
-            upper_units.append(unit)
-            continue
+            return None
         upper = chr(unit).upper()
         # str.upper() applies full mappings. If it expands to multiple code
         # points, the exact Unicode simple-uppercase mapping is not knowable
