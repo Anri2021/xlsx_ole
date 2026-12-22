@@ -93,7 +93,8 @@ def test_sector_chain_walker_is_bounded_for_arbitrary_allocation_tables(
     """Any 32-bit allocation table terminates with a bounded, explicit status."""
     chain, expected, status = _walk_sector_chain(start, size, table, unit_size)
 
-    assert expected == (size + unit_size - 1) // unit_size if size else 0
+    expected_count = (size + unit_size - 1) // unit_size if size else 0
+    assert expected == expected_count
     assert len(chain) <= len(table)
     assert len(set(chain)) == len(chain)
     assert all(0 <= sector_id < len(table) for sector_id in chain)
