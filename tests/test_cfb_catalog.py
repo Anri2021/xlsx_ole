@@ -223,7 +223,8 @@ def test_directory_inventory_includes_directory_ids_links_and_orphan_entries(mon
     assert catalog.metadata["directory_link_anomalies"][0]["code"] == "target_out_of_range"
     assert catalog.metadata["directory_tree_count"] == 2
     assert catalog.metadata["directory_tree_anomaly_count"] == 0
-    assert catalog.metadata["directory_tree_valid"] is True
+    assert catalog.metadata["directory_link_graph_valid"] is False
+    assert catalog.metadata["directory_tree_valid"] is False
     assert by_id[4].link_errors == ("right_sibling_id:target_out_of_range",)
 
     stream = next(item for item in catalog.streams if item.path == ("Vendor", "Payload"))
