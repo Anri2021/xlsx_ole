@@ -612,6 +612,7 @@ def _read_directory_entries(compound: Any, container_info: dict[str, Any],
             "directory_entry_parse_errors": [],
             "directory_entry_catalog_error": "olefile does not expose the raw Directory stream",
             "directory_entry_catalog_truncated": False,
+            "directory_path_index_available": False,
             "directory_link_audit_available": False,
             "directory_link_audit_complete": False,
             "directory_link_unresolved_reference_count": 0,
@@ -683,6 +684,7 @@ def _read_directory_entries(compound: Any, container_info: dict[str, Any],
                 pass
 
     complete_records = len(raw_directory) // _DIRECTORY_ENTRY_SIZE
+    path_index_available = getattr(compound, "root", None) is not None
     path_by_id = _directory_path_index(compound)
     records: list[CfbDirectoryEntry] = []
     parse_errors: list[str] = []
@@ -732,7 +734,8 @@ def _read_directory_entries(compound: Any, container_info: dict[str, Any],
             created_filetime=created or None, modified_filetime=modified or None,
             start_sector=start_sector, stream_size=stream_size,
             stream_size_low=size_low, stream_size_high=size_high,
-            path=path, is_referenced=path is not None,
+            path=path,
+            is_referenced=(path is not None) if path_index_available else None,
             parse_error="; ".join(entry_errors) if entry_errors else None,
         ))
 
@@ -745,8 +748,8 @@ def _read_directory_entries(compound: Any, container_info: dict[str, Any],
     records, link_stats = _audit_directory_links(records, total_slots, truncated)
     records, chain_stats = _attach_sector_chains(records, compound, container_info, raw_size)
     orphan_ids = [item.directory_id for item in records
-                  if item.entry_type != 0 and not item.is_referenced]
-    referenced_count = sum(1 for item in records if item.is_referenced)
+                  if item.entry_type != 0 and item.is_referenced is False]
+    referenced_count = sum(1 for item in records if item.is_referenced is True)
     complete = (not truncated and not read_error and not trailing_bytes
                 and len(raw_directory) % _DIRECTORY_ENTRY_SIZE == 0
                 and (total_slots is None or len(records) == total_slots))
@@ -764,6 +767,7 @@ def _read_directory_entries(compound: Any, container_info: dict[str, Any],
         "directory_entry_parse_errors": parse_errors,
         "directory_entry_catalog_error": read_error,
         "directory_entry_catalog_truncated": truncated,
+        "directory_path_index_available": path_index_available,
         **link_stats,
         **chain_stats,
     }
