@@ -265,7 +265,7 @@ def _read_directory_entries(compound: Any, container_info: dict[str, Any],
                 entry_errors.append("invalid UTF-16 name length: {}".format(name_length))
             else:
                 name_bytes = raw_name[:name_length - 2]
-                if raw_name[name_length - 2:name_length] != b"\\x00\\x00":
+                if raw_name[name_length - 2:name_length] != b"\x00\x00":
                     entry_errors.append("directory name is not null-terminated")
                 try:
                     name = name_bytes.decode("utf-16le", errors="strict")
@@ -277,7 +277,7 @@ def _read_directory_entries(compound: Any, container_info: dict[str, Any],
         if color not in _DIRECTORY_ENTRY_COLORS:
             entry_errors.append("unknown directory entry color: {}".format(color))
         clsid = None
-        if clsid_raw != b"\\x00" * 16:
+        if clsid_raw != b"\x00" * 16:
             try:
                 clsid = str(uuid.UUID(bytes_le=clsid_raw))
             except ValueError:
