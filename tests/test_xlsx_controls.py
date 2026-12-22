@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import zipfile
 
-from olecore.xlsx import read_xlsx_controls, read_xlsx_manifest
+import pytest
+
+from olecore.xlsx import XlsxPackageError, read_xlsx_controls, read_xlsx_manifest
 
 
 REL_NS = "http://schemas.openxmlformats.org/package/2006/relationships"
@@ -34,6 +36,12 @@ def _control_package(path):
     </Relationships>"""
     vml = """<xml xmlns:v="urn:schemas-microsoft-com:vml" xmlns:x="urn:schemas-microsoft-com:office:excel">
       <v:shape id="_x0000_s1025"><x:ClientData ObjectType="Button"><x:Row>3</x:Row><x:Column>4</x:Column></x:ClientData></v:shape>
+      <v:shape id="_x0000_s1026" alt="Enable feature">
+        <x:ClientData ObjectType="Checkbox">
+          <x:Row>7</x:Row><x:Column>2</x:Column><x:Checked>1</x:Checked>
+          <x:FmlaLink>Sheet1!$A$1</x:FmlaLink>
+        </x:ClientData>
+      </v:shape>
     </xml>"""
     with zipfile.ZipFile(path, "w") as package:
         package.writestr("_rels/.rels", root_rels)
@@ -54,11 +62,50 @@ def test_manifest_reads_activex_and_form_control_parts_without_execution(tmp_pat
 
     manifest = read_xlsx_manifest(path)
     control = manifest.controls[0]
+    vml_control = manifest.controls[1]
 
     assert control.name == "Button 1"
     assert control.control_type == "{ABC}"
     assert control.raw_binary == b"activex-persistence"
     assert control.raw_properties == b"<formControlPr/>"
     assert (control.row, control.column) == (4, 5)
+    # The VML fallback shape for the ActiveX control is deduplicated.
+    assert len(manifest.controls) == 2
+    assert vml_control.control_type == "checkbox"
+    assert vml_control.name == "Enable feature"
+    assert (vml_control.row, vml_control.column) == (8, 3)
+    assert vml_control.fields["Checked"] == "1"
+    assert vml_control.fields["FmlaLink"] == "Sheet1!$A$1"
     assert manifest.orphan_relationships[0]["relationship_id"] == "rId3"
-    assert read_xlsx_controls(path)[0].raw_control is not None
+    assert len(read_xlsx_controls(path)) == 2
+
+
+def test_manifest_enforces_uncompressed_zip_and_binary_part_limits(tmp_path):
+    path = tmp_path / "controls-limited.xlsx"
+    _control_package(path)
+
+    with pytest.raises(XlsxPackageError, match="uncompressed size"):
+        read_xlsx_manifest(path, max_total_uncompressed=32)
+
+    manifest = read_xlsx_manifest(path, max_blob_size=5)
+    control = manifest.controls[0]
+    assert control.raw_binary is None
+    assert "configured size limit" in control.read_error
+
+
+def test_manifest_rejects_duplicate_zip_member_names(tmp_path):
+    path = tmp_path / "duplicate.xlsx"
+    _control_package(path)
+    with zipfile.ZipFile(path, "a") as package:
+        package.writestr("xl/workbook.xml", "<workbook/>")
+
+    with pytest.raises(XlsxPackageError, match="duplicate OPC ZIP member"):
+        read_xlsx_manifest(path)
+
+
+def test_read_xlsx_controls_exposes_blob_size_limit(tmp_path):
+    path = tmp_path / "controls-limited.xlsx"
+    _control_package(path)
+    control = read_xlsx_controls(path, max_blob_size=5)[0]
+    assert control.raw_binary is None
+    assert "configured size limit" in control.read_error

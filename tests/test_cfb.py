@@ -55,3 +55,48 @@ def test_fixed_length_stream_patch_refuses_resize():
     raw = _cfb()
     with pytest.raises(ValueError, match="fixed-size update required"):
         patch_compound_file(raw, {("Document", "SmallStream"): b"changed length"})
+
+
+def _native_object(payload: bytes) -> bytes:
+    import struct
+    body = (
+        struct.pack("<H", 2)
+        + b"nested.bin\x00"
+        + b"source\x00"
+        + struct.pack("<II", 0, 0)
+        + b"temp\x00"
+        + struct.pack("<I", len(payload))
+        + payload
+    )
+    return struct.pack("<I", len(body)) + body
+
+
+def test_nested_cfb_objects_track_parent_and_respect_depth_and_duplicate_guards():
+    pytest.importorskip("cfbpy")
+    pytest.importorskip("olefile")
+
+    builder = CfbpyCompoundFileBuilder()
+    deepest = builder.build({("Contents",): b"deepest payload"})
+    middle = builder.build({
+        ("NestedObject", "\x01Ole10Native"): _native_object(deepest),
+    })
+    outer = builder.build({
+        ("ObjectA", "\x01Ole10Native"): _native_object(middle),
+        ("ObjectB", "\x01Ole10Native"): _native_object(middle),
+    })
+
+    parsed = parse_ole(outer, max_nesting_depth=2)
+    objects = {item.storage_path: item for item in parsed.objects}
+    parent_a = objects[("ObjectA",)]
+    parent_b = objects[("ObjectB",)]
+
+    assert len(parent_a.nested_objects) == 1
+    child = parent_a.nested_objects[0]
+    assert child.parent_object_id == parent_a.object_id
+    assert child.nesting_level == 1
+    assert child.fields["nested_parse_status"] == "opaque"
+    assert parent_b.fields["nested_parse_status"] == "duplicate_or_cyclic_payload_skipped"
+
+    shallow = parse_ole(outer, max_nesting_depth=0)
+    shallow_obj = next(item for item in shallow.objects if item.storage_path == ("ObjectA",))
+    assert shallow_obj.fields["nested_parse_status"] == "max_nesting_depth_reached"

@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import zipfile
 
+import pytest
+
 from olecore.attachments import read_attachments
 from olecore.xlsx import read_xlsx_manifest
 
@@ -27,7 +29,10 @@ def _package(path):
       <oleObjects>
         <oleObject progId="Package" shapeId="1025" r:id="rId1">
           <x14:objectPr r:id="rId2">
-            <xdr:anchor><xdr:from><xdr:col>2</xdr:col><xdr:colOff>10</xdr:colOff><xdr:row>1</xdr:row><xdr:rowOff>20</xdr:rowOff></xdr:from></xdr:anchor>
+            <xdr:anchor>
+              <xdr:from><xdr:col>2</xdr:col><xdr:colOff>10</xdr:colOff><xdr:row>1</xdr:row><xdr:rowOff>20</xdr:rowOff></xdr:from>
+              <xdr:to><xdr:col>3</xdr:col><xdr:colOff>30</xdr:colOff><xdr:row>5</xdr:row><xdr:rowOff>50</xdr:rowOff></xdr:to>
+            </xdr:anchor>
           </x14:objectPr>
         </oleObject>
         <oleObject progId="Unknown.Package" shapeId="1026" r:id="rId4"/>
@@ -68,6 +73,8 @@ def test_manifest_resolves_absolute_targets_and_x14_cell_anchor(tmp_path):
     assert first.icon_part == "xl/media/image1.png"
     assert (first.row, first.column) == (2, 3)
     assert (first.row_offset, first.column_offset) == (20, 10)
+    assert (first.end_row, first.end_column) == (6, 4)
+    assert (first.end_row_offset, first.end_column_offset) == (50, 30)
 
 
 def test_manifest_uses_legacy_vml_anchor_and_keeps_external_object(tmp_path):
@@ -93,3 +100,65 @@ def test_read_attachments_keeps_original_embedding_and_icon(tmp_path):
     assert parsed is not None
     assert parsed.format_id == "pdf"
     assert parsed.payload_blob == obj.raw_blob
+
+
+def test_manifest_and_attachment_reader_do_not_bypass_blob_limit(tmp_path):
+    path = tmp_path / "objects-limited.xlsx"
+    _package(path)
+    manifest = read_xlsx_manifest(path, max_blob_size=5)
+    first = manifest.objects[0]
+    assert first.raw_blob is None
+    assert "configured size limit" in first.read_error
+
+    attachments = read_attachments(path, manifest.objects, max_blob_size=5)
+    limited_obj, parsed = attachments[0]
+    assert limited_obj.raw_blob is None
+    assert parsed is None
+    assert "max_blob_size" in limited_obj.read_error
+
+    # A previously materialized manifest must not bypass a stricter
+    # downstream read_attachments() limit.
+    preloaded_manifest = read_xlsx_manifest(path)
+    preloaded, parsed = read_attachments(
+        path, preloaded_manifest.objects, max_blob_size=5
+    )[0]
+    assert preloaded.raw_blob is None
+    assert parsed is None
+    assert "max_blob_size" in preloaded.read_error
+
+
+def test_manifest_rejects_noncanonical_zip_member_paths(tmp_path):
+    path = tmp_path / "traversal.xlsx"
+    _package(path)
+    with zipfile.ZipFile(path, "a") as package:
+        package.writestr("../outside.txt", b"not allowed")
+    with pytest.raises(Exception, match="non-canonical OPC ZIP member"):
+        read_xlsx_manifest(path)
+
+
+def test_manifest_rejects_oversized_xml_parts_before_parsing(tmp_path):
+    path = tmp_path / "large-xml.xlsx"
+    _package(path)
+    with pytest.raises(Exception, match="configured size limit"):
+        read_xlsx_manifest(path)
+
+
+def test_manifest_rejects_duplicate_relationship_ids(tmp_path):
+    path = tmp_path / "duplicate-relationship.xlsx"
+    _package(path)
+    with zipfile.ZipFile(path, "r") as source:
+        entries = {name: source.read(name) for name in source.namelist()}
+    name = "xl/worksheets/_rels/sheet1.xml.rels"
+    xml = entries[name].decode("utf-8")
+    duplicate = (
+        f'<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/'
+        f'officeDocument/2006/relationships/oleObject" Target="../embeddings/duplicate.bin"/>'
+    )
+    xml = xml.replace("</Relationships>", duplicate + "</Relationships>")
+    entries[name] = xml.encode("utf-8")
+    with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as target:
+        for member, data in entries.items():
+            target.writestr(member, data)
+    from olecore.xlsx import XlsxPackageError
+    with pytest.raises(XlsxPackageError, match="duplicate relationship Id"):
+        read_xlsx_manifest(path)

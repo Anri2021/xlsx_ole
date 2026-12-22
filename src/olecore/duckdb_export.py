@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import json
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 
@@ -82,6 +83,10 @@ def convert_xlsx_to_duckdb(
     registry=None,
     ansi_encoding: str | None = None,
     include_stream_blobs: bool = True,
+    max_entries: int = 100_000,
+    max_total_uncompressed: int = 512 * 1024 * 1024,
+    max_xml_size: int = 16 * 1024 * 1024,
+    max_blob_size: int = 64 * 1024 * 1024,
 ):
     """Convert a workbook to DuckDB; each OLE-bearing cell is a typed struct.
 
@@ -94,16 +99,20 @@ def convert_xlsx_to_duckdb(
     import duckdb
     import openpyxl
 
-    from .attachments import read_xlsx_attachments
+    from .attachments import read_attachments
     from .table_mapping import map_attachment
     from .xlsx import read_xlsx_manifest
 
-    manifest = read_xlsx_manifest(source)
-    attachments = read_xlsx_attachments(
-        source,
-        registry=registry,
+    manifest = read_xlsx_manifest(
+        source, max_entries=max_entries,
+        max_total_uncompressed=max_total_uncompressed,
+        max_xml_size=max_xml_size, max_blob_size=max_blob_size,
+    )
+    attachments = read_attachments(
+        source, manifest.objects, registry=registry,
         ansi_encoding=ansi_encoding,
         include_stream_blobs=include_stream_blobs,
+        max_blob_size=max_blob_size,
     )
     by_cell = {}
     by_sheet_column = {}
@@ -125,18 +134,20 @@ def convert_xlsx_to_duckdb(
                 shape_id VARCHAR, relationship_id VARCHAR, control_type VARCHAR,
                 control_part VARCHAR, binary_part VARCHAR, properties_part VARCHAR,
                 row_num INTEGER, column_num INTEGER, external_target VARCHAR,
-                raw_control BLOB, raw_binary BLOB, raw_properties BLOB, read_error VARCHAR
+                raw_control BLOB, raw_binary BLOB, raw_properties BLOB,
+                fields_json VARCHAR, read_error VARCHAR
             )"""
         )
         for control in manifest.controls:
             connection.execute(
-                "INSERT INTO _internal.controls VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "INSERT INTO _internal.controls VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 [
                     control.ordinal, control.sheet_name, control.sheet_index, control.name,
                     control.shape_id, control.relationship_id, control.control_type,
                     control.control_part, control.binary_part, control.properties_part,
                     control.row, control.column, control.external_target,
                     control.raw_control, control.raw_binary, control.raw_properties,
+                    json.dumps(control.fields, ensure_ascii=False, sort_keys=True, default=str),
                     control.read_error,
                 ],
             )
@@ -186,8 +197,9 @@ def convert_xlsx_to_duckdb(
 
         for attachment_id, (_, parsed) in enumerate(attachments, 1):
             if parsed is not None:
-                for embedded in parsed.objects:
-                    store_nested(embedded.nested_objects, attachment_id)
+                # Include the first CFB object level as well as its descendants.
+                # This makes parent_object_id joins complete inside the catalog.
+                store_nested(parsed.objects, attachment_id)
         connection.execute(
             """CREATE TABLE _internal.attachments(
                 id BIGINT, ordinal BIGINT, sheet_name VARCHAR,
@@ -196,11 +208,14 @@ def convert_xlsx_to_duckdb(
                 relationship_type VARCHAR, external_target VARCHAR,
                 is_external BOOLEAN, icon BLOB, raw_blob BLOB,
                 payload_blob BLOB, format_id VARCHAR, parse_status VARCHAR,
-                read_error VARCHAR
+                read_error VARCHAR, object_kind VARCHAR, shape_id VARCHAR,
+                anchor_type VARCHAR, row_offset BIGINT, column_offset BIGINT,
+                end_row INTEGER, end_column INTEGER,
+                end_row_offset BIGINT, end_column_offset BIGINT
             )"""
         )
         insert_attachment = """INSERT INTO _internal.attachments
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"""
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"""
         for attachment_id, (obj, parsed) in enumerate(attachments, 1):
             mapped = map_attachment(obj, parsed, attachment_id)
             connection.execute(
@@ -211,6 +226,9 @@ def convert_xlsx_to_duckdb(
                     mapped.relationship_type, mapped.external_target, mapped.is_external,
                     mapped.icon, mapped.blob, mapped.payload_blob, mapped.format,
                     mapped.parse_status, mapped.read_error,
+                    mapped.object_kind, mapped.shape_id, mapped.anchor_type,
+                    mapped.row_offset, mapped.column_offset, mapped.end_row,
+                    mapped.end_column, mapped.end_row_offset, mapped.end_column_offset,
                 ],
             )
 

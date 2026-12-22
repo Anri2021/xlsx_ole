@@ -79,6 +79,8 @@ def test_xlsx_to_duckdb_keeps_typed_values_and_ole_list(tmp_path):
 
     assert report.attachment_count == 1
     assert report.placed_attachment_count == 1
+    assert report.control_count == 0
+    assert report.orphan_relationship_count == 0
     connection = duckdb.connect(str(destination), read_only=True)
     try:
         row = connection.execute(
@@ -93,6 +95,16 @@ def test_xlsx_to_duckdb_keeps_typed_values_and_ole_list(tmp_path):
         assert row[4] == b"%PDF-1.7 test attachment"
         assert connection.execute(
             "SELECT count(*) FROM _internal.attachments"
+        ).fetchone()[0] == 1
+        placement = connection.execute(
+            "SELECT object_kind, shape_id, anchor_type, row_num, column_num "
+            "FROM _internal.attachments"
+        ).fetchone()
+        assert placement == ("package", "1025", "anchor", 2, 3)
+        assert connection.execute(
+            "SELECT count(*) FROM information_schema.columns "
+            "WHERE table_schema = '_internal' AND table_name = 'controls' "
+            "AND column_name = 'fields_json'"
         ).fetchone()[0] == 1
     finally:
         connection.close()

@@ -231,6 +231,10 @@ def parse_ole(
     _depth: int = 0,
     _seen_hashes: set[bytes] | None = None,
 ) -> OleParseResult:
+    if not isinstance(max_nesting_depth, int) or max_nesting_depth < 0:
+        raise ValueError("max_nesting_depth must be a non-negative integer")
+    if not isinstance(max_nested_bytes, int) or max_nested_bytes < 0:
+        raise ValueError("max_nested_bytes must be a non-negative integer")
     """Parse a CFB file or classify an embedded file without losing its bytes.
 
     CFB directory/FAT/MiniFAT handling is delegated to the established olefile
@@ -253,6 +257,7 @@ def parse_ole(
     raw = bytes(raw)
     import hashlib
     raw_digest = hashlib.sha256(raw).digest()
+    container_token = raw_digest.hex()[:16]
     if _seen_hashes is None:
         _seen_hashes = {raw_digest}
     signature = detect_signature(raw)
@@ -445,7 +450,10 @@ def parse_ole(
                         "presentation_count": len(presentations),
                         "native_stream_path": native_path,
                     }
-                    object_id = "ole:" + ("/".join(storage) or "root") + ":" + native_path[-1]
+                    object_id = (
+                        "ole:" + container_token + ":"
+                        + ("/".join(storage) or "root") + ":" + native_path[-1]
+                    )
                     object_kind = (
                         "linked" if (native.get("is_link") is True or (ole_fields or {}).get("is_link"))
                         else "embedded" if payload is not None else "structured"
@@ -469,25 +477,30 @@ def parse_ole(
                         source_moniker=source_moniker,
                         nesting_level=_depth,
                     )
-                    if (
-                        isinstance(payload, bytes) and payload.startswith(CFB_MAGIC)
-                        and _depth < max_nesting_depth and len(payload) <= max_nested_bytes
-                    ):
+                    if isinstance(payload, bytes) and payload.startswith(CFB_MAGIC):
                         nested_digest = hashlib.sha256(payload).digest()
-                        if nested_digest not in _seen_hashes:
-                            nested_seen = set(_seen_hashes)
-                            nested_seen.add(nested_digest)
+                        if _depth >= max_nesting_depth:
+                            embedded.fields["nested_parse_status"] = "max_nesting_depth_reached"
+                        elif len(payload) > max_nested_bytes:
+                            embedded.fields["nested_parse_status"] = "max_nested_bytes_exceeded"
+                        elif nested_digest in _seen_hashes:
+                            embedded.fields["nested_parse_status"] = "duplicate_or_cyclic_payload_skipped"
+                        else:
+                            # Share the seen set across sibling branches and ancestors
+                            # so duplicate nested CFB payloads are parsed only once.
+                            _seen_hashes.add(nested_digest)
                             nested_result = parse_ole(
                                 payload, registry=registry, ansi_encoding=ansi_encoding,
                                 include_stream_blobs=include_stream_blobs,
                                 max_nesting_depth=max_nesting_depth,
                                 max_nested_bytes=max_nested_bytes,
-                                _depth=_depth + 1, _seen_hashes=nested_seen,
+                                _depth=_depth + 1, _seen_hashes=_seen_hashes,
                             )
+                            embedded.fields["nested_parse_status"] = nested_result.status
+                            embedded.fields["nested_parse_errors"] = nested_result.errors
+                            embedded.fields["nested_stream_count"] = len(nested_result.streams)
                             if nested_result.is_ole and nested_result.status != "invalid_ole":
                                 embedded.nested_objects = nested_result.objects
-                                embedded.fields["nested_parse_status"] = nested_result.status
-                                embedded.fields["nested_stream_count"] = len(nested_result.streams)
                                 for nested_object in embedded.nested_objects:
                                     nested_object.parent_object_id = object_id
                     objects.append(embedded)
@@ -501,6 +514,14 @@ def parse_ole(
                         format_id="ole_storage_object", status="structured_no_payload",
                         fields={"comp_obj": comp_fields, "ole_stream": ole_fields},
                         presentations=presentations,
+                        object_id=(
+                            "ole:" + container_token + ":"
+                            + ("/".join(storage) or "root") + ":structured"
+                        ),
+                        object_kind="linked" if (ole_fields or {}).get("is_link") else "structured",
+                        clsid=(ole_fields or {}).get("class_id"),
+                        source_moniker=(ole_fields or {}).get("absolute_source_moniker_stream"),
+                        nesting_level=_depth,
                     ))
 
             for format_id, item in registered_formats.items():
@@ -516,6 +537,9 @@ def parse_ole(
                     format_id=match.format_id if match else format_id,
                     status="decoded",
                     fields={"registered_format": format_id, **item.get("fields", {})},
+                    object_id=f"ole:{container_token}:registered:{format_id}",
+                    object_kind="embedded",
+                    nesting_level=_depth,
                 ))
 
             metadata["storage_count"] = len(storages)
