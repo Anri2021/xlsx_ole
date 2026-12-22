@@ -24,6 +24,10 @@ def test_cfb_reader_preserves_every_stream_and_storage():
     assert parsed.container_info["sector_size"] == 512
     assert parsed.metadata["stream_count"] == 3
     assert parsed.metadata["storage_count"] >= 2
+    assert parsed.metadata["sector_chain_catalog_available"] is True
+    assert parsed.metadata["sector_chain_entry_count"] >= 4
+    assert all(entry.sector_chain_status in {"complete", "empty"} for entry in parsed.directory_entries if entry.sector_chain_kind)
+    assert all(stream.directory_id is not None for stream in parsed.streams)
     stream_map = {item.path: item.blob for item in parsed.streams}
     assert stream_map[("Document", "SmallStream")] == b"small data"
     assert stream_map[("Document", "LargeStream")] == b"L" * 5000
