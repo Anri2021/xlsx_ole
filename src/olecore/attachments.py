@@ -21,6 +21,7 @@ def read_attachments(
     max_nested_bytes: int = 32 * 1024 * 1024,
     max_stream_bytes: int | None = None,
     max_total_stream_bytes: int | None = None,
+    max_directory_entries: int | None = 100_000,
 ):
     """Read/parse manifest objects without bypassing the blob-size safety cap."""
     if not isinstance(max_blob_size, int) or max_blob_size < 1:
@@ -76,6 +77,7 @@ def read_attachments(
                     max_nested_bytes=max_nested_bytes,
                     max_stream_bytes=max_stream_bytes,
                     max_total_stream_bytes=max_total_stream_bytes,
+                    max_directory_entries=max_directory_entries,
                 )
                 if updated.raw_blob is not None else None
             )
@@ -98,6 +100,7 @@ def read_xlsx_attachments(
     max_nested_bytes: int = 32 * 1024 * 1024,
     max_stream_bytes: int | None = None,
     max_total_stream_bytes: int | None = None,
+    max_directory_entries: int | None = 100_000,
 ):
     """One-call attachment extraction with manifest and blob safety limits."""
     manifest = read_xlsx_manifest(
@@ -116,4 +119,5 @@ def read_xlsx_attachments(
         max_nested_bytes=max_nested_bytes,
         max_stream_bytes=max_stream_bytes,
         max_total_stream_bytes=max_total_stream_bytes,
+        max_directory_entries=max_directory_entries,
     )
