@@ -124,8 +124,8 @@ def test_schema_parser_metadata_only_result_is_retained_without_payload(monkeypa
         format_id="vendor-meta",
         stream_path=("Vendor", "Meta"),
         schema=_MetaSchema(),
-        name_fields=(FieldSpec("name"),),
-        text_fields=(FieldSpec("description"),),
+        name_fields=(FieldSpec("name", encoding="utf-8"),),
+        text_fields=(FieldSpec("description", encoding="utf-8"),),
         required_values={"magic": b"META"},
         storage_clsid=_Entry.clsid,
     ))
@@ -164,8 +164,8 @@ def test_multistream_decoder_result_is_additive_and_preserves_original_streams(m
         format_id="vendor-meta",
         stream_path=("Vendor", "Meta"),
         schema=_MetaSchema(),
-        name_fields=(FieldSpec("name"),),
-        text_fields=(FieldSpec("description"),),
+        name_fields=(FieldSpec("name", encoding="utf-8"),),
+        text_fields=(FieldSpec("description", encoding="utf-8"),),
         required_values={"magic": b"META"},
     ))
     registry.register_decoder(_CompositeDecoder())
