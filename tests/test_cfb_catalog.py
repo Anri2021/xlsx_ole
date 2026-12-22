@@ -264,6 +264,8 @@ def test_directory_inventory_limit_marks_catalog_as_truncated(monkeypatch):
     assert catalog.metadata["directory_entry_catalog_complete"] is False
     assert catalog.metadata["directory_entry_catalog_truncated"] is True
     assert catalog.metadata["directory_entry_count_total"] == 6
+    assert catalog.metadata["directory_link_audit_complete"] is False
+    assert catalog.metadata["directory_link_unresolved_reference_count"] == 1
 
 
 def test_parse_ole_exposes_same_directory_inventory_and_applies_limit(monkeypatch):
