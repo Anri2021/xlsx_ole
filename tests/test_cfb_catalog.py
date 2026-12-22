@@ -369,6 +369,27 @@ def test_v3_nonzero_high_size_dword_is_a_compatibility_warning(monkeypatch):
     assert catalog.metadata["directory_record_semantically_valid"] is True
 
 
+
+class _FakeOleFileWithV3OversizedStream(_FakeOleFileWithDirectory):
+    def __init__(self, stream):
+        super().__init__(stream)
+        raw = bytearray(self.directory_fp.getvalue())
+        struct.pack_into("<I", raw, 2 * 128 + 120, 0x80000001)
+        self.directory_fp = _DirectoryStream(bytes(raw))
+
+
+def test_v3_stream_over_2gib_is_a_record_validation_error(monkeypatch):
+    module = types.ModuleType("olefile")
+    module.OleFileIO = _FakeOleFileWithV3OversizedStream
+    monkeypatch.setitem(sys.modules, "olefile", module)
+
+    catalog = read_cfb_catalog(_cfb_header())
+    stream = next(item for item in catalog.directory_entries if item.directory_id == 2)
+
+    assert "stream_size:v3_stream_size_exceeds_2gib_limit" in stream.validation_errors
+    assert catalog.metadata["directory_record_semantically_valid"] is False
+
+
 class _FakeOleFileWithCorruptFreeEntry(_FakeOleFileWithDirectory):
     def __init__(self, stream):
         super().__init__(stream)
