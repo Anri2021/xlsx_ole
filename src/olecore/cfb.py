@@ -774,7 +774,7 @@ def _audit_directory_links(
         "directory_tree_valid": (
             audit_complete and unresolved_references == 0
             and not name_order_unresolved_ids
-            and len(tree_anomalies) == 0 and len(anomalies) == 0
+            and len(tree_anomalies) == 0
         ),
     }
     return enriched, stats
