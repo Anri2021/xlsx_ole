@@ -20,6 +20,7 @@ class ConversionReport:
     stream_count: int = 0
     storage_count: int = 0
     decoded_format_count: int = 0
+    directory_entry_count: int = 0
 
 
 def _quote_identifier(value: str) -> str:
@@ -92,6 +93,7 @@ def convert_xlsx_to_duckdb(
     max_blob_size: int = 64 * 1024 * 1024,
     max_stream_bytes: int | None = None,
     max_total_stream_bytes: int | None = None,
+    max_directory_entries: int | None = 100_000,
     max_nesting_depth: int = 1,
     max_nested_bytes: int = 32 * 1024 * 1024,
     signature_registry=None,
@@ -124,6 +126,7 @@ def convert_xlsx_to_duckdb(
         signature_registry=signature_registry,
         max_stream_bytes=max_stream_bytes,
         max_total_stream_bytes=max_total_stream_bytes,
+        max_directory_entries=max_directory_entries,
         max_nesting_depth=max_nesting_depth,
         max_nested_bytes=max_nested_bytes,
     )
@@ -180,15 +183,27 @@ def convert_xlsx_to_duckdb(
                 ],
             )
         connection.execute(
+            """CREATE TABLE _internal.ole_directory_entries(
+                id BIGINT, attachment_id BIGINT, directory_id BIGINT, directory_path VARCHAR,
+                name VARCHAR, raw_name BLOB, name_length INTEGER, entry_type INTEGER,
+                entry_type_name VARCHAR, color INTEGER, color_name VARCHAR,
+                left_sibling_id BIGINT, right_sibling_id BIGINT, child_id BIGINT,
+                clsid VARCHAR, state_bits BIGINT, created_filetime UBIGINT,
+                modified_filetime UBIGINT, start_sector UBIGINT, stream_size UBIGINT,
+                stream_size_low UBIGINT, stream_size_high UBIGINT,
+                is_referenced BOOLEAN, parse_error VARCHAR
+            )"""
+        )
+        connection.execute(
             """CREATE TABLE _internal.ole_streams(
-                id BIGINT, attachment_id BIGINT, stream_path VARCHAR,
+                id BIGINT, attachment_id BIGINT, directory_id BIGINT, stream_path VARCHAR,
                 size_bytes BIGINT, clsid VARCHAR, created TIMESTAMP, modified TIMESTAMP,
                 sha256 VARCHAR, read_status VARCHAR, parse_error VARCHAR, stream_blob BLOB
             )"""
         )
         connection.execute(
             """CREATE TABLE _internal.ole_storages(
-                id BIGINT, attachment_id BIGINT, storage_path VARCHAR,
+                id BIGINT, attachment_id BIGINT, directory_id BIGINT, storage_path VARCHAR,
                 clsid VARCHAR, created TIMESTAMP, modified TIMESTAMP
             )"""
         )
@@ -213,8 +228,10 @@ def convert_xlsx_to_duckdb(
         stream_count = 0
         storage_count = 0
         decoded_format_count = 0
-        stream_insert = "INSERT INTO _internal.ole_streams VALUES (?,?,?,?,?,?,?,?,?,?,?)"
-        storage_insert = "INSERT INTO _internal.ole_storages VALUES (?,?,?,?,?,?)"
+        directory_entry_count = 0
+        directory_insert = "INSERT INTO _internal.ole_directory_entries VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
+        stream_insert = "INSERT INTO _internal.ole_streams VALUES (?,?,?,?,?,?,?,?,?,?,?,?)"
+        storage_insert = "INSERT INTO _internal.ole_storages VALUES (?,?,?,?,?,?,?)"
         decoded_insert = "INSERT INTO _internal.ole_decoded_formats VALUES (?,?,?,?,?,?,?,?,?,?,?)"
         nested_insert = "INSERT INTO _internal.nested_objects VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
         def store_nested(items, attachment_id):
@@ -241,12 +258,28 @@ def convert_xlsx_to_duckdb(
         for attachment_id, (_, parsed) in enumerate(attachments, 1):
             if parsed is None:
                 continue
+            for entry in parsed.directory_entries:
+                directory_entry_count += 1
+                connection.execute(
+                    directory_insert,
+                    [
+                        directory_entry_count, attachment_id, entry.directory_id,
+                        "/".join(entry.path) if entry.path is not None else None,
+                        entry.name, entry.raw_name, entry.name_length, entry.entry_type,
+                        entry.entry_type_name, entry.color, entry.color_name,
+                        entry.left_sibling_id, entry.right_sibling_id, entry.child_id,
+                        entry.clsid, entry.state_bits, entry.created_filetime,
+                        entry.modified_filetime, entry.start_sector, entry.stream_size,
+                        entry.stream_size_low, entry.stream_size_high,
+                        entry.is_referenced, entry.parse_error,
+                    ],
+                )
             for stream in parsed.streams:
                 stream_count += 1
                 connection.execute(
                     stream_insert,
                     [
-                        stream_count, attachment_id, "/".join(stream.path),
+                        stream_count, attachment_id, stream.directory_id, "/".join(stream.path),
                         stream.size, stream.clsid, stream.created, stream.modified,
                         stream.sha256, stream.read_status, stream.parse_error, stream.blob,
                     ],
@@ -256,7 +289,7 @@ def convert_xlsx_to_duckdb(
                 connection.execute(
                     storage_insert,
                     [
-                        storage_count, attachment_id, "/".join(storage.path),
+                        storage_count, attachment_id, storage.directory_id, "/".join(storage.path),
                         storage.clsid, storage.created, storage.modified,
                     ],
                 )
@@ -419,6 +452,7 @@ def convert_xlsx_to_duckdb(
             stream_count=stream_count,
             storage_count=storage_count,
             decoded_format_count=decoded_format_count,
+            directory_entry_count=directory_entry_count,
         )
     finally:
         connection.close()
