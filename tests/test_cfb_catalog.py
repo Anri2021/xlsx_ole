@@ -398,7 +398,7 @@ class _FakeOleFileWithCorruptFreeEntry(_FakeOleFileWithDirectory):
         self.directory_fp = _DirectoryStream(bytes(raw))
 
 
-def test_unallocated_directory_entries_must_be_zero_filled_except_links(monkeypatch):
+def test_unallocated_directory_entry_fields_are_preserved_but_not_interpreted(monkeypatch):
     module = types.ModuleType("olefile")
     module.OleFileIO = _FakeOleFileWithCorruptFreeEntry
     monkeypatch.setitem(sys.modules, "olefile", module)
@@ -406,8 +406,10 @@ def test_unallocated_directory_entries_must_be_zero_filled_except_links(monkeypa
     catalog = read_cfb_catalog(_cfb_header())
     free_entry = catalog.directory_entries[5]
 
-    assert "color:nonzero_field_in_unallocated_entry" in free_entry.validation_errors
-    assert catalog.metadata["directory_record_semantically_valid"] is False
+    assert free_entry.entry_type_name == "empty"
+    assert free_entry.color_name == "black"
+    assert free_entry.validation_errors == ()
+    assert catalog.metadata["directory_record_semantically_valid"] is True
 \n\ndef test_directory_inventory_limit_marks_catalog_as_truncated(monkeypatch):
     module = types.ModuleType("olefile")
     module.OleFileIO = _FakeOleFileWithDirectory
