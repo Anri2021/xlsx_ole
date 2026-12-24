@@ -89,6 +89,19 @@ def _cfb_header():
 
 
 
+
+def test_cfb_file_length_must_be_aligned_to_sector_size_for_v3_and_v4():
+    v3 = _cfb_header()
+    assert inspect_cfb_header(v3)["file_size_bytes"] == len(v3)
+    with pytest.raises(CfbError, match="not sector-aligned"):
+        inspect_cfb_header(v3 + b"\\x00")
+
+    v4 = _cfb_v4_header()
+    assert inspect_cfb_header(v4)["file_size_bytes"] == len(v4)
+    with pytest.raises(CfbError, match="not sector-aligned"):
+        inspect_cfb_header(v4 + bytes(4096)[:1])
+
+
 def test_header_clsid_must_be_null():
     raw = bytearray(_cfb_header())
     raw[8] = 1
