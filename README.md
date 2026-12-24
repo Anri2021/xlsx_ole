@@ -73,7 +73,7 @@ read_xlsx_attachments() מחזירה זוגות של (XlsxOleObject, OleParseRes
 
 Property Sets סטנדרטיים נקראים דרך olefile. זרמים שאינם מזוהים נשמרים כ־StreamRecord עם הנתיב והבתים שלהם.
 
-### שכבות OLE ו־extensions (גרסה 0.5.0; הרחבות קודמות נשמרו)
+### שכבות OLE ו־extensions
 
 - **MS-OLEPS:** `parse_property_set_stream()` מפענחת PropertySetStream ו־sections, CodePage, Dictionary, יישור של scalar/vector values, ומגוון VARTYPEs נפוצים (כולל LPSTR/LPWSTR, BSTR, FILETIME, CY, DECIMAL, CLSID, CF ו־VersionedStream). טיפוסים שאינם נתמכים נשארים כ־raw bounded values. מגבלת ברירת המחדל היא 2 MiB, וניתן לעקוף אותה במפורש עם `max_size=None`. ב־`parse_ole()` התוצאה זמינה ב־`metadata["property_sets_detailed"]`.
 - **Monikers:** `parse_moniker()` מזהה File/URL/Item/Anti/Composite Monikers ומחזירה רמז טקסטואלי מוגבל כאשר ניתן לפענח אותו בבטחה. הספרייה לא פותחת URL, לא פותרת נתיב ולא מפעילה COM.
@@ -228,4 +228,4 @@ python -m pytest -q
 בנוסף, שכבת ה־Directory מאמתת את קישורי left/right/child ואת עצי ה־red-black (root שחור, ללא red-red, ו־black-height מאוזן), מזהה מצביעים מחוץ לטווח, הפניות כפולות ומחזורים. תוצאות זמינות ב־`directory_link_anomalies`, `directory_tree_anomalies` וב־`CfbDirectoryEntry.link_errors`. בדיקות ה־CFB כוללות גם property-based fuzzing באמצעות Hypothesis: כותרות אקראיות, רשומות Directory פגומות ושרשראות FAT/MiniFAT אקראיות נבדקות תחת מגבלות זמן/גודל, כדי לוודא סיום מבוקר וזיהוי חריגות.
 ~~~
 
-GitHub Actions מריץ מטריצת Python 3.10–3.13. בדיקות CFB writer מדלגות כאשר cfbpy אינו זמין.
+GitHub Actions מריץ את מטריצת Python 3.10–3.15, כולל קומפילציה, pytest, בניית sdist/wheel והתקנה נקייה של wheel. Python 3.10 נשמרת לבדיקת תאימות לאחור; בדיקות CFB writer מדלגות כאשר cfbpy אינו זמין.
