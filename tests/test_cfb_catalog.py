@@ -308,6 +308,7 @@ def test_allocation_table_sector_counts_match_the_cfb_header(monkeypatch):
 
     header = bytearray(_cfb_header())
     struct.pack_into("<I", header, 44, 1)  # Declare one FAT sector; fixture has none.
+    struct.pack_into("<I", header, 76, 10)
     catalog = read_cfb_catalog(bytes(header) + bytes(12 * 512))
 
     assert catalog.metadata["fat_sector_count_declared"] == 1
@@ -358,6 +359,7 @@ def test_data_chains_must_not_reference_sectors_reserved_for_fat(monkeypatch):
 
     header = bytearray(_cfb_header())
     struct.pack_into("<I", header, 44, 1)
+    struct.pack_into("<I", header, 76, 10)
     struct.pack_into("<I", header, 48, 30)
     struct.pack_into("<I", header, 60, 32)
     struct.pack_into("<I", header, 64, 1)
