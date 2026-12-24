@@ -9,6 +9,7 @@ from datetime import datetime
 import pytest
 
 from olecore import CFB_MAGIC, catalog_cfb, parse_ole, read_cfb_catalog
+from olecore.cfb import CfbError, inspect_cfb_header
 
 
 class _Entry:
@@ -85,6 +86,68 @@ def _cfb_header():
     struct.pack_into("<II", raw, 68, 0xFFFFFFFE, 0)
     struct.pack_into("<109I", raw, 76, *([0xFFFFFFFF] * 109))
     return bytes(raw)
+
+
+
+def test_header_clsid_must_be_null():
+    raw = bytearray(_cfb_header())
+    raw[8] = 1
+    with pytest.raises(CfbError, match="CLSID_NULL"):
+        inspect_cfb_header(bytes(raw))
+
+
+def test_header_minor_version_is_a_warning_not_a_hard_failure():
+    raw = bytearray(_cfb_header())
+    struct.pack_into("<H", raw, 24, 0x0033)
+    info = inspect_cfb_header(bytes(raw))
+    assert info["minor_version"] == 0x0033
+    assert "minor_version_should_be_0x003E" in info["header_warnings"][0]
+
+
+def test_v4_header_requires_full_sector_and_zero_padding():
+    raw = _cfb_v4_header()
+    assert inspect_cfb_header(raw)["header_sector_size"] == 4096
+
+    with pytest.raises(CfbError, match="truncated"):
+        inspect_cfb_header(raw[:512])
+
+    damaged = bytearray(raw)
+    damaged[512] = 1
+    with pytest.raises(CfbError, match="padding must be zero"):
+        inspect_cfb_header(bytes(damaged))
+
+
+def test_header_difat_requires_end_of_chain_when_no_difat_is_declared():
+    raw = bytearray(_cfb_header())
+    struct.pack_into("<I", raw, 68, 0)
+    with pytest.raises(CfbError, match="first DIFAT sector must be ENDOFCHAIN"):
+        inspect_cfb_header(bytes(raw))
+
+
+def test_header_difat_entries_cover_declared_header_fat_sectors():
+    raw = bytearray(_cfb_header())
+    struct.pack_into("<I", raw, 44, 1)
+    with pytest.raises(CfbError, match="header DIFAT"):
+        inspect_cfb_header(bytes(raw))
+
+    struct.pack_into("<I", raw, 76, 10)
+    info = inspect_cfb_header(bytes(raw))
+    assert info["fat_sector_count"] == 1
+    assert info["header_difat_fat_reference_count"] == 1
+
+
+def test_catalog_exposes_header_warnings_without_discarding_source_bytes(monkeypatch):
+    raw = bytearray(_cfb_header())
+    struct.pack_into("<H", raw, 24, 0x0033)
+    module = types.ModuleType("olefile")
+    module.OleFileIO = _FakeOleFile
+    monkeypatch.setitem(sys.modules, "olefile", module)
+
+    catalog = read_cfb_catalog(bytes(raw))
+    assert catalog.raw_blob == bytes(raw)
+    assert catalog.metadata["header_validation_complete"] is True
+    assert catalog.metadata["header_warning_count"] == 1
+    assert catalog.metadata["header_warnings"][0].startswith("minor_version_should_be_0x003E")
 
 
 def test_generic_catalog_lists_all_streams_and_storages_without_format_parsers(monkeypatch):
