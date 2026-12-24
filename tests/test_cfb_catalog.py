@@ -478,6 +478,50 @@ def test_data_chains_must_not_reference_sectors_reserved_for_fat(monkeypatch):
     } == {"data_chain_references_fat_sector"}
 
 
+
+class _FakeOleFileWithOrphanFatSector(_FakeOleFileWithDirectory):
+    def __init__(self, stream):
+        super().__init__(stream)
+        self.fat[11] = 0xFFFFFFFE
+
+
+def test_allocated_fat_sectors_without_directory_or_system_owners_are_reported(monkeypatch):
+    module = types.ModuleType("olefile")
+    module.OleFileIO = _FakeOleFileWithOrphanFatSector
+    monkeypatch.setitem(sys.modules, "olefile", module)
+
+    catalog = read_cfb_catalog(_cfb_header() + bytes(12 * 512))
+
+    assert catalog.metadata["physical_sector_count"] == 12
+    assert catalog.metadata["sector_chain_orphan_allocated_fat_sector_count"] == 1
+    assert catalog.metadata["sector_chain_orphan_allocated_fat_sectors"] == [11]
+    assert catalog.metadata["sector_chain_ownership_audit_complete"] is False
+    assert {
+        item["code"] for item in catalog.metadata["sector_chain_ownership_anomalies"]
+    } == {"orphan_allocated_fat_sector"}
+
+
+class _FakeOleFileWithOrphanMiniSector(_FakeOleFileWithDirectory):
+    def __init__(self, stream):
+        super().__init__(stream)
+        self.minifat[6] = 0xFFFFFFFE
+
+
+def test_allocated_minifat_sectors_without_stream_owners_are_reported(monkeypatch):
+    module = types.ModuleType("olefile")
+    module.OleFileIO = _FakeOleFileWithOrphanMiniSector
+    monkeypatch.setitem(sys.modules, "olefile", module)
+
+    catalog = read_cfb_catalog(_cfb_header() + bytes(12 * 512))
+
+    assert catalog.metadata["sector_chain_orphan_allocated_mini_sector_count"] == 1
+    assert catalog.metadata["sector_chain_orphan_allocated_mini_sectors"] == [6]
+    assert catalog.metadata["sector_chain_ownership_audit_complete"] is False
+    assert {
+        item["code"] for item in catalog.metadata["sector_chain_ownership_anomalies"]
+    } == {"orphan_allocated_mini_sector"}
+
+
 def test_directory_inventory_includes_directory_ids_links_and_orphan_entries(monkeypatch):
     module = types.ModuleType("olefile")
     module.OleFileIO = _FakeOleFileWithDirectory
