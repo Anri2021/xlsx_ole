@@ -410,7 +410,9 @@ def test_unallocated_directory_entry_must_be_zero_filled_except_pointers(monkeyp
     assert free_entry.color_name == "black"
     assert "color:nonzero_field_in_unallocated_entry" in free_entry.validation_errors
     assert catalog.metadata["directory_record_semantically_valid"] is False
-\n\n
+
+
+
 class _FakeOleFileWithValidStorageTimes(_FakeOleFileWithDirectory):
     def __init__(self, stream):
         super().__init__(stream)
