@@ -148,6 +148,88 @@ def test_xlsx_to_duckdb_keeps_typed_values_and_ole_list(tmp_path):
 
 
 
+
+def _append_orphan_fat_sector(cfb_bytes):
+    import struct
+    import olefile
+
+    raw = bytearray(cfb_bytes)
+    major = struct.unpack_from("<H", raw, 26)[0]
+    sector_size = 512 if major == 3 else 4096
+    physical_sector_count = (len(raw) - sector_size) // sector_size
+    fat_sector_count = struct.unpack_from("<I", raw, 44)[0]
+    header_difat = struct.unpack_from("<109I", raw, 76)
+    fat_sector_ids = [
+        sector_id for sector_id in header_difat
+        if sector_id != 0xFFFFFFFF
+    ]
+
+    # Choose a new physical sector whose FAT slot already exists in the
+    # current FAT capacity. The sector is deliberately not linked from any
+    # Directory entry or system chain.
+    orphan_sector_id = physical_sector_count
+    fat_sector_index = orphan_sector_id // (sector_size // 4)
+    if fat_sector_index >= len(fat_sector_ids):
+        pytest.skip("fixture FAT does not have room for an extra orphan sector")
+    with olefile.OleFileIO(__import__("io").BytesIO(cfb_bytes)) as compound:
+        fat = compound.fat
+        if orphan_sector_id >= len(fat):
+            pytest.skip("fixture FAT does not cover next physical sector: major={}, sector_size={}, raw_bytes={}, physical_sectors={}, fat_entries={}, header_fat_sectors={}".format(major, sector_size, len(raw), physical_sector_count, len(fat), fat_sector_count))
+        prior_fat_value = int(fat[orphan_sector_id]) & 0xFFFFFFFF
+        if prior_fat_value != 0xFFFFFFFF:  # FREESECT
+            pytest.skip(
+                "next physical sector slot is not FREESECT (observed 0x{:08X})".format(
+                    prior_fat_value
+                )
+            )
+    raw.extend(bytes(sector_size))
+    fat_sector_id = fat_sector_ids[fat_sector_index]
+    fat_entry_offset = (
+        (fat_sector_id + 1) * sector_size
+        + (orphan_sector_id % (sector_size // 4)) * 4
+    )
+    # The slot was confirmed FREESECT before the append. Mark the newly
+    # present physical sector as an allocated, unowned one-sector chain.
+    struct.pack_into("<I", raw, fat_entry_offset, 0xFFFFFFFE)
+    return bytes(raw), orphan_sector_id
+
+
+def test_duckdb_export_persists_orphan_fat_allocation_anomaly(tmp_path):
+    pytest.importorskip("cfbpy")
+    pytest.importorskip("olefile")
+    duckdb = pytest.importorskip("duckdb")
+
+    from olecore import CfbpyCompoundFileBuilder, parse_ole
+    from olecore.duckdb_export import convert_xlsx_to_duckdb
+
+    clean = CfbpyCompoundFileBuilder().build({
+        ("Vendor", "Tiny"): b"tiny stream",
+        ("LargeStream",): b"L" * 5000,
+    })
+    embedded, orphan_sector_id = _append_orphan_fat_sector(clean)
+    parsed = parse_ole(embedded)
+    assert parsed.metadata["sector_chain_orphan_allocated_fat_sectors"] == [orphan_sector_id]
+
+    source = tmp_path / "orphan-sector.xlsx"
+    destination = tmp_path / "orphan-sector.duckdb"
+    _workbook_with_ole(source, embedded)
+    report = convert_xlsx_to_duckdb(source, destination)
+
+    assert report.sector_chain_orphan_allocated_fat_sector_count == 1
+    assert report.sector_chain_orphan_allocated_mini_sector_count == 0
+    assert report.allocation_anomaly_count >= 1
+
+    connection = duckdb.connect(str(destination), read_only=True)
+    try:
+        rows = connection.execute(
+            "SELECT anomaly_code, chain_kind, sector_id "
+            "FROM _internal.ole_allocation_anomalies"
+        ).fetchall()
+        assert ("orphan_allocated_fat_sector", None, orphan_sector_id) in rows
+    finally:
+        connection.close()
+
+
 def test_xlsx_to_duckdb_persists_physical_cfb_directory_and_sector_chains(tmp_path):
     pytest.importorskip("cfbpy")
     pytest.importorskip("olefile")
