@@ -26,6 +26,7 @@ class ConversionReport:
     directory_tree_anomaly_count: int = 0
     directory_record_validation_anomaly_count: int = 0
     sector_chain_overlap_anomaly_count: int = 0
+    sector_chain_overallocated_count: int = 0
 
 
 def _quote_identifier(value: str) -> str:
@@ -243,6 +244,7 @@ def convert_xlsx_to_duckdb(
         directory_tree_anomaly_count = 0
         directory_record_validation_anomaly_count = 0
         sector_chain_overlap_anomaly_count = 0
+        sector_chain_overallocated_count = 0
         directory_insert = "INSERT INTO _internal.ole_directory_entries VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
         stream_insert = "INSERT INTO _internal.ole_streams VALUES (?,?,?,?,?,?,?,?,?,?,?,?)"
         storage_insert = "INSERT INTO _internal.ole_storages VALUES (?,?,?,?,?,?,?)"
@@ -296,6 +298,7 @@ def convert_xlsx_to_duckdb(
                 )
             sector_chain_anomaly_count += int(parsed.metadata.get("sector_chain_anomaly_count", 0))
             sector_chain_overlap_anomaly_count += int(parsed.metadata.get("sector_chain_overlap_anomaly_count", 0))
+            sector_chain_overallocated_count += int(parsed.metadata.get("sector_chain_overallocated_count", 0))
             directory_link_anomaly_count += int(parsed.metadata.get("directory_link_anomaly_count", 0))
             directory_tree_anomaly_count += int(parsed.metadata.get("directory_tree_anomaly_count", 0))
             directory_record_validation_anomaly_count += int(parsed.metadata.get("directory_record_validation_anomaly_count", 0))
@@ -483,6 +486,7 @@ def convert_xlsx_to_duckdb(
             directory_tree_anomaly_count=directory_tree_anomaly_count,
             directory_record_validation_anomaly_count=directory_record_validation_anomaly_count,
             sector_chain_overlap_anomaly_count=sector_chain_overlap_anomaly_count,
+            sector_chain_overallocated_count=sector_chain_overallocated_count,
         )
     finally:
         connection.close()
