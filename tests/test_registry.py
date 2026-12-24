@@ -84,7 +84,11 @@ def _cfb_header():
     struct.pack_into("<H", raw, 28, 0xFFFE)
     struct.pack_into("<HH", raw, 30, 9, 6)
     struct.pack_into("<I", raw, 40, 0)
+    struct.pack_into("<I", raw, 48, 0)
     struct.pack_into("<I", raw, 56, 4096)
+    struct.pack_into("<II", raw, 60, 0xFFFFFFFE, 0)
+    struct.pack_into("<II", raw, 68, 0xFFFFFFFE, 0)
+    struct.pack_into("<109I", raw, 76, *([0xFFFFFFFF] * 109))
     return bytes(raw)
 
 

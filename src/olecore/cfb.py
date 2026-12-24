@@ -62,12 +62,19 @@ def _read_source(source: Any) -> bytes:
 
 
 def inspect_cfb_header(raw: bytes) -> dict[str, Any]:
-    """Validate the fixed CFB header fields and return normalized metadata."""
+    """Validate the fixed CFB header and return normalized metadata.
+
+    MUST-level structural violations raise CfbError. SHOULD-level compatibility
+    recommendations are returned in header_warnings so callers can keep
+    inspecting the original byte stream without silent repair.
+    """
     raw = bytes(raw)
     if len(raw) < 512:
         raise CfbError("CFB header is shorter than 512 bytes")
     if raw[:8] != CFB_MAGIC:
         raise CfbError("CFB signature is not present")
+
+    header_clsid = raw[8:24]
     minor, major = struct.unpack_from("<HH", raw, 24)
     byte_order = struct.unpack_from("<H", raw, 28)[0]
     sector_shift, mini_shift = struct.unpack_from("<HH", raw, 30)
@@ -75,31 +82,123 @@ def inspect_cfb_header(raw: bytes) -> dict[str, Any]:
         raise CfbError("invalid CFB byte order or sector shifts")
     if major not in (3, 4) or (major == 3 and sector_shift != 9) or (major == 4 and sector_shift != 12):
         raise CfbError("CFB major version and sector size are inconsistent")
+
+    sector_size = 1 << sector_shift
+    if len(raw) < sector_size:
+        raise CfbError(
+            "CFB version {} header sector is truncated: expected at least {} bytes".format(
+                major, sector_size
+            )
+        )
+    if header_clsid != bytes(16):
+        raise CfbError("CFB header CLSID must be CLSID_NULL")
+    if raw[34:40] != bytes(6):
+        raise CfbError("CFB reserved header bytes must be zero")
+    if major == 4 and any(raw[512:sector_size]):
+        raise CfbError("CFB v4 header-sector padding must be zero")
+
     directory_sector_count = struct.unpack_from("<I", raw, 40)[0]
+    fat_sector_count = struct.unpack_from("<I", raw, 44)[0]
+    first_directory_sector = struct.unpack_from("<I", raw, 48)[0]
+    transaction_signature = struct.unpack_from("<I", raw, 52)[0]
     mini_stream_cutoff = struct.unpack_from("<I", raw, 56)[0]
+    first_mini_fat_sector = struct.unpack_from("<I", raw, 60)[0]
+    mini_fat_sector_count = struct.unpack_from("<I", raw, 64)[0]
+    first_difat_sector = struct.unpack_from("<I", raw, 68)[0]
+    difat_sector_count = struct.unpack_from("<I", raw, 72)[0]
+    header_difat_entries = struct.unpack_from("<109I", raw, 76)
+
     if major == 3 and directory_sector_count != 0:
         raise CfbError("CFB v3 directory sector count must be zero")
     if mini_stream_cutoff != 4096:
         raise CfbError("CFB mini stream cutoff must be 4096 bytes")
-    if raw[34:40] != b"\x00" * 6:
-        raise CfbError("CFB reserved header bytes must be zero")
+
+    if first_directory_sector >= 0xFFFFFFFA:
+        raise CfbError("CFB first directory sector is not a regular sector number")
+
+    header_warnings: list[str] = []
+    if minor != 0x003E:
+        header_warnings.append(
+            "minor_version_should_be_0x003E (observed 0x{:04X})".format(minor)
+        )
+
+    header_fat_sector_ids = [
+        sector_id for sector_id in header_difat_entries
+        if sector_id != 0xFFFFFFFF
+    ]
+    if any(sector_id >= 0xFFFFFFFA for sector_id in header_fat_sector_ids):
+        raise CfbError("CFB header DIFAT contains a reserved FAT-sector location")
+    if len(set(header_fat_sector_ids)) != len(header_fat_sector_ids):
+        raise CfbError("CFB header DIFAT contains duplicate FAT-sector locations")
+    expected_header_fat_refs = min(fat_sector_count, 109)
+    observed_header_fat_refs = len(header_fat_sector_ids)
+    if observed_header_fat_refs < expected_header_fat_refs:
+        raise CfbError(
+            "CFB header DIFAT has {} FAT-sector references; {} required".format(
+                observed_header_fat_refs, expected_header_fat_refs
+            )
+        )
+    if observed_header_fat_refs > expected_header_fat_refs:
+        header_warnings.append(
+            "header_difat_contains_more_fat_references_than_declared"
+        )
+
+    if difat_sector_count == 0:
+        if first_difat_sector != 0xFFFFFFFE:
+            raise CfbError(
+                "CFB first DIFAT sector must be ENDOFCHAIN when no DIFAT sectors are declared"
+            )
+    elif first_difat_sector >= 0xFFFFFFFA:
+        raise CfbError("CFB first DIFAT sector is not a regular sector number")
+
+    difat_entries_per_sector = (sector_size // 4) - 1
+    additional_fat_refs = max(0, fat_sector_count - 109)
+    required_difat_sectors = (
+        (additional_fat_refs + difat_entries_per_sector - 1)
+        // difat_entries_per_sector
+    )
+    if difat_sector_count < required_difat_sectors:
+        raise CfbError(
+            "CFB DIFAT sector count is too small for the declared FAT sector count"
+        )
+    if difat_sector_count > required_difat_sectors:
+        header_warnings.append(
+            "difat_sector_count_exceeds_minimum_required"
+        )
+
+    if mini_fat_sector_count == 0:
+        if first_mini_fat_sector != 0xFFFFFFFE:
+            header_warnings.append(
+                "first_mini_fat_sector_should_be_ENDOFCHAIN_when_count_is_zero"
+            )
+    elif first_mini_fat_sector >= 0xFFFFFFFA:
+        raise CfbError("CFB first MiniFAT sector is not a regular sector number")
+
+    file_sector_count = max(0, (len(raw) // sector_size) - 1)
     return {
         "signature": raw[:8],
-        "header_clsid": raw[8:24],
+        "header_clsid": header_clsid,
         "minor_version": minor,
         "major_version": major,
         "byte_order": byte_order,
-        "sector_size": 1 << sector_shift,
+        "sector_size": sector_size,
         "mini_sector_size": 1 << mini_shift,
+        "header_sector_size": sector_size,
+        "header_sector_complete": True,
+        "file_sector_count": file_sector_count,
         "directory_sector_count": directory_sector_count,
-        "fat_sector_count": struct.unpack_from("<I", raw, 44)[0],
-        "first_directory_sector": struct.unpack_from("<I", raw, 48)[0],
-        "transaction_signature": struct.unpack_from("<I", raw, 52)[0],
+        "fat_sector_count": fat_sector_count,
+        "first_directory_sector": first_directory_sector,
+        "transaction_signature": transaction_signature,
         "mini_stream_cutoff": mini_stream_cutoff,
-        "first_mini_fat_sector": struct.unpack_from("<I", raw, 60)[0],
-        "mini_fat_sector_count": struct.unpack_from("<I", raw, 64)[0],
-        "first_difat_sector": struct.unpack_from("<I", raw, 68)[0],
-        "difat_sector_count": struct.unpack_from("<I", raw, 72)[0],
+        "first_mini_fat_sector": first_mini_fat_sector,
+        "mini_fat_sector_count": mini_fat_sector_count,
+        "first_difat_sector": first_difat_sector,
+        "difat_sector_count": difat_sector_count,
+        "header_difat_entries": header_difat_entries,
+        "header_difat_fat_reference_count": observed_header_fat_refs,
+        "required_difat_sector_count": required_difat_sectors,
+        "header_warnings": header_warnings,
     }
 
 
@@ -341,13 +440,24 @@ def _audit_allocation_ownership(
             "path": None,
         })
         system_chain_count += 1
-        if status not in ("complete", "empty"):
+        if status not in ("complete", "empty", "chain_longer_than_declared"):
             system_anomalies.append({
                 "owner_type": "directory_stream",
                 "chain_status": status,
                 "allocated_count": len(directory_chain),
                 "expected_count": expected,
             })
+        if int(container_info.get("major_version", 3)) == 4:
+            declared_directory_sectors = int(
+                container_info.get("directory_sector_count", 0)
+            )
+            if len(directory_chain) != declared_directory_sectors:
+                system_anomalies.append({
+                    "owner_type": "directory_stream",
+                    "code": "v4_directory_sector_count_mismatch",
+                    "declared_count": declared_directory_sectors,
+                    "observed_count": len(directory_chain),
+                })
     else:
         system_metadata_complete = False
 
@@ -1436,6 +1546,10 @@ def catalog_cfb(
     catalog.metadata.update(directory_stats)
     catalog.metadata.update({
         "parsing_issues": parsing_issues,
+        "header_validation_available": True,
+        "header_validation_complete": True,
+        "header_warning_count": len(catalog.container_info.get("header_warnings", ())),
+        "header_warnings": list(catalog.container_info.get("header_warnings", ())),
         "stream_count": len(catalog.stream_paths),
         "storage_count": len(catalog.storages),
         "stream_bytes_read": bytes_read,

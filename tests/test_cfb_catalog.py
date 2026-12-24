@@ -9,6 +9,7 @@ from datetime import datetime
 import pytest
 
 from olecore import CFB_MAGIC, catalog_cfb, parse_ole, read_cfb_catalog
+from olecore.cfb import CfbError, inspect_cfb_header
 
 
 class _Entry:
@@ -79,8 +80,97 @@ def _cfb_header():
     struct.pack_into("<H", raw, 28, 0xFFFE)
     struct.pack_into("<HH", raw, 30, 9, 6)
     struct.pack_into("<I", raw, 40, 0)
+    struct.pack_into("<I", raw, 48, 0)
     struct.pack_into("<I", raw, 56, 4096)
+    struct.pack_into("<II", raw, 60, 0xFFFFFFFE, 0)
+    struct.pack_into("<II", raw, 68, 0xFFFFFFFE, 0)
+    struct.pack_into("<109I", raw, 76, *([0xFFFFFFFF] * 109))
     return bytes(raw)
+
+
+
+def test_header_clsid_must_be_null():
+    raw = bytearray(_cfb_header())
+    raw[8] = 1
+    with pytest.raises(CfbError, match="CLSID_NULL"):
+        inspect_cfb_header(bytes(raw))
+
+
+def test_header_minor_version_is_a_warning_not_a_hard_failure():
+    raw = bytearray(_cfb_header())
+    struct.pack_into("<H", raw, 24, 0x0033)
+    info = inspect_cfb_header(bytes(raw))
+    assert info["minor_version"] == 0x0033
+    assert "minor_version_should_be_0x003E" in info["header_warnings"][0]
+
+
+def test_v4_header_requires_full_sector_and_zero_padding():
+    raw = _cfb_v4_header()
+    assert inspect_cfb_header(raw)["header_sector_size"] == 4096
+
+    with pytest.raises(CfbError, match="truncated"):
+        inspect_cfb_header(raw[:512])
+
+    damaged = bytearray(raw)
+    damaged[512] = 1
+    with pytest.raises(CfbError, match="padding must be zero"):
+        inspect_cfb_header(bytes(damaged))
+
+
+def test_header_difat_requires_end_of_chain_when_no_difat_is_declared():
+    raw = bytearray(_cfb_header())
+    struct.pack_into("<I", raw, 68, 0)
+    with pytest.raises(CfbError, match="first DIFAT sector must be ENDOFCHAIN"):
+        inspect_cfb_header(bytes(raw))
+
+
+def test_header_difat_entries_cover_declared_header_fat_sectors():
+    raw = bytearray(_cfb_header())
+    struct.pack_into("<I", raw, 44, 1)
+    with pytest.raises(CfbError, match="header DIFAT"):
+        inspect_cfb_header(bytes(raw))
+
+    struct.pack_into("<I", raw, 76, 10)
+    info = inspect_cfb_header(bytes(raw))
+    assert info["fat_sector_count"] == 1
+    assert info["header_difat_fat_reference_count"] == 1
+
+
+
+def test_header_difat_rejects_duplicate_and_reserved_fat_sector_ids():
+    duplicate = bytearray(_cfb_header())
+    struct.pack_into("<I", duplicate, 44, 2)
+    struct.pack_into("<II", duplicate, 76, 7, 7)
+    with pytest.raises(CfbError, match="duplicate FAT-sector"):
+        inspect_cfb_header(bytes(duplicate))
+
+    reserved = bytearray(_cfb_header())
+    struct.pack_into("<I", reserved, 44, 1)
+    struct.pack_into("<I", reserved, 76, 0xFFFFFFFD)
+    with pytest.raises(CfbError, match="reserved FAT-sector"):
+        inspect_cfb_header(bytes(reserved))
+
+
+def test_header_difat_count_must_cover_fat_references_beyond_header_capacity():
+    raw = bytearray(_cfb_header())
+    struct.pack_into("<I", raw, 44, 110)
+    struct.pack_into("<109I", raw, 76, *range(109))
+    with pytest.raises(CfbError, match="DIFAT sector count is too small"):
+        inspect_cfb_header(bytes(raw))
+
+
+def test_catalog_exposes_header_warnings_without_discarding_source_bytes(monkeypatch):
+    raw = bytearray(_cfb_header())
+    struct.pack_into("<H", raw, 24, 0x0033)
+    module = types.ModuleType("olefile")
+    module.OleFileIO = _FakeOleFile
+    monkeypatch.setitem(sys.modules, "olefile", module)
+
+    catalog = read_cfb_catalog(bytes(raw))
+    assert catalog.raw_blob == bytes(raw)
+    assert catalog.metadata["header_validation_complete"] is True
+    assert catalog.metadata["header_warning_count"] == 1
+    assert catalog.metadata["header_warnings"][0].startswith("minor_version_should_be_0x003E")
 
 
 def test_generic_catalog_lists_all_streams_and_storages_without_format_parsers(monkeypatch):
@@ -304,6 +394,7 @@ def test_allocation_table_sector_counts_match_the_cfb_header(monkeypatch):
 
     header = bytearray(_cfb_header())
     struct.pack_into("<I", header, 44, 1)  # Declare one FAT sector; fixture has none.
+    struct.pack_into("<I", header, 76, 10)
     catalog = read_cfb_catalog(bytes(header) + bytes(12 * 512))
 
     assert catalog.metadata["fat_sector_count_declared"] == 1
@@ -354,6 +445,7 @@ def test_data_chains_must_not_reference_sectors_reserved_for_fat(monkeypatch):
 
     header = bytearray(_cfb_header())
     struct.pack_into("<I", header, 44, 1)
+    struct.pack_into("<I", header, 76, 10)
     struct.pack_into("<I", header, 48, 30)
     struct.pack_into("<I", header, 60, 32)
     struct.pack_into("<I", header, 64, 1)
@@ -615,14 +707,43 @@ def test_storage_and_root_metadata_fields_are_meaningful(monkeypatch):
 
 
 def _cfb_v4_header():
-    raw = bytearray(512)
+    raw = bytearray(4096)
     raw[:8] = CFB_MAGIC
     struct.pack_into("<HH", raw, 24, 0x003E, 4)
     struct.pack_into("<H", raw, 28, 0xFFFE)
     struct.pack_into("<HH", raw, 30, 12, 6)
     struct.pack_into("<I", raw, 40, 1)
+    struct.pack_into("<I", raw, 48, 0)
     struct.pack_into("<I", raw, 56, 4096)
+    struct.pack_into("<II", raw, 60, 0xFFFFFFFE, 0)
+    struct.pack_into("<II", raw, 68, 0xFFFFFFFE, 0)
+    struct.pack_into("<109I", raw, 76, *([0xFFFFFFFF] * 109))
     return bytes(raw)
+
+
+
+class _FakeV4WithDirectorySectorMetadata(_FakeOleFileWithDirectory):
+    def __init__(self, stream):
+        super().__init__(stream)
+        self.first_dir_sector = 30
+        self.fat[30] = 0xFFFFFFFE
+
+
+def test_v4_directory_sector_count_must_match_directory_chain(monkeypatch):
+    module = types.ModuleType("olefile")
+    module.OleFileIO = _FakeV4WithDirectorySectorMetadata
+    monkeypatch.setitem(sys.modules, "olefile", module)
+
+    header = bytearray(_cfb_v4_header())
+    struct.pack_into("<I", header, 40, 2)
+    catalog = read_cfb_catalog(bytes(header) + bytes(48 * 4096))
+
+    assert catalog.container_info["directory_sector_count"] == 2
+    assert {
+        item.get("code")
+        for item in catalog.metadata["sector_chain_system_chain_anomalies"]
+    } == {"v4_directory_sector_count_mismatch"}
+    assert catalog.metadata["sector_chain_ownership_audit_complete"] is False
 
 
 def test_v4_stream_size_uses_full_64_bit_value(monkeypatch):
