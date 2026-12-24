@@ -296,6 +296,8 @@ def _audit_allocation_ownership(
             "sector_chain_system_chain_anomalies": [],
             "sector_chain_reserved_sector_anomaly_count": 0,
             "sector_chain_reserved_sector_anomalies": [],
+            "sector_chain_ownership_anomalies": [],
+            "sector_chain_ownership_anomaly_count": 0,
             "fat_reserved_sector_count": 0,
             "difat_reserved_sector_count": 0,
         }
@@ -1051,6 +1053,18 @@ def _read_directory_entries(compound: Any, container_info: dict[str, Any],
             "sector_chain_complete_count": 0,
             "sector_chain_anomaly_count": 0,
             "sector_chain_anomalies": [],
+            "sector_chain_overlap_anomaly_count": 0,
+            "sector_chain_overlap_anomalies": [],
+            "sector_chain_ownership_audit_available": False,
+            "sector_chain_ownership_audit_complete": False,
+            "sector_chain_system_chain_count": 0,
+            "sector_chain_system_chain_anomalies": [],
+            "sector_chain_reserved_sector_anomaly_count": 0,
+            "sector_chain_reserved_sector_anomalies": [],
+            "sector_chain_ownership_anomalies": [],
+            "sector_chain_ownership_anomaly_count": 0,
+            "fat_reserved_sector_count": 0,
+            "difat_reserved_sector_count": 0,
             "fat_chain_count": 0,
             "mini_fat_chain_count": 0,
             "mini_fat_load_error": None,
@@ -1207,6 +1221,9 @@ def _read_directory_entries(compound: Any, container_info: dict[str, Any],
     complete = scan_complete
     chain_stats["sector_chain_catalog_complete"] = (
         bool(chain_stats.get("sector_chain_catalog_complete")) and complete
+    )
+    chain_stats["sector_chain_ownership_audit_complete"] = (
+        bool(chain_stats.get("sector_chain_ownership_audit_complete")) and complete
     )
     stats = {
         "directory_entry_catalog_available": True,
