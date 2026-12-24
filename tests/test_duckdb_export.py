@@ -88,6 +88,7 @@ def test_xlsx_to_duckdb_keeps_typed_values_and_ole_list(tmp_path):
     assert report.decoded_format_count == 0
     assert report.directory_entry_count == 0
     assert report.sector_chain_anomaly_count == 0
+    assert report.sector_chain_overlap_anomaly_count == 0
     assert report.directory_link_anomaly_count == 0
     assert report.directory_tree_anomaly_count == 0
     assert report.directory_record_validation_anomaly_count == 0
@@ -137,6 +138,7 @@ def test_xlsx_to_duckdb_keeps_typed_values_and_ole_list(tmp_path):
         assert {"sector_chain_json", "sector_chain_file_offsets_json", "sector_chain_status"}.issubset(chain_columns)
         assert "link_errors_json" in chain_columns
         assert "validation_errors_json" in chain_columns
+        assert "sector_chain_overlap_errors_json" in chain_columns
     finally:
         connection.close()
 
@@ -168,18 +170,20 @@ def test_xlsx_to_duckdb_persists_physical_cfb_directory_and_sector_chains(tmp_pa
     assert report.directory_link_anomaly_count == 0
     assert report.directory_tree_anomaly_count == 0
     assert report.directory_record_validation_anomaly_count == 0
+    assert report.sector_chain_overlap_anomaly_count == 0
 
     connection = duckdb.connect(str(destination), read_only=True)
     try:
         rows = connection.execute(
             "SELECT name, entry_type_name, directory_path, sector_chain_kind, "
-            "sector_chain_status, link_errors_json, validation_errors_json "
+            "sector_chain_status, link_errors_json, validation_errors_json, "
+            "sector_chain_overlap_errors_json "
             "FROM _internal.ole_directory_entries "
             "ORDER BY directory_id"
         ).fetchall()
         assert any(row[1] == "root" for row in rows)
         assert any(row[2] == "Vendor/Tiny" and row[4] == "complete" for row in rows)
         assert any(row[3] == "fat" and row[4] == "complete" for row in rows)
-        assert all(row[5] == "[]" and row[6] == "[]" for row in rows)
+        assert all(row[5] == "[]" and row[6] == "[]" and row[7] == "[]" for row in rows)
     finally:
         connection.close()
