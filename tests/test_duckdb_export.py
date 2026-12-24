@@ -174,7 +174,7 @@ def _append_orphan_fat_sector(cfb_bytes):
     with olefile.OleFileIO(__import__("io").BytesIO(cfb_bytes)) as compound:
         fat = compound.fat
         if orphan_sector_id >= len(fat):
-            pytest.skip("fixture FAT does not cover the next physical sector")
+            pytest.skip("fixture FAT does not cover next physical sector: major={}, sector_size={}, raw_bytes={}, physical_sectors={}, fat_entries={}, header_fat_sectors={}".format(major, sector_size, len(raw), physical_sector_count, len(fat), fat_sector_count))
         if (int(fat[orphan_sector_id]) & 0xFFFFFFFF) in (0xFFFFFFFD, 0xFFFFFFFC):
             pytest.skip("next physical sector is reserved as FAT or DIFAT")
     raw.extend(bytes(sector_size))
