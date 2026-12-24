@@ -136,6 +136,29 @@ def test_header_difat_entries_cover_declared_header_fat_sectors():
     assert info["header_difat_fat_reference_count"] == 1
 
 
+
+def test_header_difat_rejects_duplicate_and_reserved_fat_sector_ids():
+    duplicate = bytearray(_cfb_header())
+    struct.pack_into("<I", duplicate, 44, 2)
+    struct.pack_into("<II", duplicate, 76, 7, 7)
+    with pytest.raises(CfbError, match="duplicate FAT-sector"):
+        inspect_cfb_header(bytes(duplicate))
+
+    reserved = bytearray(_cfb_header())
+    struct.pack_into("<I", reserved, 44, 1)
+    struct.pack_into("<I", reserved, 76, 0xFFFFFFFD)
+    with pytest.raises(CfbError, match="reserved FAT-sector"):
+        inspect_cfb_header(bytes(reserved))
+
+
+def test_header_difat_count_must_cover_fat_references_beyond_header_capacity():
+    raw = bytearray(_cfb_header())
+    struct.pack_into("<I", raw, 44, 110)
+    struct.pack_into("<109I", raw, 76, *range(109))
+    with pytest.raises(CfbError, match="DIFAT sector count is too small"):
+        inspect_cfb_header(bytes(raw))
+
+
 def test_catalog_exposes_header_warnings_without_discarding_source_bytes(monkeypatch):
     raw = bytearray(_cfb_header())
     struct.pack_into("<H", raw, 24, 0x0033)
