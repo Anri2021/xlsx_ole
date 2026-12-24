@@ -279,6 +279,190 @@ def _chain_file_offsets(
     return tuple(offsets), mapping_status
 
 
+def _audit_allocation_ownership(
+    records: list[CfbDirectoryEntry],
+    compound: Any,
+    container_info: dict[str, Any],
+    fat: Any,
+) -> tuple[list[CfbDirectoryEntry], dict[str, Any]]:
+    """Detect overlapping FAT/MiniFAT allocations, including internal streams."""
+    if fat is None:
+        return records, {
+            "sector_chain_ownership_audit_available": False,
+            "sector_chain_ownership_audit_complete": False,
+            "sector_chain_overlap_anomaly_count": 0,
+            "sector_chain_overlap_anomalies": [],
+            "sector_chain_system_chain_count": 0,
+            "sector_chain_system_chain_anomalies": [],
+            "sector_chain_reserved_sector_anomaly_count": 0,
+            "sector_chain_reserved_sector_anomalies": [],
+            "fat_reserved_sector_count": 0,
+            "difat_reserved_sector_count": 0,
+        }
+
+    owners_by_unit: dict[tuple[str, int], list[dict[str, Any]]] = {}
+
+    def register(kind: str, chain: tuple[int, ...], owner: dict[str, Any]) -> None:
+        for sector_id in chain:
+            owners_by_unit.setdefault((kind, sector_id), []).append(owner)
+
+    for item in records:
+        if item.sector_chain_kind is None:
+            continue
+        register(item.sector_chain_kind, item.sector_chain, {
+            "owner_type": "directory_entry",
+            "directory_id": item.directory_id,
+            "path": list(item.path) if item.path is not None else None,
+        })
+
+    sector_size = int(container_info.get("sector_size", 0))
+    system_anomalies: list[dict[str, Any]] = []
+    system_chain_count = 0
+    system_metadata_complete = True
+
+    directory_fp = getattr(compound, "directory_fp", None)
+    directory_size = getattr(directory_fp, "size", None)
+    first_dir_sector = getattr(compound, "first_dir_sector", None)
+    if isinstance(first_dir_sector, int) and isinstance(directory_size, int) and directory_size >= 0:
+        directory_chain, expected, status = _walk_sector_chain(
+            first_dir_sector, directory_size, fat, sector_size
+        )
+        register("fat", directory_chain, {
+            "owner_type": "directory_stream",
+            "directory_id": None,
+            "path": None,
+        })
+        system_chain_count += 1
+        if status not in ("complete", "empty"):
+            system_anomalies.append({
+                "owner_type": "directory_stream",
+                "chain_status": status,
+                "allocated_count": len(directory_chain),
+                "expected_count": expected,
+            })
+    else:
+        system_metadata_complete = False
+
+    mini_fat_sector_count = int(container_info.get("mini_fat_sector_count", 0))
+    if mini_fat_sector_count:
+        first_mini_fat_sector = getattr(
+            compound, "minifatsect",
+            getattr(compound, "first_mini_fat_sector", None),
+        )
+        if isinstance(first_mini_fat_sector, int):
+            mini_fat_size = mini_fat_sector_count * sector_size
+            mini_fat_chain, expected, status = _walk_sector_chain(
+                first_mini_fat_sector, mini_fat_size, fat, sector_size
+            )
+            register("fat", mini_fat_chain, {
+                "owner_type": "mini_fat_table",
+                "directory_id": None,
+                "path": None,
+            })
+            system_chain_count += 1
+            if status not in ("complete", "empty"):
+                system_anomalies.append({
+                    "owner_type": "mini_fat_table",
+                    "chain_status": status,
+                    "allocated_count": len(mini_fat_chain),
+                    "expected_count": expected,
+                })
+        else:
+            system_metadata_complete = False
+
+    overlap_anomalies: list[dict[str, Any]] = []
+    overlap_errors: dict[int, list[str]] = {
+        item.directory_id: [] for item in records
+    }
+    for (kind, sector_id), owners in owners_by_unit.items():
+        if len(owners) < 2:
+            continue
+        system_owner_present = any(
+            owner["owner_type"] != "directory_entry" for owner in owners
+        )
+        code = (
+            "overlap_with_system_chain"
+            if system_owner_present else "shared_data_sector"
+        )
+        overlap_anomalies.append({
+            "code": code,
+            "chain_kind": kind,
+            "sector_id": sector_id,
+            "owners": owners,
+        })
+        for owner in owners:
+            directory_id = owner.get("directory_id")
+            if directory_id is not None:
+                overlap_errors[directory_id].append(
+                    "{}:{}:{}".format(kind, sector_id, code)
+                )
+
+    fat_sector_ids = {
+        index for index, value in enumerate(fat)
+        if (int(value) & 0xFFFFFFFF) == _FATSECT
+    }
+    difat_sector_ids = {
+        index for index, value in enumerate(fat)
+        if (int(value) & 0xFFFFFFFF) == _DIFSECT
+    }
+    reserved_anomalies: list[dict[str, Any]] = []
+    for item in records:
+        if item.sector_chain_kind != "fat":
+            continue
+        for sector_id in item.sector_chain:
+            if sector_id in fat_sector_ids:
+                reserved_anomalies.append({
+                    "code": "data_chain_references_fat_sector",
+                    "directory_id": item.directory_id,
+                    "sector_id": sector_id,
+                    "path": list(item.path) if item.path is not None else None,
+                })
+            elif sector_id in difat_sector_ids:
+                reserved_anomalies.append({
+                    "code": "data_chain_references_difat_sector",
+                    "directory_id": item.directory_id,
+                    "sector_id": sector_id,
+                    "path": list(item.path) if item.path is not None else None,
+                })
+
+    enriched = [
+        replace(
+            item,
+            sector_chain_overlap_errors=tuple(
+                overlap_errors.get(item.directory_id, ())
+            ),
+        )
+        for item in records
+    ]
+    all_record_chains_complete = all(
+        item.sector_chain_status in ("complete", "empty")
+        and item.sector_chain_mapping_status in ("mapped", "not_applicable")
+        for item in records if item.sector_chain_kind is not None
+    )
+    ownership_complete = (
+        system_metadata_complete
+        and not system_anomalies
+        and all_record_chains_complete
+        and not overlap_anomalies
+        and not reserved_anomalies
+    )
+    all_anomalies = system_anomalies + overlap_anomalies + reserved_anomalies
+    return enriched, {
+        "sector_chain_ownership_audit_available": True,
+        "sector_chain_ownership_audit_complete": ownership_complete,
+        "sector_chain_overlap_anomaly_count": len(overlap_anomalies),
+        "sector_chain_overlap_anomalies": overlap_anomalies,
+        "sector_chain_system_chain_count": system_chain_count,
+        "sector_chain_system_chain_anomalies": system_anomalies,
+        "sector_chain_reserved_sector_anomaly_count": len(reserved_anomalies),
+        "sector_chain_reserved_sector_anomalies": reserved_anomalies,
+        "fat_reserved_sector_count": len(fat_sector_ids),
+        "difat_reserved_sector_count": len(difat_sector_ids),
+        "sector_chain_ownership_anomalies": all_anomalies,
+        "sector_chain_ownership_anomaly_count": len(all_anomalies),
+    }
+
+
 def _attach_sector_chains(
     records: list[CfbDirectoryEntry],
     compound: Any,
@@ -350,6 +534,9 @@ def _attach_sector_chains(
             sector_chain_mapping_status=mapping_status,
         ))
 
+    enriched, ownership_stats = _audit_allocation_ownership(
+        enriched, compound, container_info, fat
+    )
     applicable = [item for item in enriched if item.sector_chain_kind is not None]
     anomalies = []
     for item in applicable:
@@ -367,15 +554,25 @@ def _attach_sector_chains(
         not any(item.sector_chain_kind == "minifat" for item in applicable)
         or mini_fat is not None
     )
+    combined_anomalies = anomalies + ownership_stats.get(
+        "sector_chain_ownership_anomalies", []
+    )
     stats = {
         "sector_chain_catalog_available": fat is not None,
-        "sector_chain_catalog_complete": required_tables_available and not anomalies,
+        "sector_chain_catalog_complete": (
+            required_tables_available
+            and not combined_anomalies
+            and bool(ownership_stats.get("sector_chain_ownership_audit_complete"))
+        ),
         "sector_chain_entry_count": len(applicable),
         "sector_chain_complete_count": sum(
             1 for item in applicable if item.sector_chain_status in ("complete", "empty")
         ),
-        "sector_chain_anomaly_count": len(anomalies),
-        "sector_chain_anomalies": anomalies,
+        "sector_chain_anomaly_count": len(combined_anomalies),
+        "sector_chain_anomalies": anomalies + ownership_stats.get(
+            "sector_chain_ownership_anomalies", []
+        ),
+        **ownership_stats,
         "fat_chain_count": sum(1 for item in applicable if item.sector_chain_kind == "fat"),
         "mini_fat_chain_count": sum(1 for item in applicable if item.sector_chain_kind == "minifat"),
         "mini_fat_load_error": mini_fat_load_error,
