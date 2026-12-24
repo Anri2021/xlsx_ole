@@ -419,8 +419,31 @@ def _validate_directory_record_semantics(
 
     for item in records:
         if item.entry_type == 0:
-            # Unallocated entries are retained byte-for-byte; fields other than
-            # Object Type are not interpreted as active object metadata.
+            # MS-CFB requires an unallocated record to be zero-filled except
+            # for its three NOSTREAM pointers. The raw 128 bytes are retained.
+            invalid_fields = []
+            if any(item.raw_name):
+                invalid_fields.append("name")
+            if item.name_length != 0:
+                invalid_fields.append("name_length")
+            if item.color != 0:
+                invalid_fields.append("color")
+            if item.clsid is not None:
+                invalid_fields.append("clsid")
+            if item.state_bits != 0:
+                invalid_fields.append("state_bits")
+            if item.created_filetime is not None or item.modified_filetime is not None:
+                invalid_fields.append("timestamps")
+            if item.start_sector != 0:
+                invalid_fields.append("start_sector")
+            if item.stream_size_low != 0 or item.stream_size_high != 0:
+                invalid_fields.append("stream_size")
+            if (item.left_sibling_id is not None or
+                    item.right_sibling_id is not None or
+                    item.child_id is not None):
+                invalid_fields.append("pointers")
+            for field in invalid_fields:
+                add(item, field, "nonzero_field_in_unallocated_entry")
             continue
 
         if item.entry_type not in (1, 2, 5):
@@ -885,8 +908,13 @@ def _read_directory_entries(compound: Any, container_info: dict[str, Any],
                 pass
 
     complete_records = len(raw_directory) // _DIRECTORY_ENTRY_SIZE
-    path_index_available = getattr(compound, "root", None) is not None
-    path_by_id = _directory_path_index(compound)
+    root_object = getattr(compound, "root", None)
+    path_index_available = (
+        root_object is not None
+        and isinstance(getattr(root_object, "sid", None), int)
+        and hasattr(root_object, "kids")
+    )
+    path_by_id = _directory_path_index(compound) if path_index_available else {}
     records: list[CfbDirectoryEntry] = []
     parse_errors: list[str] = []
     major_version = int(container_info.get("major_version", 3))
