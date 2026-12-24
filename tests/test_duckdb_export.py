@@ -173,14 +173,19 @@ def _append_orphan_fat_sector(cfb_bytes):
         pytest.skip("fixture FAT does not have room for an extra orphan sector")
     with olefile.OleFileIO(__import__("io").BytesIO(cfb_bytes)) as compound:
         fat = compound.fat
-        if orphan_sector_id >= len(fat) or (int(fat[orphan_sector_id]) & 0xFFFFFFFF) != 0xFFFFFFFF:
-            pytest.skip("fixture FAT does not have an unused slot for an orphan sector")
+        if orphan_sector_id >= len(fat):
+            pytest.skip("fixture FAT does not cover the next physical sector")
+        if (int(fat[orphan_sector_id]) & 0xFFFFFFFF) in (0xFFFFFFFD, 0xFFFFFFFC):
+            pytest.skip("next physical sector is reserved as FAT or DIFAT")
     raw.extend(bytes(sector_size))
     fat_sector_id = fat_sector_ids[fat_sector_index]
     fat_entry_offset = (
         (fat_sector_id + 1) * sector_size
         + (orphan_sector_id % (sector_size // 4)) * 4
     )
+    # The slot represented a sector beyond EOF before the append. Its old
+    # marker is not an active allocation; make the newly present sector an
+    # unowned one-sector chain.
     struct.pack_into("<I", raw, fat_entry_offset, 0xFFFFFFFE)
     return bytes(raw), orphan_sector_id
 
