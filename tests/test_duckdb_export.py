@@ -89,6 +89,7 @@ def test_xlsx_to_duckdb_keeps_typed_values_and_ole_list(tmp_path):
     assert report.directory_entry_count == 0
     assert report.sector_chain_anomaly_count == 0
     assert report.sector_chain_overlap_anomaly_count == 0
+    assert report.sector_chain_overallocated_count == 0
     assert report.directory_link_anomaly_count == 0
     assert report.directory_tree_anomaly_count == 0
     assert report.directory_record_validation_anomaly_count == 0
@@ -171,6 +172,7 @@ def test_xlsx_to_duckdb_persists_physical_cfb_directory_and_sector_chains(tmp_pa
     assert report.directory_tree_anomaly_count == 0
     assert report.directory_record_validation_anomaly_count == 0
     assert report.sector_chain_overlap_anomaly_count == 0
+    assert report.sector_chain_overallocated_count == 0
 
     connection = duckdb.connect(str(destination), read_only=True)
     try:
