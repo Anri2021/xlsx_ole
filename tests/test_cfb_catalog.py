@@ -89,6 +89,19 @@ def _cfb_header():
 
 
 
+
+def test_cfb_file_length_must_be_aligned_to_sector_size_for_v3_and_v4():
+    v3 = _cfb_header()
+    assert inspect_cfb_header(v3)["file_size_bytes"] == len(v3)
+    with pytest.raises(CfbError, match="not sector-aligned"):
+        inspect_cfb_header(v3 + b"\x00")
+
+    v4 = _cfb_v4_header()
+    assert inspect_cfb_header(v4)["file_size_bytes"] == len(v4)
+    with pytest.raises(CfbError, match="not sector-aligned"):
+        inspect_cfb_header(v4 + bytes(4096)[:1])
+
+
 def test_header_clsid_must_be_null():
     raw = bytearray(_cfb_header())
     raw[8] = 1
@@ -187,6 +200,17 @@ def test_parse_ole_preserves_original_bytes_when_header_validation_fails():
     assert result.errors == ["CFB header CLSID must be CLSID_NULL"]
     assert result.streams == []
     assert result.directory_entries == []
+
+
+
+def test_parse_ole_preserves_bytes_when_final_cfb_sector_is_truncated():
+    raw = _cfb_header() + b"\x00"
+
+    result = parse_ole(raw)
+
+    assert result.status == "invalid_ole"
+    assert result.raw_blob == raw
+    assert "not sector-aligned" in result.errors[0]
 
 
 def test_generic_catalog_lists_all_streams_and_storages_without_format_parsers(monkeypatch):
