@@ -398,7 +398,7 @@ class _FakeOleFileWithCorruptFreeEntry(_FakeOleFileWithDirectory):
         self.directory_fp = _DirectoryStream(bytes(raw))
 
 
-def test_unallocated_directory_entry_fields_are_preserved_but_not_interpreted(monkeypatch):
+def test_unallocated_directory_entry_must_be_zero_filled_except_pointers(monkeypatch):
     module = types.ModuleType("olefile")
     module.OleFileIO = _FakeOleFileWithCorruptFreeEntry
     monkeypatch.setitem(sys.modules, "olefile", module)
@@ -408,9 +408,68 @@ def test_unallocated_directory_entry_fields_are_preserved_but_not_interpreted(mo
 
     assert free_entry.entry_type_name == "empty"
     assert free_entry.color_name == "black"
-    assert free_entry.validation_errors == ()
+    assert "color:nonzero_field_in_unallocated_entry" in free_entry.validation_errors
+    assert catalog.metadata["directory_record_semantically_valid"] is False
+\n\n
+class _FakeOleFileWithValidStorageTimes(_FakeOleFileWithDirectory):
+    def __init__(self, stream):
+        super().__init__(stream)
+        raw = bytearray(self.directory_fp.getvalue())
+        struct.pack_into("<Q", raw, 0 * 128 + 108, 123456)
+        struct.pack_into("<Q", raw, 1 * 128 + 100, 234567)
+        struct.pack_into("<Q", raw, 1 * 128 + 108, 345678)
+        self.directory_fp = _DirectoryStream(bytes(raw))
+
+
+def test_storage_and_root_metadata_fields_are_meaningful(monkeypatch):
+    module = types.ModuleType("olefile")
+    module.OleFileIO = _FakeOleFileWithValidStorageTimes
+    monkeypatch.setitem(sys.modules, "olefile", module)
+
+    catalog = read_cfb_catalog(_cfb_header())
+    by_id = {item.directory_id: item for item in catalog.directory_entries}
+
+    assert by_id[0].modified_filetime == 123456
+    assert by_id[1].created_filetime == 234567
+    assert by_id[1].modified_filetime == 345678
+    assert catalog.metadata["directory_record_validation_anomaly_count"] == 0
     assert catalog.metadata["directory_record_semantically_valid"] is True
-\n\ndef test_directory_inventory_limit_marks_catalog_as_truncated(monkeypatch):
+
+
+def _cfb_v4_header():
+    raw = bytearray(512)
+    raw[:8] = CFB_MAGIC
+    struct.pack_into("<HH", raw, 24, 0x003E, 4)
+    struct.pack_into("<H", raw, 28, 0xFFFE)
+    struct.pack_into("<HH", raw, 30, 12, 6)
+    struct.pack_into("<I", raw, 40, 1)
+    struct.pack_into("<I", raw, 56, 4096)
+    return bytes(raw)
+
+
+def test_v4_stream_size_uses_full_64_bit_value(monkeypatch):
+    class _FakeV4(_FakeOleFileWithDirectory):
+        def __init__(self, stream):
+            super().__init__(stream)
+            raw = bytearray(self.directory_fp.getvalue())
+            struct.pack_into("<I", raw, 2 * 128 + 120, 0x12345678)
+            struct.pack_into("<I", raw, 2 * 128 + 124, 1)
+            self.directory_fp = _DirectoryStream(bytes(raw))
+
+    module = types.ModuleType("olefile")
+    module.OleFileIO = _FakeV4
+    monkeypatch.setitem(sys.modules, "olefile", module)
+
+    catalog = read_cfb_catalog(_cfb_v4_header())
+    stream = next(item for item in catalog.directory_entries if item.directory_id == 2)
+
+    assert stream.stream_size_low == 0x12345678
+    assert stream.stream_size_high == 1
+    assert stream.stream_size == 0x112345678
+    assert catalog.container_info["major_version"] == 4
+
+
+def test_directory_inventory_limit_marks_catalog_as_truncated(monkeypatch):
     module = types.ModuleType("olefile")
     module.OleFileIO = _FakeOleFileWithDirectory
     monkeypatch.setitem(sys.modules, "olefile", module)
