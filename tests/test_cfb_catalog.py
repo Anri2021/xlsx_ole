@@ -267,8 +267,10 @@ class _FakeOleFileWithDirectory(_FakeOleFile):
         unlinked = _TreeEntry(3, "Meta", 2)
         storage = _TreeEntry(1, "Vendor", 1, [unlinked, leaf])
         self.root = _TreeEntry(0, "Root Entry", 5, [storage])
-        self.fat = [0xFFFFFFFE] * 32
-        self.minifat = [0xFFFFFFFE] * 32
+        self.fat = [0xFFFFFFFF] * 32
+        self.fat[10] = 0xFFFFFFFE  # Root MiniStream's FAT sector.
+        self.minifat = [0xFFFFFFFF] * 32
+        self.minifat[7] = 0xFFFFFFFE
         self.minifat[9] = 9  # deliberate MiniFAT cycle in a linked stream
         self.directory_fp = _DirectoryStream(b"".join([
             _directory_record("Root Entry", 5, child_id=1, start_sector=10, size=512),
@@ -352,9 +354,10 @@ def test_minifat_sector_ownership_audit_detects_two_streams_sharing_same_mini_se
 class _FakeOleFileWithOverlappingFatSectors(_FakeOleFileWithDirectory):
     def __init__(self, stream):
         super().__init__(stream)
-        self.fat = [0xFFFFFFFE] * 48
+        self.fat = [0xFFFFFFFF] * 48
         for sector_id in range(7, 14):
             self.fat[sector_id] = sector_id + 1
+        self.fat[14] = 0xFFFFFFFE
         self.fat[20] = 0xFFFFFFFE
         self.fat[30] = 31
         self.fat[31] = 0xFFFFFFFE
