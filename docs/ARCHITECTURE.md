@@ -107,4 +107,4 @@ No adapter executes file content, VBA, MSI CustomActions or embedded application
 
 ## Validation and fuzz coverage
 
-GitHub Actions runs the test suite on Python 3.10–3.13, compiles the package, builds source and wheel distributions, installs the wheel, and smoke-tests the public API. The test extra includes Hypothesis property tests over arbitrary CFB headers, malformed 128-byte Directory records, and random FAT/MiniFAT pointer tables. Generated inputs verify bounded termination, explicit truncation/anomaly states, and the absence of low-level parser exceptions escaping the CFB API.
+GitHub Actions runs the test suite on Python 3.10–3.15, compiles the package, builds source and wheel distributions, installs the wheel, and smoke-tests the public API. The workflow uses current v7 releases of actions/checkout and actions/setup-python. The test extra includes Hypothesis property tests over arbitrary CFB headers, malformed 128-byte Directory records, and random FAT/MiniFAT pointer tables. Generated inputs verify bounded termination, explicit truncation/anomaly states, and the absence of low-level parser exceptions escaping the CFB API.
