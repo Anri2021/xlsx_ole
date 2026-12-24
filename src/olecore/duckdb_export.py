@@ -25,6 +25,7 @@ class ConversionReport:
     directory_link_anomaly_count: int = 0
     directory_tree_anomaly_count: int = 0
     directory_record_validation_anomaly_count: int = 0
+    sector_chain_overlap_anomaly_count: int = 0
 
 
 def _quote_identifier(value: str) -> str:
@@ -196,7 +197,7 @@ def convert_xlsx_to_duckdb(
                 modified_filetime UBIGINT, start_sector UBIGINT, stream_size UBIGINT,
                 stream_size_low UBIGINT, stream_size_high UBIGINT,
                 is_referenced BOOLEAN, parse_error VARCHAR, link_errors_json VARCHAR, validation_errors_json VARCHAR,
-                is_mini_stream BOOLEAN, sector_chain_kind VARCHAR,
+                sector_chain_overlap_errors_json VARCHAR, is_mini_stream BOOLEAN, sector_chain_kind VARCHAR,
                 sector_chain_json VARCHAR, sector_chain_expected_count BIGINT,
                 sector_chain_file_offsets_json VARCHAR, sector_chain_status VARCHAR,
                 sector_chain_mapping_status VARCHAR
@@ -241,7 +242,8 @@ def convert_xlsx_to_duckdb(
         directory_link_anomaly_count = 0
         directory_tree_anomaly_count = 0
         directory_record_validation_anomaly_count = 0
-        directory_insert = "INSERT INTO _internal.ole_directory_entries VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
+        sector_chain_overlap_anomaly_count = 0
+        directory_insert = "INSERT INTO _internal.ole_directory_entries VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
         stream_insert = "INSERT INTO _internal.ole_streams VALUES (?,?,?,?,?,?,?,?,?,?,?,?)"
         storage_insert = "INSERT INTO _internal.ole_storages VALUES (?,?,?,?,?,?,?)"
         decoded_insert = "INSERT INTO _internal.ole_decoded_formats VALUES (?,?,?,?,?,?,?,?,?,?,?)"
@@ -286,13 +288,14 @@ def convert_xlsx_to_duckdb(
                         entry.stream_size_low, entry.stream_size_high,
                         entry.is_referenced, entry.parse_error,
                         json.dumps(entry.link_errors), json.dumps(entry.validation_errors),
-                        entry.is_mini_stream, entry.sector_chain_kind,
+                        json.dumps(entry.sector_chain_overlap_errors), entry.is_mini_stream, entry.sector_chain_kind,
                         json.dumps(entry.sector_chain), entry.sector_chain_expected_count,
                         json.dumps(entry.sector_chain_file_offsets), entry.sector_chain_status,
                         entry.sector_chain_mapping_status,
                     ],
                 )
             sector_chain_anomaly_count += int(parsed.metadata.get("sector_chain_anomaly_count", 0))
+            sector_chain_overlap_anomaly_count += int(parsed.metadata.get("sector_chain_overlap_anomaly_count", 0))
             directory_link_anomaly_count += int(parsed.metadata.get("directory_link_anomaly_count", 0))
             directory_tree_anomaly_count += int(parsed.metadata.get("directory_tree_anomaly_count", 0))
             directory_record_validation_anomaly_count += int(parsed.metadata.get("directory_record_validation_anomaly_count", 0))
@@ -479,6 +482,7 @@ def convert_xlsx_to_duckdb(
             directory_link_anomaly_count=directory_link_anomaly_count,
             directory_tree_anomaly_count=directory_tree_anomaly_count,
             directory_record_validation_anomaly_count=directory_record_validation_anomaly_count,
+            sector_chain_overlap_anomaly_count=sector_chain_overlap_anomaly_count,
         )
     finally:
         connection.close()
