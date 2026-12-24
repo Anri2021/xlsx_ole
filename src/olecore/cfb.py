@@ -437,7 +437,7 @@ def _audit_allocation_ownership(
         for item in records
     ]
     all_record_chains_complete = all(
-        item.sector_chain_status in ("complete", "empty")
+        item.sector_chain_status in ("complete", "empty", "chain_longer_than_declared")
         and item.sector_chain_mapping_status in ("mapped", "not_applicable")
         for item in records if item.sector_chain_kind is not None
     )
@@ -541,8 +541,11 @@ def _attach_sector_chains(
     )
     applicable = [item for item in enriched if item.sector_chain_kind is not None]
     anomalies = []
+    acceptable_chain_statuses = (
+        "complete", "empty", "chain_longer_than_declared"
+    )
     for item in applicable:
-        if item.sector_chain_status not in ("complete", "empty") or item.sector_chain_mapping_status not in ("mapped", "not_applicable"):
+        if item.sector_chain_status not in acceptable_chain_statuses or item.sector_chain_mapping_status not in ("mapped", "not_applicable"):
             anomalies.append({
                 "directory_id": item.directory_id,
                 "path": list(item.path) if item.path is not None else None,
@@ -568,7 +571,11 @@ def _attach_sector_chains(
         ),
         "sector_chain_entry_count": len(applicable),
         "sector_chain_complete_count": sum(
-            1 for item in applicable if item.sector_chain_status in ("complete", "empty")
+            1 for item in applicable if item.sector_chain_status in acceptable_chain_statuses
+        ),
+        "sector_chain_overallocated_count": sum(
+            1 for item in applicable
+            if item.sector_chain_status == "chain_longer_than_declared"
         ),
         "sector_chain_anomaly_count": len(combined_anomalies),
         "sector_chain_anomalies": anomalies + ownership_stats.get(
@@ -1051,6 +1058,7 @@ def _read_directory_entries(compound: Any, container_info: dict[str, Any],
             "sector_chain_catalog_complete": False,
             "sector_chain_entry_count": 0,
             "sector_chain_complete_count": 0,
+            "sector_chain_overallocated_count": 0,
             "sector_chain_anomaly_count": 0,
             "sector_chain_anomalies": [],
             "sector_chain_overlap_anomaly_count": 0,
