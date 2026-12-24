@@ -434,13 +434,24 @@ def _audit_allocation_ownership(
             "path": None,
         })
         system_chain_count += 1
-        if status not in ("complete", "empty"):
+        if status not in ("complete", "empty", "chain_longer_than_declared"):
             system_anomalies.append({
                 "owner_type": "directory_stream",
                 "chain_status": status,
                 "allocated_count": len(directory_chain),
                 "expected_count": expected,
             })
+        if int(container_info.get("major_version", 3)) == 4:
+            declared_directory_sectors = int(
+                container_info.get("directory_sector_count", 0)
+            )
+            if len(directory_chain) != declared_directory_sectors:
+                system_anomalies.append({
+                    "owner_type": "directory_stream",
+                    "code": "v4_directory_sector_count_mismatch",
+                    "declared_count": declared_directory_sectors,
+                    "observed_count": len(directory_chain),
+                })
     else:
         system_metadata_complete = False
 
