@@ -202,6 +202,17 @@ def test_parse_ole_preserves_original_bytes_when_header_validation_fails():
     assert result.directory_entries == []
 
 
+
+def test_parse_ole_preserves_bytes_when_final_cfb_sector_is_truncated():
+    raw = _cfb_header() + b"\\x00"
+
+    result = parse_ole(raw)
+
+    assert result.status == "invalid_ole"
+    assert result.raw_blob == raw
+    assert "not sector-aligned" in result.errors[0]
+
+
 def test_generic_catalog_lists_all_streams_and_storages_without_format_parsers(monkeypatch):
     _install_fake_olefile(monkeypatch)
     catalog = read_cfb_catalog(_cfb_header())
