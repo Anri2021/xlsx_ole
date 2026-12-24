@@ -79,7 +79,11 @@ def _cfb_header():
     struct.pack_into("<H", raw, 28, 0xFFFE)
     struct.pack_into("<HH", raw, 30, 9, 6)
     struct.pack_into("<I", raw, 40, 0)
+    struct.pack_into("<I", raw, 48, 0)
     struct.pack_into("<I", raw, 56, 4096)
+    struct.pack_into("<II", raw, 60, 0xFFFFFFFE, 0)
+    struct.pack_into("<II", raw, 68, 0xFFFFFFFE, 0)
+    struct.pack_into("<109I", raw, 76, *([0xFFFFFFFF] * 109))
     return bytes(raw)
 
 
@@ -615,13 +619,17 @@ def test_storage_and_root_metadata_fields_are_meaningful(monkeypatch):
 
 
 def _cfb_v4_header():
-    raw = bytearray(512)
+    raw = bytearray(4096)
     raw[:8] = CFB_MAGIC
     struct.pack_into("<HH", raw, 24, 0x003E, 4)
     struct.pack_into("<H", raw, 28, 0xFFFE)
     struct.pack_into("<HH", raw, 30, 12, 6)
     struct.pack_into("<I", raw, 40, 1)
+    struct.pack_into("<I", raw, 48, 0)
     struct.pack_into("<I", raw, 56, 4096)
+    struct.pack_into("<II", raw, 60, 0xFFFFFFFE, 0)
+    struct.pack_into("<II", raw, 68, 0xFFFFFFFE, 0)
+    struct.pack_into("<109I", raw, 76, *([0xFFFFFFFF] * 109))
     return bytes(raw)
 
 
