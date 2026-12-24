@@ -194,5 +194,6 @@ def test_xlsx_to_duckdb_persists_physical_cfb_directory_and_sector_chains(tmp_pa
         assert any(row[2] == "Vendor/Tiny" and row[4] == "complete" for row in rows)
         assert any(row[3] == "fat" and row[4] == "complete" for row in rows)
         assert all(row[5] == "[]" and row[6] == "[]" and row[7] == "[]" for row in rows)
+        assert connection.execute("SELECT count(*) FROM _internal.ole_allocation_anomalies").fetchone()[0] == 0
     finally:
         connection.close()
