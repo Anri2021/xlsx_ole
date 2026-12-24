@@ -297,6 +297,22 @@ def test_fat_sector_ownership_audit_detects_shared_sectors_and_tracks_system_cha
     assert catalog.metadata["sector_chain_ownership_audit_complete"] is False
 
 
+def test_allocation_table_sector_counts_match_the_cfb_header(monkeypatch):
+    module = types.ModuleType("olefile")
+    module.OleFileIO = _FakeOleFileWithDirectory
+    monkeypatch.setitem(sys.modules, "olefile", module)
+
+    header = bytearray(_cfb_header())
+    struct.pack_into("<I", header, 44, 1)  # Declare one FAT sector; fixture has none.
+    catalog = read_cfb_catalog(bytes(header) + bytes(12 * 512))
+
+    assert catalog.metadata["fat_sector_count_declared"] == 1
+    assert catalog.metadata["fat_sector_count_observed"] == 0
+    assert catalog.metadata["sector_chain_allocation_table_anomaly_count"] == 1
+    assert catalog.metadata["sector_chain_allocation_table_anomalies"][0]["code"] == "fat_sector_count_mismatch"
+    assert catalog.metadata["sector_chain_ownership_audit_complete"] is False
+
+
 def test_directory_inventory_includes_directory_ids_links_and_orphan_entries(monkeypatch):
     module = types.ModuleType("olefile")
     module.OleFileIO = _FakeOleFileWithDirectory
