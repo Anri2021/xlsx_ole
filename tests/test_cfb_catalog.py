@@ -191,6 +191,182 @@ def _directory_record(name, entry_type, *, left_id=0xFFFFFFFF,
     )
 
 
+
+
+class _FakeOleFileWithOverallocatedMiniChain(_FakeOleFileWithDirectory):
+    def __init__(self, stream):
+        super().__init__(stream)
+        self.minifat[7] = 8
+        self.minifat[8] = 0xFFFFFFFE
+        raw = bytearray(self.directory_fp.getvalue())
+        struct.pack_into("<I", raw, 4 * 128 + 116, 0xFFFFFFFE)
+        struct.pack_into("<I", raw, 4 * 128 + 120, 0)
+        self.directory_fp = _DirectoryStream(bytes(raw))
+
+
+def test_overallocated_stream_chain_is_reported_but_not_treated_as_invalid(monkeypatch):
+    module = types.ModuleType("olefile")
+    module.OleFileIO = _FakeOleFileWithOverallocatedMiniChain
+    monkeypatch.setitem(sys.modules, "olefile", module)
+
+    catalog = read_cfb_catalog(_cfb_header() + bytes(12 * 512))
+    stream = next(item for item in catalog.directory_entries if item.directory_id == 2)
+
+    assert stream.sector_chain == (7, 8)
+    assert stream.sector_chain_expected_count == 1
+    assert stream.sector_chain_status == "chain_longer_than_declared"
+    assert catalog.metadata["sector_chain_overallocated_count"] == 1
+    assert catalog.metadata["sector_chain_anomaly_count"] == 2
+
+
+class _FakeOleFileWithOverlappingMiniSectors(_FakeOleFileWithDirectory):
+    def __init__(self, stream):
+        super().__init__(stream)
+        raw = bytearray(self.directory_fp.getvalue())
+        struct.pack_into("<I", raw, 3 * 128 + 116, 7)
+        self.directory_fp = _DirectoryStream(bytes(raw))
+
+
+def test_minifat_sector_ownership_audit_detects_two_streams_sharing_same_mini_sector(monkeypatch):
+    module = types.ModuleType("olefile")
+    module.OleFileIO = _FakeOleFileWithOverlappingMiniSectors
+    monkeypatch.setitem(sys.modules, "olefile", module)
+
+    catalog = read_cfb_catalog(_cfb_header() + bytes(32 * 512))
+    by_id = {item.directory_id: item for item in catalog.directory_entries}
+
+    assert catalog.metadata["sector_chain_overlap_anomaly_count"] == 1
+    assert catalog.metadata["sector_chain_overlap_anomalies"][0]["chain_kind"] == "minifat"
+    assert catalog.metadata["sector_chain_overlap_anomalies"][0]["sector_id"] == 7
+    assert by_id[2].sector_chain_overlap_errors == ("minifat:7:shared_data_sector",)
+    assert by_id[3].sector_chain_overlap_errors == ("minifat:7:shared_data_sector",)
+    assert catalog.metadata["sector_chain_ownership_audit_complete"] is False
+
+
+class _FakeOleFileWithOverlappingFatSectors(_FakeOleFileWithDirectory):
+    def __init__(self, stream):
+        super().__init__(stream)
+        self.fat = [0xFFFFFFFE] * 48
+        for sector_id in range(7, 14):
+            self.fat[sector_id] = sector_id + 1
+        self.fat[20] = 0xFFFFFFFE
+        self.fat[30] = 31
+        self.fat[31] = 0xFFFFFFFE
+        self.fat[32] = 0xFFFFFFFE
+        self.first_dir_sector = 30
+        self.first_mini_fat_sector = 32
+        self.minifatsect = 32
+        self.num_mini_fat_sectors = 1
+
+        raw = bytearray(self.directory_fp.getvalue())
+        struct.pack_into("<I", raw, 0 * 128 + 116, 20)
+        struct.pack_into("<I", raw, 2 * 128 + 116, 7)
+        struct.pack_into("<I", raw, 2 * 128 + 120, 4096)
+        struct.pack_into("<I", raw, 3 * 128 + 116, 7)
+        struct.pack_into("<I", raw, 3 * 128 + 120, 4096)
+        struct.pack_into("<I", raw, 4 * 128 + 116, 0xFFFFFFFE)
+        struct.pack_into("<I", raw, 4 * 128 + 120, 0)
+        self.directory_fp = _DirectoryStream(bytes(raw))
+
+
+def test_fat_sector_ownership_audit_detects_shared_sectors_and_tracks_system_chains(monkeypatch):
+    module = types.ModuleType("olefile")
+    module.OleFileIO = _FakeOleFileWithOverlappingFatSectors
+    monkeypatch.setitem(sys.modules, "olefile", module)
+
+    header = bytearray(_cfb_header())
+    struct.pack_into("<I", header, 48, 30)
+    struct.pack_into("<I", header, 60, 32)
+    struct.pack_into("<I", header, 64, 1)
+    catalog = read_cfb_catalog(bytes(header) + bytes(48 * 512))
+    by_id = {item.directory_id: item for item in catalog.directory_entries}
+
+    assert catalog.metadata["sector_chain_overlap_anomaly_count"] == 8
+    assert all(
+        error.endswith("shared_data_sector")
+        for error in by_id[2].sector_chain_overlap_errors
+    )
+    assert all(
+        error.endswith("shared_data_sector")
+        for error in by_id[3].sector_chain_overlap_errors
+    )
+    assert len(by_id[2].sector_chain_overlap_errors) == 8
+    assert len(by_id[3].sector_chain_overlap_errors) == 8
+    assert catalog.metadata["sector_chain_system_chain_count"] == 2
+    assert catalog.metadata["sector_chain_system_chain_anomalies"] == []
+    assert catalog.metadata["sector_chain_ownership_audit_complete"] is False
+
+
+def test_allocation_table_sector_counts_match_the_cfb_header(monkeypatch):
+    module = types.ModuleType("olefile")
+    module.OleFileIO = _FakeOleFileWithDirectory
+    monkeypatch.setitem(sys.modules, "olefile", module)
+
+    header = bytearray(_cfb_header())
+    struct.pack_into("<I", header, 44, 1)  # Declare one FAT sector; fixture has none.
+    catalog = read_cfb_catalog(bytes(header) + bytes(12 * 512))
+
+    assert catalog.metadata["fat_sector_count_declared"] == 1
+    assert catalog.metadata["fat_sector_count_observed"] == 0
+    assert catalog.metadata["sector_chain_allocation_table_anomaly_count"] == 1
+    assert catalog.metadata["sector_chain_allocation_table_anomalies"][0]["code"] == "fat_sector_count_mismatch"
+    assert catalog.metadata["sector_chain_ownership_audit_complete"] is False
+
+
+
+class _FakeOleFileWithSystemChainOverlap(_FakeOleFileWithOverlappingFatSectors):
+    def __init__(self, stream):
+        super().__init__(stream)
+        raw = bytearray(self.directory_fp.getvalue())
+        struct.pack_into("<I", raw, 2 * 128 + 116, 30)
+        struct.pack_into("<I", raw, 3 * 128 + 116, 0xFFFFFFFE)
+        struct.pack_into("<I", raw, 3 * 128 + 120, 0)
+        self.directory_fp = _DirectoryStream(bytes(raw))
+
+
+def test_stream_allocation_overlapping_directory_system_chain_is_reported(monkeypatch):
+    module = types.ModuleType("olefile")
+    module.OleFileIO = _FakeOleFileWithSystemChainOverlap
+    monkeypatch.setitem(sys.modules, "olefile", module)
+
+    header = bytearray(_cfb_header())
+    struct.pack_into("<I", header, 48, 30)
+    struct.pack_into("<I", header, 60, 32)
+    struct.pack_into("<I", header, 64, 1)
+    catalog = read_cfb_catalog(bytes(header) + bytes(48 * 512))
+    stream = next(item for item in catalog.directory_entries if item.directory_id == 2)
+
+    assert catalog.metadata["sector_chain_overlap_anomaly_count"] == 2
+    assert all(error.endswith("overlap_with_system_chain") for error in stream.sector_chain_overlap_errors)
+    assert catalog.metadata["sector_chain_overlap_anomalies"][0]["code"] == "overlap_with_system_chain"
+
+
+class _FakeOleFileWithDataReferencingFatSector(_FakeOleFileWithOverlappingFatSectors):
+    def __init__(self, stream):
+        super().__init__(stream)
+        self.fat[7] = 0xFFFFFFFD
+
+
+def test_data_chains_must_not_reference_sectors_reserved_for_fat(monkeypatch):
+    module = types.ModuleType("olefile")
+    module.OleFileIO = _FakeOleFileWithDataReferencingFatSector
+    monkeypatch.setitem(sys.modules, "olefile", module)
+
+    header = bytearray(_cfb_header())
+    struct.pack_into("<I", header, 44, 1)
+    struct.pack_into("<I", header, 48, 30)
+    struct.pack_into("<I", header, 60, 32)
+    struct.pack_into("<I", header, 64, 1)
+    catalog = read_cfb_catalog(bytes(header) + bytes(48 * 512))
+
+    assert catalog.metadata["fat_sector_count_declared"] == 1
+    assert catalog.metadata["fat_sector_count_observed"] == 1
+    assert catalog.metadata["sector_chain_reserved_sector_anomaly_count"] == 2
+    assert {
+        item["code"] for item in catalog.metadata["sector_chain_reserved_sector_anomalies"]
+    } == {"data_chain_references_fat_sector"}
+
+
 def test_directory_inventory_includes_directory_ids_links_and_orphan_entries(monkeypatch):
     module = types.ModuleType("olefile")
     module.OleFileIO = _FakeOleFileWithDirectory

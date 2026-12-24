@@ -48,6 +48,7 @@ class CfbDirectoryEntry:
     sector_chain_file_offsets: tuple[int | None, ...] = ()
     sector_chain_status: str = "not_applicable"
     sector_chain_mapping_status: str = "not_applicable"
+    sector_chain_overlap_errors: tuple[str, ...] = ()
 
 
 @dataclass
