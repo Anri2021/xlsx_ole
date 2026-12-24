@@ -122,10 +122,16 @@ def inspect_cfb_header(raw: bytes) -> dict[str, Any]:
             "minor_version_should_be_0x003E (observed 0x{:04X})".format(minor)
         )
 
+    header_fat_sector_ids = [
+        sector_id for sector_id in header_difat_entries
+        if sector_id != 0xFFFFFFFF
+    ]
+    if any(sector_id >= 0xFFFFFFFA for sector_id in header_fat_sector_ids):
+        raise CfbError("CFB header DIFAT contains a reserved FAT-sector location")
+    if len(set(header_fat_sector_ids)) != len(header_fat_sector_ids):
+        raise CfbError("CFB header DIFAT contains duplicate FAT-sector locations")
     expected_header_fat_refs = min(fat_sector_count, 109)
-    observed_header_fat_refs = sum(
-        1 for sector_id in header_difat_entries if sector_id != 0xFFFFFFFF
-    )
+    observed_header_fat_refs = len(header_fat_sector_ids)
     if observed_header_fat_refs < expected_header_fat_refs:
         raise CfbError(
             "CFB header DIFAT has {} FAT-sector references; {} required".format(
