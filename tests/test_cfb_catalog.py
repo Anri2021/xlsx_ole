@@ -267,8 +267,10 @@ class _FakeOleFileWithDirectory(_FakeOleFile):
         unlinked = _TreeEntry(3, "Meta", 2)
         storage = _TreeEntry(1, "Vendor", 1, [unlinked, leaf])
         self.root = _TreeEntry(0, "Root Entry", 5, [storage])
-        self.fat = [0xFFFFFFFE] * 32
-        self.minifat = [0xFFFFFFFE] * 32
+        self.fat = [0xFFFFFFFF] * 32
+        self.fat[10] = 0xFFFFFFFE  # Root MiniStream's FAT sector.
+        self.minifat = [0xFFFFFFFF] * 32
+        self.minifat[7] = 0xFFFFFFFE
         self.minifat[9] = 9  # deliberate MiniFAT cycle in a linked stream
         self.directory_fp = _DirectoryStream(b"".join([
             _directory_record("Root Entry", 5, child_id=1, start_sector=10, size=512),
@@ -352,9 +354,11 @@ def test_minifat_sector_ownership_audit_detects_two_streams_sharing_same_mini_se
 class _FakeOleFileWithOverlappingFatSectors(_FakeOleFileWithDirectory):
     def __init__(self, stream):
         super().__init__(stream)
-        self.fat = [0xFFFFFFFE] * 48
+        self.fat = [0xFFFFFFFF] * 48
+        self.minifat = [0xFFFFFFFF] * 32
         for sector_id in range(7, 14):
             self.fat[sector_id] = sector_id + 1
+        self.fat[14] = 0xFFFFFFFE
         self.fat[20] = 0xFFFFFFFE
         self.fat[30] = 31
         self.fat[31] = 0xFFFFFFFE
@@ -473,6 +477,50 @@ def test_data_chains_must_not_reference_sectors_reserved_for_fat(monkeypatch):
     assert {
         item["code"] for item in catalog.metadata["sector_chain_reserved_sector_anomalies"]
     } == {"data_chain_references_fat_sector"}
+
+
+
+class _FakeOleFileWithOrphanFatSector(_FakeOleFileWithDirectory):
+    def __init__(self, stream):
+        super().__init__(stream)
+        self.fat[11] = 0xFFFFFFFE
+
+
+def test_allocated_fat_sectors_without_directory_or_system_owners_are_reported(monkeypatch):
+    module = types.ModuleType("olefile")
+    module.OleFileIO = _FakeOleFileWithOrphanFatSector
+    monkeypatch.setitem(sys.modules, "olefile", module)
+
+    catalog = read_cfb_catalog(_cfb_header() + bytes(12 * 512))
+
+    assert catalog.metadata["physical_sector_count"] == 12
+    assert catalog.metadata["sector_chain_orphan_allocated_fat_sector_count"] == 1
+    assert catalog.metadata["sector_chain_orphan_allocated_fat_sectors"] == [11]
+    assert catalog.metadata["sector_chain_ownership_audit_complete"] is False
+    assert {
+        item["code"] for item in catalog.metadata["sector_chain_ownership_anomalies"]
+    } == {"orphan_allocated_fat_sector"}
+
+
+class _FakeOleFileWithOrphanMiniSector(_FakeOleFileWithDirectory):
+    def __init__(self, stream):
+        super().__init__(stream)
+        self.minifat[6] = 0xFFFFFFFE
+
+
+def test_allocated_minifat_sectors_without_stream_owners_are_reported(monkeypatch):
+    module = types.ModuleType("olefile")
+    module.OleFileIO = _FakeOleFileWithOrphanMiniSector
+    monkeypatch.setitem(sys.modules, "olefile", module)
+
+    catalog = read_cfb_catalog(_cfb_header() + bytes(12 * 512))
+
+    assert catalog.metadata["sector_chain_orphan_allocated_mini_sector_count"] == 1
+    assert catalog.metadata["sector_chain_orphan_allocated_mini_sectors"] == [6]
+    assert catalog.metadata["sector_chain_ownership_audit_complete"] is False
+    assert {
+        item["code"] for item in catalog.metadata["sector_chain_ownership_anomalies"]
+    } == {"orphan_allocated_mini_sector"}
 
 
 def test_directory_inventory_includes_directory_ids_links_and_orphan_entries(monkeypatch):

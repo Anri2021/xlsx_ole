@@ -27,6 +27,9 @@ class ConversionReport:
     directory_record_validation_anomaly_count: int = 0
     sector_chain_overlap_anomaly_count: int = 0
     sector_chain_overallocated_count: int = 0
+    sector_chain_orphan_allocated_fat_sector_count: int = 0
+    sector_chain_orphan_allocated_mini_sector_count: int = 0
+    allocation_anomaly_count: int = 0
 
 
 def _quote_identifier(value: str) -> str:
@@ -205,6 +208,13 @@ def convert_xlsx_to_duckdb(
             )"""
         )
         connection.execute(
+            """CREATE TABLE _internal.ole_allocation_anomalies(
+                id BIGINT, attachment_id BIGINT, anomaly_code VARCHAR,
+                chain_kind VARCHAR, sector_id BIGINT, directory_id BIGINT,
+                details_json VARCHAR
+            )"""
+        )
+        connection.execute(
             """CREATE TABLE _internal.ole_streams(
                 id BIGINT, attachment_id BIGINT, directory_id BIGINT, stream_path VARCHAR,
                 size_bytes BIGINT, clsid VARCHAR, created TIMESTAMP, modified TIMESTAMP,
@@ -245,6 +255,10 @@ def convert_xlsx_to_duckdb(
         directory_record_validation_anomaly_count = 0
         sector_chain_overlap_anomaly_count = 0
         sector_chain_overallocated_count = 0
+        sector_chain_orphan_allocated_fat_sector_count = 0
+        sector_chain_orphan_allocated_mini_sector_count = 0
+        allocation_anomaly_count = 0
+        allocation_anomaly_insert = "INSERT INTO _internal.ole_allocation_anomalies VALUES (?,?,?,?,?,?,?)"
         directory_insert = "INSERT INTO _internal.ole_directory_entries VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
         stream_insert = "INSERT INTO _internal.ole_streams VALUES (?,?,?,?,?,?,?,?,?,?,?,?)"
         storage_insert = "INSERT INTO _internal.ole_storages VALUES (?,?,?,?,?,?,?)"
@@ -299,6 +313,23 @@ def convert_xlsx_to_duckdb(
             sector_chain_anomaly_count += int(parsed.metadata.get("sector_chain_anomaly_count", 0))
             sector_chain_overlap_anomaly_count += int(parsed.metadata.get("sector_chain_overlap_anomaly_count", 0))
             sector_chain_overallocated_count += int(parsed.metadata.get("sector_chain_overallocated_count", 0))
+            sector_chain_orphan_allocated_fat_sector_count += int(
+                parsed.metadata.get("sector_chain_orphan_allocated_fat_sector_count", 0)
+            )
+            sector_chain_orphan_allocated_mini_sector_count += int(
+                parsed.metadata.get("sector_chain_orphan_allocated_mini_sector_count", 0)
+            )
+            for anomaly in parsed.metadata.get("sector_chain_ownership_anomalies", ()):
+                allocation_anomaly_count += 1
+                connection.execute(
+                    allocation_anomaly_insert,
+                    [
+                        allocation_anomaly_count, attachment_id,
+                        anomaly.get("code"), anomaly.get("chain_kind"),
+                        anomaly.get("sector_id"), anomaly.get("directory_id"),
+                        json.dumps(anomaly, ensure_ascii=False, sort_keys=True, default=str),
+                    ],
+                )
             directory_link_anomaly_count += int(parsed.metadata.get("directory_link_anomaly_count", 0))
             directory_tree_anomaly_count += int(parsed.metadata.get("directory_tree_anomaly_count", 0))
             directory_record_validation_anomaly_count += int(parsed.metadata.get("directory_record_validation_anomaly_count", 0))
@@ -487,6 +518,9 @@ def convert_xlsx_to_duckdb(
             directory_record_validation_anomaly_count=directory_record_validation_anomaly_count,
             sector_chain_overlap_anomaly_count=sector_chain_overlap_anomaly_count,
             sector_chain_overallocated_count=sector_chain_overallocated_count,
+            sector_chain_orphan_allocated_fat_sector_count=sector_chain_orphan_allocated_fat_sector_count,
+            sector_chain_orphan_allocated_mini_sector_count=sector_chain_orphan_allocated_mini_sector_count,
+            allocation_anomaly_count=allocation_anomaly_count,
         )
     finally:
         connection.close()

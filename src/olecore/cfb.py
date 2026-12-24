@@ -383,6 +383,8 @@ def _audit_allocation_ownership(
     compound: Any,
     container_info: dict[str, Any],
     fat: Any,
+    mini_fat: Any,
+    raw_size: int,
 ) -> tuple[list[CfbDirectoryEntry], dict[str, Any]]:
     """Detect overlapping FAT/MiniFAT allocations, including internal streams."""
     if fat is None:
@@ -397,6 +399,12 @@ def _audit_allocation_ownership(
             "sector_chain_reserved_sector_anomalies": [],
             "sector_chain_allocation_table_anomaly_count": 0,
             "sector_chain_allocation_table_anomalies": [],
+            "sector_chain_orphan_allocated_fat_sector_count": 0,
+            "sector_chain_orphan_allocated_fat_sectors": [],
+            "sector_chain_orphan_allocated_mini_sector_count": 0,
+            "sector_chain_orphan_allocated_mini_sectors": [],
+            "sector_chain_allocation_coverage_anomalies": [],
+            "physical_sector_count": 0,
             "fat_sector_count_declared": int(container_info.get("fat_sector_count", 0)),
             "fat_sector_count_observed": 0,
             "difat_sector_count_declared": int(container_info.get("difat_sector_count", 0)),
@@ -558,6 +566,54 @@ def _audit_allocation_ownership(
                     "path": list(item.path) if item.path is not None else None,
                 })
 
+    header_sector_size = int(container_info.get("header_sector_size", sector_size))
+    physical_sector_count = (
+        max(0, raw_size - header_sector_size) // sector_size
+        if sector_size > 0 else 0
+    )
+    fat_owned = {
+        sector_id for (kind, sector_id) in owners_by_unit if kind == "fat"
+    }
+    orphan_fat_sectors = []
+    for sector_id in range(min(physical_sector_count, len(fat))):
+        value = int(fat[sector_id]) & 0xFFFFFFFF
+        if value in (_FREESECT, _FATSECT, _DIFSECT):
+            continue
+        if sector_id not in fat_owned:
+            orphan_fat_sectors.append(sector_id)
+
+    root_entry = next((item for item in records if item.entry_type == 5), None)
+    mini_sector_size = int(container_info.get("mini_sector_size", 64))
+    root_mini_capacity = (
+        (root_entry.stream_size + mini_sector_size - 1) // mini_sector_size
+        if root_entry is not None and mini_sector_size > 0 else 0
+    )
+    mini_owned = {
+        sector_id for (kind, sector_id) in owners_by_unit if kind == "minifat"
+    }
+    orphan_mini_sectors = []
+    if mini_fat is not None:
+        for sector_id in range(min(root_mini_capacity, len(mini_fat))):
+            value = int(mini_fat[sector_id]) & 0xFFFFFFFF
+            if value == _FREESECT:
+                continue
+            if sector_id not in mini_owned:
+                orphan_mini_sectors.append(sector_id)
+
+    allocation_coverage_anomalies: list[dict[str, Any]] = []
+    if physical_sector_count > len(fat):
+        allocation_coverage_anomalies.append({
+            "code": "fat_table_does_not_cover_all_physical_sectors",
+            "physical_sector_count": physical_sector_count,
+            "fat_entry_count": len(fat),
+        })
+    orphan_allocation_anomalies = (
+        [{"code": "orphan_allocated_fat_sector", "sector_id": sector_id}
+         for sector_id in orphan_fat_sectors]
+        + [{"code": "orphan_allocated_mini_sector", "sector_id": sector_id}
+           for sector_id in orphan_mini_sectors]
+    )
+
     enriched = [
         replace(
             item,
@@ -579,10 +635,13 @@ def _audit_allocation_ownership(
         and not overlap_anomalies
         and not reserved_anomalies
         and not allocation_table_anomalies
+        and not allocation_coverage_anomalies
+        and not orphan_allocation_anomalies
     )
     all_anomalies = (
         system_anomalies + overlap_anomalies + reserved_anomalies
-        + allocation_table_anomalies
+        + allocation_table_anomalies + allocation_coverage_anomalies
+        + orphan_allocation_anomalies
     )
     return enriched, {
         "sector_chain_ownership_audit_available": True,
@@ -595,6 +654,12 @@ def _audit_allocation_ownership(
         "sector_chain_reserved_sector_anomalies": reserved_anomalies,
         "sector_chain_allocation_table_anomaly_count": len(allocation_table_anomalies),
         "sector_chain_allocation_table_anomalies": allocation_table_anomalies,
+        "sector_chain_orphan_allocated_fat_sector_count": len(orphan_fat_sectors),
+        "sector_chain_orphan_allocated_fat_sectors": orphan_fat_sectors,
+        "sector_chain_orphan_allocated_mini_sector_count": len(orphan_mini_sectors),
+        "sector_chain_orphan_allocated_mini_sectors": orphan_mini_sectors,
+        "sector_chain_allocation_coverage_anomalies": allocation_coverage_anomalies,
+        "physical_sector_count": physical_sector_count,
         "fat_sector_count_declared": declared_fat_count,
         "fat_sector_count_observed": len(fat_sector_ids),
         "difat_sector_count_declared": declared_difat_count,
@@ -678,7 +743,7 @@ def _attach_sector_chains(
         ))
 
     enriched, ownership_stats = _audit_allocation_ownership(
-        enriched, compound, container_info, fat
+        enriched, compound, container_info, fat, mini_fat, raw_size
     )
     applicable = [item for item in enriched if item.sector_chain_kind is not None]
     anomalies = []
@@ -1212,6 +1277,12 @@ def _read_directory_entries(compound: Any, container_info: dict[str, Any],
             "sector_chain_reserved_sector_anomalies": [],
             "sector_chain_allocation_table_anomaly_count": 0,
             "sector_chain_allocation_table_anomalies": [],
+            "sector_chain_orphan_allocated_fat_sector_count": 0,
+            "sector_chain_orphan_allocated_fat_sectors": [],
+            "sector_chain_orphan_allocated_mini_sector_count": 0,
+            "sector_chain_orphan_allocated_mini_sectors": [],
+            "sector_chain_allocation_coverage_anomalies": [],
+            "physical_sector_count": 0,
             "fat_sector_count_declared": 0,
             "fat_sector_count_observed": 0,
             "difat_sector_count_declared": 0,

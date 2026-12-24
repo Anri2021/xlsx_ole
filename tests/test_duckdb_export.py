@@ -90,6 +90,9 @@ def test_xlsx_to_duckdb_keeps_typed_values_and_ole_list(tmp_path):
     assert report.sector_chain_anomaly_count == 0
     assert report.sector_chain_overlap_anomaly_count == 0
     assert report.sector_chain_overallocated_count == 0
+    assert report.sector_chain_orphan_allocated_fat_sector_count == 0
+    assert report.sector_chain_orphan_allocated_mini_sector_count == 0
+    assert report.allocation_anomaly_count == 0
     assert report.directory_link_anomaly_count == 0
     assert report.directory_tree_anomaly_count == 0
     assert report.directory_record_validation_anomaly_count == 0
@@ -128,7 +131,7 @@ def test_xlsx_to_duckdb_keeps_typed_values_and_ole_list(tmp_path):
         assert {
             "attachments", "controls", "orphan_relationships", "nested_objects",
             "ole_streams", "ole_storages", "ole_decoded_formats",
-            "ole_directory_entries",
+            "ole_directory_entries", "ole_allocation_anomalies",
         }.issubset(internal_tables)
         chain_columns = {
             row[0] for row in connection.execute(
@@ -174,6 +177,9 @@ def test_xlsx_to_duckdb_persists_physical_cfb_directory_and_sector_chains(tmp_pa
     assert report.sector_chain_overlap_anomaly_count == 0
     assert report.sector_chain_overallocated_count == 0
     assert report.sector_chain_overlap_anomaly_count == 0
+    assert report.sector_chain_orphan_allocated_fat_sector_count == 0
+    assert report.sector_chain_orphan_allocated_mini_sector_count == 0
+    assert report.allocation_anomaly_count == 0
 
     connection = duckdb.connect(str(destination), read_only=True)
     try:
@@ -188,5 +194,6 @@ def test_xlsx_to_duckdb_persists_physical_cfb_directory_and_sector_chains(tmp_pa
         assert any(row[2] == "Vendor/Tiny" and row[4] == "complete" for row in rows)
         assert any(row[3] == "fat" and row[4] == "complete" for row in rows)
         assert all(row[5] == "[]" and row[6] == "[]" and row[7] == "[]" for row in rows)
+        assert connection.execute("SELECT count(*) FROM _internal.ole_allocation_anomalies").fetchone()[0] == 0
     finally:
         connection.close()
