@@ -171,6 +171,10 @@ def _append_orphan_fat_sector(cfb_bytes):
     fat_sector_index = orphan_sector_id // (sector_size // 4)
     if fat_sector_index >= len(fat_sector_ids):
         pytest.skip("fixture FAT does not have room for an extra orphan sector")
+    with olefile.OleFileIO(__import__("io").BytesIO(cfb_bytes)) as compound:
+        fat = compound.fat
+        if orphan_sector_id >= len(fat) or (int(fat[orphan_sector_id]) & 0xFFFFFFFF) != 0xFFFFFFFF:
+            pytest.skip("fixture FAT does not have an unused slot for an orphan sector")
     raw.extend(bytes(sector_size))
     fat_sector_id = fat_sector_ids[fat_sector_index]
     fat_entry_offset = (
