@@ -1529,6 +1529,10 @@ def catalog_cfb(
     catalog.metadata.update(directory_stats)
     catalog.metadata.update({
         "parsing_issues": parsing_issues,
+        "header_validation_available": True,
+        "header_validation_complete": True,
+        "header_warning_count": len(catalog.container_info.get("header_warnings", ())),
+        "header_warnings": list(catalog.container_info.get("header_warnings", ())),
         "stream_count": len(catalog.stream_paths),
         "storage_count": len(catalog.storages),
         "stream_bytes_read": bytes_read,
