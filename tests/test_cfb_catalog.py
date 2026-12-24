@@ -173,6 +173,22 @@ def test_catalog_exposes_header_warnings_without_discarding_source_bytes(monkeyp
     assert catalog.metadata["header_warnings"][0].startswith("minor_version_should_be_0x003E")
 
 
+
+def test_parse_ole_preserves_original_bytes_when_header_validation_fails():
+    raw = bytearray(_cfb_header())
+    raw[8] = 1  # Header CLSID must be CLSID_NULL.
+
+    result = parse_ole(bytes(raw))
+
+    assert result.is_ole is True
+    assert result.object_type == "OLE"
+    assert result.status == "invalid_ole"
+    assert result.raw_blob == bytes(raw)
+    assert result.errors == ["CFB header CLSID must be CLSID_NULL"]
+    assert result.streams == []
+    assert result.directory_entries == []
+
+
 def test_generic_catalog_lists_all_streams_and_storages_without_format_parsers(monkeypatch):
     _install_fake_olefile(monkeypatch)
     catalog = read_cfb_catalog(_cfb_header())
