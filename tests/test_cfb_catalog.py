@@ -313,6 +313,60 @@ def test_allocation_table_sector_counts_match_the_cfb_header(monkeypatch):
     assert catalog.metadata["sector_chain_ownership_audit_complete"] is False
 
 
+
+class _FakeOleFileWithSystemChainOverlap(_FakeOleFileWithOverlappingFatSectors):
+    def __init__(self, stream):
+        super().__init__(stream)
+        raw = bytearray(self.directory_fp.getvalue())
+        struct.pack_into("<I", raw, 2 * 128 + 116, 30)
+        struct.pack_into("<I", raw, 3 * 128 + 116, 0xFFFFFFFE)
+        struct.pack_into("<I", raw, 3 * 128 + 120, 0)
+        self.directory_fp = _DirectoryStream(bytes(raw))
+
+
+def test_stream_allocation_overlapping_directory_system_chain_is_reported(monkeypatch):
+    module = types.ModuleType("olefile")
+    module.OleFileIO = _FakeOleFileWithSystemChainOverlap
+    monkeypatch.setitem(sys.modules, "olefile", module)
+
+    header = bytearray(_cfb_header())
+    struct.pack_into("<I", header, 48, 30)
+    struct.pack_into("<I", header, 60, 32)
+    struct.pack_into("<I", header, 64, 1)
+    catalog = read_cfb_catalog(bytes(header) + bytes(48 * 512))
+    stream = next(item for item in catalog.directory_entries if item.directory_id == 2)
+
+    assert catalog.metadata["sector_chain_overlap_anomaly_count"] == 2
+    assert all(error.endswith("overlap_with_system_chain") for error in stream.sector_chain_overlap_errors)
+    assert catalog.metadata["sector_chain_overlap_anomalies"][0]["code"] == "overlap_with_system_chain"
+
+
+class _FakeOleFileWithDataReferencingFatSector(_FakeOleFileWithOverlappingFatSectors):
+    def __init__(self, stream):
+        super().__init__(stream)
+        self.fat[7] = 0xFFFFFFFD
+
+
+def test_data_chains_must_not_reference_sectors_reserved_for_fat(monkeypatch):
+    module = types.ModuleType("olefile")
+    module.OleFileIO = _FakeOleFileWithDataReferencingFatSector
+    monkeypatch.setitem(sys.modules, "olefile", module)
+
+    header = bytearray(_cfb_header())
+    struct.pack_into("<I", header, 44, 1)
+    struct.pack_into("<I", header, 48, 30)
+    struct.pack_into("<I", header, 60, 32)
+    struct.pack_into("<I", header, 64, 1)
+    catalog = read_cfb_catalog(bytes(header) + bytes(48 * 512))
+
+    assert catalog.metadata["fat_sector_count_declared"] == 1
+    assert catalog.metadata["fat_sector_count_observed"] == 1
+    assert catalog.metadata["sector_chain_reserved_sector_anomaly_count"] == 2
+    assert {
+        item["code"] for item in catalog.metadata["sector_chain_reserved_sector_anomalies"]
+    } == {"data_chain_references_fat_sector"}
+
+
 def test_directory_inventory_includes_directory_ids_links_and_orphan_entries(monkeypatch):
     module = types.ModuleType("olefile")
     module.OleFileIO = _FakeOleFileWithDirectory
