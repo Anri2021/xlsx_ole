@@ -296,6 +296,12 @@ def _audit_allocation_ownership(
             "sector_chain_system_chain_anomalies": [],
             "sector_chain_reserved_sector_anomaly_count": 0,
             "sector_chain_reserved_sector_anomalies": [],
+            "sector_chain_allocation_table_anomaly_count": 0,
+            "sector_chain_allocation_table_anomalies": [],
+            "fat_sector_count_declared": int(container_info.get("fat_sector_count", 0)),
+            "fat_sector_count_observed": 0,
+            "difat_sector_count_declared": int(container_info.get("difat_sector_count", 0)),
+            "difat_sector_count_observed": 0,
             "sector_chain_ownership_anomalies": [],
             "sector_chain_ownership_anomaly_count": 0,
             "fat_reserved_sector_count": 0,
@@ -408,6 +414,21 @@ def _audit_allocation_ownership(
         if (int(value) & 0xFFFFFFFF) == _DIFSECT
     }
     reserved_anomalies: list[dict[str, Any]] = []
+    allocation_table_anomalies: list[dict[str, Any]] = []
+    declared_fat_count = int(container_info.get("fat_sector_count", 0))
+    declared_difat_count = int(container_info.get("difat_sector_count", 0))
+    if len(fat_sector_ids) != declared_fat_count:
+        allocation_table_anomalies.append({
+            "code": "fat_sector_count_mismatch",
+            "declared_count": declared_fat_count,
+            "observed_count": len(fat_sector_ids),
+        })
+    if len(difat_sector_ids) != declared_difat_count:
+        allocation_table_anomalies.append({
+            "code": "difat_sector_count_mismatch",
+            "declared_count": declared_difat_count,
+            "observed_count": len(difat_sector_ids),
+        })
     for item in records:
         if item.sector_chain_kind != "fat":
             continue
@@ -447,8 +468,12 @@ def _audit_allocation_ownership(
         and all_record_chains_complete
         and not overlap_anomalies
         and not reserved_anomalies
+        and not allocation_table_anomalies
     )
-    all_anomalies = system_anomalies + overlap_anomalies + reserved_anomalies
+    all_anomalies = (
+        system_anomalies + overlap_anomalies + reserved_anomalies
+        + allocation_table_anomalies
+    )
     return enriched, {
         "sector_chain_ownership_audit_available": True,
         "sector_chain_ownership_audit_complete": ownership_complete,
@@ -458,6 +483,12 @@ def _audit_allocation_ownership(
         "sector_chain_system_chain_anomalies": system_anomalies,
         "sector_chain_reserved_sector_anomaly_count": len(reserved_anomalies),
         "sector_chain_reserved_sector_anomalies": reserved_anomalies,
+        "sector_chain_allocation_table_anomaly_count": len(allocation_table_anomalies),
+        "sector_chain_allocation_table_anomalies": allocation_table_anomalies,
+        "fat_sector_count_declared": declared_fat_count,
+        "fat_sector_count_observed": len(fat_sector_ids),
+        "difat_sector_count_declared": declared_difat_count,
+        "difat_sector_count_observed": len(difat_sector_ids),
         "fat_reserved_sector_count": len(fat_sector_ids),
         "difat_reserved_sector_count": len(difat_sector_ids),
         "sector_chain_ownership_anomalies": all_anomalies,
@@ -1069,6 +1100,12 @@ def _read_directory_entries(compound: Any, container_info: dict[str, Any],
             "sector_chain_system_chain_anomalies": [],
             "sector_chain_reserved_sector_anomaly_count": 0,
             "sector_chain_reserved_sector_anomalies": [],
+            "sector_chain_allocation_table_anomaly_count": 0,
+            "sector_chain_allocation_table_anomalies": [],
+            "fat_sector_count_declared": 0,
+            "fat_sector_count_observed": 0,
+            "difat_sector_count_declared": 0,
+            "difat_sector_count_observed": 0,
             "sector_chain_ownership_anomalies": [],
             "sector_chain_ownership_anomaly_count": 0,
             "fat_reserved_sector_count": 0,
