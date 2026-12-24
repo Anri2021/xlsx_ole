@@ -94,7 +94,7 @@ def test_cfb_file_length_must_be_aligned_to_sector_size_for_v3_and_v4():
     v3 = _cfb_header()
     assert inspect_cfb_header(v3)["file_size_bytes"] == len(v3)
     with pytest.raises(CfbError, match="not sector-aligned"):
-        inspect_cfb_header(v3 + b"\\x00")
+        inspect_cfb_header(v3 + b"\x00")
 
     v4 = _cfb_v4_header()
     assert inspect_cfb_header(v4)["file_size_bytes"] == len(v4)
