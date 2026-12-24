@@ -175,17 +175,21 @@ def _append_orphan_fat_sector(cfb_bytes):
         fat = compound.fat
         if orphan_sector_id >= len(fat):
             pytest.skip("fixture FAT does not cover next physical sector: major={}, sector_size={}, raw_bytes={}, physical_sectors={}, fat_entries={}, header_fat_sectors={}".format(major, sector_size, len(raw), physical_sector_count, len(fat), fat_sector_count))
-        if (int(fat[orphan_sector_id]) & 0xFFFFFFFF) in (0xFFFFFFFD, 0xFFFFFFFC):
-            pytest.skip("next physical sector is reserved as FAT or DIFAT")
+        prior_fat_value = int(fat[orphan_sector_id]) & 0xFFFFFFFF
+        if prior_fat_value != 0xFFFFFFFF:  # FREESECT
+            pytest.skip(
+                "next physical sector slot is not FREESECT (observed 0x{:08X})".format(
+                    prior_fat_value
+                )
+            )
     raw.extend(bytes(sector_size))
     fat_sector_id = fat_sector_ids[fat_sector_index]
     fat_entry_offset = (
         (fat_sector_id + 1) * sector_size
         + (orphan_sector_id % (sector_size // 4)) * 4
     )
-    # The slot represented a sector beyond EOF before the append. Its old
-    # marker is not an active allocation; make the newly present sector an
-    # unowned one-sector chain.
+    # The slot was confirmed FREESECT before the append. Mark the newly
+    # present physical sector as an allocated, unowned one-sector chain.
     struct.pack_into("<I", raw, fat_entry_offset, 0xFFFFFFFE)
     return bytes(raw), orphan_sector_id
 
