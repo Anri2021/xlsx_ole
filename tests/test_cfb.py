@@ -24,6 +24,11 @@ def test_cfb_reader_preserves_every_stream_and_storage():
     assert parsed.container_info["sector_size"] == 512
     assert parsed.metadata["stream_count"] == 3
     assert parsed.metadata["storage_count"] >= 2
+    assert parsed.metadata["directory_record_validation_complete"] is True
+    assert parsed.metadata["directory_record_semantically_valid"] is True
+    assert parsed.metadata["directory_tree_validation_complete"] is True
+    assert parsed.metadata["directory_tree_name_order_complete"] is True
+    assert parsed.metadata["directory_tree_valid"] is True
     assert parsed.metadata["sector_chain_catalog_available"] is True
     assert parsed.metadata["sector_chain_entry_count"] >= 4
     assert all(entry.sector_chain_status in {"complete", "empty"} for entry in parsed.directory_entries if entry.sector_chain_kind)
