@@ -698,6 +698,31 @@ def _cfb_v4_header():
     return bytes(raw)
 
 
+
+class _FakeV4WithDirectorySectorMetadata(_FakeOleFileWithDirectory):
+    def __init__(self, stream):
+        super().__init__(stream)
+        self.first_dir_sector = 30
+        self.fat[30] = 0xFFFFFFFE
+
+
+def test_v4_directory_sector_count_must_match_directory_chain(monkeypatch):
+    module = types.ModuleType("olefile")
+    module.OleFileIO = _FakeV4WithDirectorySectorMetadata
+    monkeypatch.setitem(sys.modules, "olefile", module)
+
+    header = bytearray(_cfb_v4_header())
+    struct.pack_into("<I", header, 40, 2)
+    catalog = read_cfb_catalog(bytes(header) + bytes(48 * 4096))
+
+    assert catalog.container_info["directory_sector_count"] == 2
+    assert {
+        item.get("code")
+        for item in catalog.metadata["sector_chain_system_chain_anomalies"]
+    } == {"v4_directory_sector_count_mismatch"}
+    assert catalog.metadata["sector_chain_ownership_audit_complete"] is False
+
+
 def test_v4_stream_size_uses_full_64_bit_value(monkeypatch):
     class _FakeV4(_FakeOleFileWithDirectory):
         def __init__(self, stream):
