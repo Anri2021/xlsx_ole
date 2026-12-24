@@ -219,6 +219,8 @@ print(report)
 
 ## בדיקות
 
+ה־CI מריץ את מטריצת הבדיקות על Python 3.10–3.15, כולל build של sdist/wheel והתקנה נקייה של ה־wheel. Python 3.10 נשמרת במטריצה לבדיקת תאימות לאחור; גרסאות פעילות חדשות נבדקות גם הן.
+
 ~~~bash
 python -m pip install -e ".[test,cfbwriter]"
 python -m pytest -q
