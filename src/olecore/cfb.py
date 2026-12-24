@@ -90,6 +90,13 @@ def inspect_cfb_header(raw: bytes) -> dict[str, Any]:
                 major, sector_size
             )
         )
+    trailing_bytes = (len(raw) - sector_size) % sector_size
+    if trailing_bytes:
+        raise CfbError(
+            "CFB file length is not sector-aligned: {} trailing byte(s) after the last complete sector".format(
+                trailing_bytes
+            )
+        )
     if header_clsid != bytes(16):
         raise CfbError("CFB header CLSID must be CLSID_NULL")
     if raw[34:40] != bytes(6):
@@ -185,6 +192,7 @@ def inspect_cfb_header(raw: bytes) -> dict[str, Any]:
         "mini_sector_size": 1 << mini_shift,
         "header_sector_size": sector_size,
         "header_sector_complete": True,
+        "file_size_bytes": len(raw),
         "file_sector_count": file_sector_count,
         "directory_sector_count": directory_sector_count,
         "fat_sector_count": fat_sector_count,
