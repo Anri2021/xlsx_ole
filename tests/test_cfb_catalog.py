@@ -192,6 +192,33 @@ def _directory_record(name, entry_type, *, left_id=0xFFFFFFFF,
 
 
 
+
+class _FakeOleFileWithOverallocatedMiniChain(_FakeOleFileWithDirectory):
+    def __init__(self, stream):
+        super().__init__(stream)
+        self.minifat[7] = 8
+        self.minifat[8] = 0xFFFFFFFE
+        raw = bytearray(self.directory_fp.getvalue())
+        struct.pack_into("<I", raw, 4 * 128 + 116, 0xFFFFFFFE)
+        struct.pack_into("<I", raw, 4 * 128 + 120, 0)
+        self.directory_fp = _DirectoryStream(bytes(raw))
+
+
+def test_overallocated_stream_chain_is_reported_but_not_treated_as_invalid(monkeypatch):
+    module = types.ModuleType("olefile")
+    module.OleFileIO = _FakeOleFileWithOverallocatedMiniChain
+    monkeypatch.setitem(sys.modules, "olefile", module)
+
+    catalog = read_cfb_catalog(_cfb_header() + bytes(12 * 512))
+    stream = next(item for item in catalog.directory_entries if item.directory_id == 2)
+
+    assert stream.sector_chain == (7, 8)
+    assert stream.sector_chain_expected_count == 1
+    assert stream.sector_chain_status == "chain_longer_than_declared"
+    assert catalog.metadata["sector_chain_overallocated_count"] == 1
+    assert catalog.metadata["sector_chain_anomaly_count"] == 2
+
+
 class _FakeOleFileWithOverlappingMiniSectors(_FakeOleFileWithDirectory):
     def __init__(self, stream):
         super().__init__(stream)
