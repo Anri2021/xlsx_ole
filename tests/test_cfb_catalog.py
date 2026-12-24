@@ -355,6 +355,7 @@ class _FakeOleFileWithOverlappingFatSectors(_FakeOleFileWithDirectory):
     def __init__(self, stream):
         super().__init__(stream)
         self.fat = [0xFFFFFFFF] * 48
+        self.minifat = [0xFFFFFFFF] * 32
         for sector_id in range(7, 14):
             self.fat[sector_id] = sector_id + 1
         self.fat[14] = 0xFFFFFFFE
