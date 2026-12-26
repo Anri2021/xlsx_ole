@@ -1127,6 +1127,32 @@ def run_conversion(
         raise FileNotFoundError(source_path)
     if source_path.suffix.casefold() != ".xlsx":
         raise ValueError("input must be an .xlsx file")
+    if header_row is not None and (
+        not isinstance(header_row, int) or isinstance(header_row, bool) or header_row < 1
+    ):
+        raise ValueError("header_row must be a positive 1-based row number or None")
+    positive_limits = {
+        "max_blob_size": max_blob_size,
+        "max_entries": max_entries,
+        "max_total_uncompressed": max_total_uncompressed,
+        "max_xml_size": max_xml_size,
+        "max_structure_elements": max_structure_elements,
+        "max_projection_cells": max_projection_cells,
+    }
+    for limit_name, limit_value in positive_limits.items():
+        if not isinstance(limit_value, int) or isinstance(limit_value, bool) or limit_value < 1:
+            raise ValueError(f"{limit_name} must be a positive integer")
+    optional_limits = {
+        "max_part_size": max_part_size,
+        "max_stream_bytes": max_stream_bytes,
+        "max_total_stream_bytes": max_total_stream_bytes,
+        "max_directory_entries": max_directory_entries,
+    }
+    for limit_name, limit_value in optional_limits.items():
+        if limit_value is not None and (
+            not isinstance(limit_value, int) or isinstance(limit_value, bool) or limit_value < 1
+        ):
+            raise ValueError(f"{limit_name} must be a positive integer or None")
     output_dir = Path(output_directory).expanduser().resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
     if output_dir == source_path.parent and source_path.stem == output_dir.name:
