@@ -29,6 +29,7 @@ from .ole_structures import (
 from .xlsx import XlsxManifest, XlsxPackageError, read_xlsx_manifest, read_xlsx_controls
 from .attachments import read_attachments, read_xlsx_attachments
 from .attachment_payload import AttachmentPayload, select_xlsx_attachment_payload
+from .emf import extract_emf_text, extract_emf_caption_name
 from .xlsx_catalog import XlsxCatalogError, XlsxPackagePart, XlsxCellRecord, read_xlsx_package_parts, read_xlsx_cells
 from .property_sets import PropertySetError, parse_property_set_stream
 from .monikers import parse_moniker
@@ -55,6 +56,7 @@ __all__ = [
     "XlsxManifest", "XlsxPackageError", "read_xlsx_manifest", "read_xlsx_controls",
     "read_attachments", "read_xlsx_attachments", "group_by_cell", "objects_at",
     "AttachmentPayload", "select_xlsx_attachment_payload",
+    "extract_emf_text", "extract_emf_caption_name",
     "XlsxCatalogError", "XlsxPackagePart", "XlsxCellRecord", "read_xlsx_package_parts", "read_xlsx_cells",
     "SignatureRegistry", "SignatureSpec", "detect_signature",
     "FieldSpec", "OleFormatRegistry", "PayloadDecoder", "StreamFormatSpec",
