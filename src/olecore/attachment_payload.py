@@ -113,6 +113,14 @@ def select_xlsx_attachment_payload(
 
     if signature is not None and signature.format_id:
         format_id = format_id or signature.format_id
+    if not name:
+        icon_blob = getattr(attachment, "icon_blob", None)
+        if isinstance(icon_blob, (bytes, bytearray, memoryview)):
+            from .emf import extract_emf_caption_name
+            name = extract_emf_caption_name(
+                bytes(icon_blob),
+                expected_extension=extension if extension != ".bin" else None,
+            )
     return AttachmentPayload(
         data=selected,
         display_name=name,
