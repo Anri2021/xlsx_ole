@@ -350,15 +350,16 @@ def read_xlsx_cells(
     """
     from .xlsx import read_xlsx_manifest
 
+    source_blob = _read_source(source)
     if sheets is None:
         sheets = read_xlsx_manifest(
-            source,
+            io.BytesIO(source_blob),
             max_entries=max_entries,
             max_total_uncompressed=max_total_uncompressed,
             max_xml_size=max_xml_size,
         ).sheets
 
-    with _open_zip(source) as package:
+    with _open_zip(source_blob) as package:
         infos, names, _ = _validate_package(package, max_entries, max_total_uncompressed)
         info_by_name = {item.filename: item for item in infos}
         _, shared_strings_part = _workbook_and_shared_strings_parts(
@@ -488,15 +489,16 @@ def read_xlsx_structures(
     if not isinstance(max_total_elements, int) or max_total_elements < 1:
         raise ValueError("max_total_elements must be a positive integer")
 
+    source_blob = _read_source(source)
     manifest = read_xlsx_manifest(
-        io.BytesIO(_read_source(source)),
+        io.BytesIO(source_blob),
         max_entries=max_entries,
         max_total_uncompressed=max_total_uncompressed,
         max_xml_size=max_xml_size,
     )
     sheet_by_part = {sheet.part_name: sheet for sheet in manifest.sheets}
 
-    with _open_zip(source) as package:
+    with _open_zip(source_blob) as package:
         infos, names, _ = _validate_package(package, max_entries, max_total_uncompressed)
         xml_parts = [
             info for info in infos
