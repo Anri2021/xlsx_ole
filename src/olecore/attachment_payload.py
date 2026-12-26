@@ -23,6 +23,9 @@ class AttachmentPayload:
     extractor: str
     status: str
     source_stream_path: tuple[str, ...] | None = None
+    emf_name: str | None = None
+    declared_extension: str | None = None
+    magic_extension: str | None = None
 
 
 def select_xlsx_attachment_payload(
@@ -101,26 +104,34 @@ def select_xlsx_attachment_payload(
         selected = raw_blob
 
     signature = detect_signature(selected, registry=signature_registry) if signature_registry else detect_signature(selected)
-    extension = signature.extension if signature and signature.extension else ""
-    if not extension and name:
-        candidate = PurePosixPath(name.replace("\\", "/")).suffix.lower()
-        if candidate and len(candidate) <= 16 and candidate[1:].isalnum():
-            extension = candidate
-    if not extension and selected.startswith(bytes.fromhex("D0CF11E0A1B11AE1")):
-        extension = ".ole"
-    if not extension:
-        extension = ".bin"
+    magic_extension = signature.extension if signature and signature.extension else None
+    text_extension = PurePosixPath(name.replace("\\", "/")).suffix.lower() if name else None
+    if text_extension and not (1 <= len(text_extension) <= 16 and text_extension[1:].isalnum()):
+        text_extension = None
+    entry_name = getattr(attachment, "embedding_part", None)
+    entry_extension = PurePosixPath(str(entry_name).replace("\\", "/")).suffix.lower() if entry_name else None
+    if entry_extension == ".bin":
+        entry_extension = None
+    if entry_extension and not (1 <= len(entry_extension) <= 16 and entry_extension[1:].isalnum()):
+        entry_extension = None
 
+    emf_name = None
+    icon_blob = getattr(attachment, "icon_blob", None)
+    expected_emf_extension = text_extension or entry_extension or magic_extension
+    if isinstance(icon_blob, (bytes, bytearray, memoryview)):
+        from .emf import extract_emf_caption_name
+        emf_name = extract_emf_caption_name(
+            bytes(icon_blob),
+            expected_extension=expected_emf_extension,
+        ) or None
+    emf_extension = PurePosixPath(emf_name).suffix.lower() if emf_name else None
+    declared_extension = text_extension or entry_extension or emf_extension
+    extension = declared_extension or magic_extension or (
+        ".ole" if selected.startswith(bytes.fromhex("D0CF11E0A1B11AE1")) else ".bin"
+    )
+    name = name or emf_name
     if signature is not None and signature.format_id:
         format_id = format_id or signature.format_id
-    if not name:
-        icon_blob = getattr(attachment, "icon_blob", None)
-        if isinstance(icon_blob, (bytes, bytearray, memoryview)):
-            from .emf import extract_emf_caption_name
-            name = extract_emf_caption_name(
-                bytes(icon_blob),
-                expected_extension=extension if extension != ".bin" else None,
-            )
     return AttachmentPayload(
         data=selected,
         display_name=name,
@@ -129,4 +140,7 @@ def select_xlsx_attachment_payload(
         extractor=extractor,
         status=status,
         source_stream_path=tuple(source_path) if source_path else None,
+        emf_name=emf_name,
+        declared_extension=declared_extension,
+        magic_extension=magic_extension,
     )
