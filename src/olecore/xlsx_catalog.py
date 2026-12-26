@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import io
 import posixpath
+import re
 import zipfile
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
@@ -47,6 +48,7 @@ class XlsxCellRecord:
     style_id: int | None
     formula: str | None
     formula_attributes: dict[str, str] = field(default_factory=dict)
+    has_formula: bool = False
     value_raw: str | None = None
     value_text: str | None = None
     shared_string_index: int | None = None
@@ -315,22 +317,20 @@ def _shared_strings(
     return values
 
 
+_CELL_REFERENCE_RE = re.compile(r"^([A-Za-z]{1,3})([1-9][0-9]*)$")
+
+
 def _cell_coordinates(reference: str) -> tuple[int, int]:
-    letters = []
-    digits = []
-    for char in reference:
-        if char.isalpha():
-            letters.append(char.upper())
-        elif char.isdigit():
-            digits.append(char)
-    if not letters or not digits:
+    match = _CELL_REFERENCE_RE.fullmatch(reference)
+    if match is None:
         raise XlsxCatalogError(f"invalid cell reference: {reference!r}")
+    letters, row_text = match.groups()
     column = 0
-    for char in letters:
+    for char in letters.upper():
         column = column * 26 + ord(char) - 64
-    row = int("".join(digits))
-    if row < 1 or column < 1:
-        raise XlsxCatalogError(f"invalid cell reference: {reference!r}")
+    row = int(row_text)
+    if row > 1_048_576 or column > 16_384:
+        raise XlsxCatalogError(f"cell reference exceeds XLSX grid limits: {reference!r}")
     return row, column
 
 
@@ -435,6 +435,7 @@ def read_xlsx_cells(
                     style_id=style_id,
                     formula=formula_node.text if formula_node is not None else None,
                     formula_attributes=dict(formula_node.attrib) if formula_node is not None else {},
+                    has_formula=formula_node is not None,
                     value_raw=value_raw,
                     value_text=value_text,
                     shared_string_index=shared_index,
@@ -577,6 +578,18 @@ def read_xlsx_structures(
                 node, parent_path, sibling_index = stack.pop()
                 element_name = node.tag.rsplit("}", 1)[-1]
                 if element_name == "c":
+                    # Keep rich-text runs, phonetic metadata and cell extLst
+                    # records visible to the structure catalog, while leaving
+                    # formula/value payloads to XlsxCellRecord.
+                    children = []
+                    sibling_counts: dict[str, int] = {}
+                    for child_node in list(node):
+                        child_name = child_node.tag.rsplit("}", 1)[-1]
+                        if child_name in {"f", "v"}:
+                            continue
+                        sibling_counts[child_name] = sibling_counts.get(child_name, 0) + 1
+                        children.append((child_node, parent_path, sibling_counts[child_name]))
+                    stack.extend(reversed(children))
                     continue
                 visited += 1
                 ordinal += 1
