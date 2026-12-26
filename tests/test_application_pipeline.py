@@ -63,7 +63,11 @@ def _xlsx_with_two_ole_objects(path: Path):
         sheet_root, encoding="utf-8", xml_declaration=True
     )
 
-    sheet_rels = ET.Element(f"{{{relationship_ns}}}Relationships")
+    sheet_rels = (
+        ET.fromstring(entries["xl/worksheets/_rels/sheet1.xml.rels"])
+        if "xl/worksheets/_rels/sheet1.xml.rels" in entries
+        else ET.Element(f"{{{relationship_ns}}}Relationships")
+    )
     for index in (1, 2):
         ET.SubElement(sheet_rels, f"{{{relationship_ns}}}Relationship", {
             "Id": f"rIdOle{index}",
