@@ -491,14 +491,15 @@ def _remove_content_type_overrides(raw: bytes, removed_parts: set[str]) -> bytes
 
 
 def _write_linked_workbook(
-    source_path: Path,
+    source: Path | bytes,
     destination_path: Path,
     manifest,
     attachments,
     records: list[dict[str, Any]],
 ) -> tuple[int, int]:
     """Remove OLE presentation nodes and add relative links, changing only needed parts."""
-    with zipfile.ZipFile(source_path, "r") as source_zip:
+    source_input = io.BytesIO(source) if isinstance(source, (bytes, bytearray, memoryview)) else source
+    with zipfile.ZipFile(source_input, "r") as source_zip:
         entries = {
             info.filename: source_zip.read(info)
             for info in source_zip.infolist()
@@ -1069,6 +1070,14 @@ def _verify_duckdb(
     return errors
 
 
+class _NamedBytesIO(io.BytesIO):
+    """BytesIO carrying the original filename for the DuckDB source manifest."""
+
+    def __init__(self, data: bytes, name: str):
+        super().__init__(data)
+        self.name = name
+
+
 def run_conversion(
     source_xlsx: str | Path,
     output_directory: str | Path,
@@ -1080,6 +1089,7 @@ def run_conversion(
     max_total_uncompressed: int = 512 * 1024 * 1024,
     max_xml_size: int = 16 * 1024 * 1024,
     max_structure_elements: int = 2_000_000,
+    max_projection_cells: int = 5_000_000,
     max_stream_bytes: int | None = None,
     max_total_stream_bytes: int | None = None,
     max_directory_entries: int | None = 100_000,
@@ -1099,15 +1109,18 @@ def run_conversion(
     if output_dir == source_path.parent and source_path.stem == output_dir.name:
         raise ValueError("output directory must not replace the source workbook directory")
 
+    source_blob = source_path.read_bytes()
+    source_input = io.BytesIO(source_blob)
     manifest = read_xlsx_manifest(
-        source_path,
+        source_input,
         max_blob_size=max_blob_size,
         max_entries=max_entries,
         max_total_uncompressed=max_total_uncompressed,
         max_xml_size=max_xml_size,
     )
+    source_input.seek(0)
     attachments = read_attachments(
-        source_path,
+        source_input,
         manifest.objects,
         registry=registry,
         signature_registry=signature_registry,
@@ -1130,7 +1143,7 @@ def run_conversion(
     _write_csv(csv_path, records)
     fixed_path = output_dir / f"{source_path.stem}_fixed.xlsx"
     rewritten_sheets, removed_parts = _write_linked_workbook(
-        source_path, fixed_path, manifest, attachments, records
+        source_blob, fixed_path, manifest, attachments, records
     )
     verification_errors = []
     verification_errors.extend(_verify_attachment_files(output_dir, records))
@@ -1144,7 +1157,7 @@ def run_conversion(
 
     try:
         db_report = convert_xlsx_to_duckdb(
-            source_path,
+            _NamedBytesIO(source_blob, source_path.name),
             temporary_db_path,
             header_row=header_row,
             registry=registry,
@@ -1157,6 +1170,7 @@ def run_conversion(
             max_total_uncompressed=max_total_uncompressed,
             max_xml_size=max_xml_size,
             max_structure_elements=max_structure_elements,
+            max_projection_cells=max_projection_cells,
             max_stream_bytes=max_stream_bytes,
             max_total_stream_bytes=max_total_stream_bytes,
             max_directory_entries=max_directory_entries,
@@ -1164,8 +1178,9 @@ def run_conversion(
             attachments=attachments,
         )
         _append_application_tables(temporary_db_path, records, manifest, fixed_path, csv_path)
+        source_sha256 = hashlib.sha256(source_blob).hexdigest()
         verification_errors.extend(
-            _verify_duckdb(temporary_db_path, records, hashlib.sha256(source_path.read_bytes()).hexdigest())
+            _verify_duckdb(temporary_db_path, records, source_sha256)
         )
         if verification_errors:
             diagnostic_connection = duckdb.connect(str(temporary_db_path))
@@ -1238,7 +1253,7 @@ def run_conversion(
     db_report_dict = asdict(db_report)
     db_report_dict["conversion_complete"] = conversion_complete
     db_report_dict["incomplete_reasons"] = tuple(dict.fromkeys(incomplete_reasons))
-    source_sha = hashlib.sha256(source_path.read_bytes()).hexdigest()
+    source_sha = hashlib.sha256(source_blob).hexdigest()
     return ApplicationReport(
         source_xlsx=str(source_path),
         output_directory=str(output_dir),
