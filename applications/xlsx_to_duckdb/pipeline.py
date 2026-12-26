@@ -1050,6 +1050,10 @@ def run_conversion(
     header_row: int | None = 1,
     ansi_encoding: str | None = None,
     max_blob_size: int = 64 * 1024 * 1024,
+    max_entries: int = 100_000,
+    max_total_uncompressed: int = 512 * 1024 * 1024,
+    max_xml_size: int = 16 * 1024 * 1024,
+    max_structure_elements: int = 2_000_000,
     max_stream_bytes: int | None = None,
     max_total_stream_bytes: int | None = None,
     max_directory_entries: int | None = 100_000,
@@ -1072,6 +1076,9 @@ def run_conversion(
     manifest = read_xlsx_manifest(
         source_path,
         max_blob_size=max_blob_size,
+        max_entries=max_entries,
+        max_total_uncompressed=max_total_uncompressed,
+        max_xml_size=max_xml_size,
     )
     attachments = read_attachments(
         source_path,
@@ -1120,6 +1127,10 @@ def run_conversion(
             include_stream_blobs=include_stream_blobs,
             max_blob_size=max_blob_size,
             max_part_size=max_part_size,
+            max_entries=max_entries,
+            max_total_uncompressed=max_total_uncompressed,
+            max_xml_size=max_xml_size,
+            max_structure_elements=max_structure_elements,
             max_stream_bytes=max_stream_bytes,
             max_total_stream_bytes=max_total_stream_bytes,
             max_directory_entries=max_directory_entries,
