@@ -545,10 +545,10 @@ def read_xlsx_manifest(
                     column_offset=column_offset,
                     shape_id=shape_id,
                     object_kind=(
-                        "external_link" if is_external else
-                        "package" if (node.get("progId") or "").casefold() == "package" or relationship_type == "package" else
-                        "activex" if "activex" in (node.get("progId") or "").casefold() else
-                        "embedded_ole" if embedding_part else "unknown"
+                        "external_reference" if is_external else
+                        "ole_object" if relationship_type == "oleObject" else
+                        "embedded_package" if relationship_type == "package" else
+                        "unknown"
                     ),
                     anchor_type=anchor_type,
                     end_row=end_row,
