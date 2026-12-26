@@ -13,7 +13,6 @@ import json
 import os
 import posixpath
 import re
-import shutil
 import tempfile
 import zipfile
 import xml.etree.ElementTree as ET
@@ -708,9 +707,20 @@ def _validate_relative_path(value: str) -> Path:
     pure = PurePosixPath(value)
     if pure.is_absolute() or any(part in ("", ".", "..") for part in pure.parts):
         raise ValueError(f"unsafe attachment path in conversion map: {value!r}")
-    if "\\" in value or "\x00" in value:
+    if "\\" in value or "\x00" in value or any(":" in part for part in pure.parts):
+        raise ValueError(f"unsafe attachment path in conversion map: {value!r}")
+    if any(part.endswith((".", " ")) for part in pure.parts):
         raise ValueError(f"unsafe attachment path in conversion map: {value!r}")
     return Path(*pure.parts)
+
+
+def _resolve_output_path(output_dir: Path, relative_path: str) -> Path:
+    """Resolve a generated relative path and prevent traversal through symlinks."""
+    root = output_dir.resolve()
+    candidate = (root / _validate_relative_path(relative_path)).resolve()
+    if root not in candidate.parents:
+        raise ValueError(f"attachment output escapes output directory: {relative_path!r}")
+    return candidate
 
 
 def _build_records(output_dir: Path, manifest, attachments, *, signature_registry=None):
@@ -733,8 +743,11 @@ def _build_records(output_dir: Path, manifest, attachments, *, signature_registr
         grouped[(obj.sheet_index, obj.row, obj.column)] += 1
         rel_path = f"{subfolder}/{aid:04d}{extension}" if selected.data is not None else ""
         if selected.data is not None:
-            disk_path = output_dir / _validate_relative_path(rel_path)
+            disk_path = _resolve_output_path(output_dir, rel_path)
             disk_path.parent.mkdir(parents=True, exist_ok=True)
+            # Re-resolve after mkdir in case a pre-existing symlink was in
+            # the path hierarchy.
+            disk_path = _resolve_output_path(output_dir, rel_path)
             disk_path.write_bytes(selected.data)
             exported += 1
         if obj.is_external:
@@ -784,11 +797,25 @@ def _build_records(output_dir: Path, manifest, attachments, *, signature_registr
 
 
 def _write_csv(path: Path, records: list[dict[str, Any]]) -> None:
+    """Write the CSV atomically so interrupted runs do not leave a partial map."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("w", newline="", encoding="utf-8-sig") as handle:
-        writer = csv.DictWriter(handle, fieldnames=_CSV_FIELDS, extrasaction="ignore")
-        writer.writeheader()
-        writer.writerows(records)
+    fd, temporary_name = tempfile.mkstemp(
+        prefix=path.name + ".", suffix=".tmp", dir=path.parent
+    )
+    try:
+        with os.fdopen(fd, "w", newline="", encoding="utf-8-sig") as handle:
+            writer = csv.DictWriter(handle, fieldnames=_CSV_FIELDS, extrasaction="ignore")
+            writer.writeheader()
+            writer.writerows(records)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary_name, path)
+    except Exception:
+        try:
+            os.unlink(temporary_name)
+        except OSError:
+            pass
+        raise
 
 
 def _append_application_tables(db_path: Path, records: list[dict[str, Any]], manifest, fixed_path: Path, csv_path: Path):
@@ -895,11 +922,7 @@ def _verify_attachment_files(output_dir: Path, records: list[dict[str, Any]]) ->
             errors.append(f"{record['link_id']}: no exported payload path")
             continue
         try:
-            relative = _validate_relative_path(record["rel_path"])
-            path = (output_dir / relative).resolve()
-            if output_dir.resolve() not in path.parents:
-                errors.append(f"{record['link_id']}: attachment path escapes output directory")
-                continue
+            path = _resolve_output_path(output_dir, record["rel_path"])
             raw = path.read_bytes()
         except (OSError, ValueError) as exc:
             errors.append(f"{record['link_id']}: cannot read exported attachment: {exc}")
@@ -1133,8 +1156,10 @@ def run_conversion(
     )
 
     attachments_dir = output_dir / "attachments"
-    if attachments_dir.exists():
-        shutil.rmtree(attachments_dir)
+    if attachments_dir.is_symlink():
+        raise ValueError("attachments output directory must not be a symbolic link")
+    if attachments_dir.exists() and not attachments_dir.is_dir():
+        raise ValueError("attachments output path exists and is not a directory")
     attachments_dir.mkdir(parents=True, exist_ok=True)
     records, exported, external, unplaced = _build_records(
         output_dir, manifest, attachments, signature_registry=signature_registry
