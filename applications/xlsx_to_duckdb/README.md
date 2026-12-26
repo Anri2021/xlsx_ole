@@ -1,9 +1,9 @@
 # XLSX to DuckDB application
 
-This application converts XLSX workbooks through a parser-free XLSX/OPC path.
-It catalogs package relationships and object types, preserves original
-embedded-part bytes, and does not open or decode OLE, CFB, ActiveX, or vendor
-payload formats.
+This application uses the standalone `xlsxopc` reader and `xlsxduckdb`
+adapter. It catalogs package relationships and object types, preserves
+original embedded-part bytes, and does not open or decode OLE, CFB, ActiveX,
+or vendor payload formats.
 
 ## Outputs
 
