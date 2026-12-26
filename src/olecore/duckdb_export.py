@@ -150,6 +150,7 @@ def convert_xlsx_to_duckdb(
     max_xml_size: int = 16 * 1024 * 1024,
     max_blob_size: int = 64 * 1024 * 1024,
     max_part_size: int | None = None,
+    max_structure_elements: int = 2_000_000,
     max_stream_bytes: int | None = None,
     max_total_stream_bytes: int | None = None,
     max_directory_entries: int | None = 100_000,
@@ -204,6 +205,7 @@ def convert_xlsx_to_duckdb(
         max_entries=max_entries,
         max_total_uncompressed=max_total_uncompressed,
         max_xml_size=max_xml_size,
+        max_total_elements=max_structure_elements,
     )
     relationship_records = read_xlsx_relationships(
         source_blob,
