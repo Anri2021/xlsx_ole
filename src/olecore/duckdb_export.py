@@ -332,18 +332,18 @@ def convert_xlsx_to_duckdb(
             """CREATE TABLE _internal.xlsx_cells(
                 id BIGINT, sheet_index INTEGER, sheet_name VARCHAR, sheet_part VARCHAR,
                 cell_ref VARCHAR, row_num INTEGER, column_num INTEGER,
-                cell_type VARCHAR, style_id INTEGER, formula VARCHAR,
+                cell_type VARCHAR, style_id INTEGER, formula VARCHAR, has_formula BOOLEAN,
                 formula_attributes_json VARCHAR, value_raw VARCHAR, value_text VARCHAR,
                 shared_string_index BIGINT, has_inline_string BOOLEAN
             )"""
         )
         for cell_id, cell in enumerate(cell_records, 1):
             connection.execute(
-                "INSERT INTO _internal.xlsx_cells VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "INSERT INTO _internal.xlsx_cells VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 [
                     cell_id, cell.sheet_index, cell.sheet_name, cell.sheet_part,
                     cell.cell_ref, cell.row, cell.column, cell.cell_type,
-                    cell.style_id, cell.formula,
+                    cell.style_id, cell.formula, cell.has_formula,
                     json.dumps(cell.formula_attributes, ensure_ascii=False, sort_keys=True),
                     cell.value_raw, cell.value_text, cell.shared_string_index,
                     cell.has_inline_string,
@@ -824,7 +824,7 @@ def convert_xlsx_to_duckdb(
             "projection_truncated_sheet_count": str(projection_truncated_sheet_count),
             "max_projection_cells": str(max_projection_cells),
             "cell_count": str(len(cell_records)),
-            "formula_cell_count": str(sum(1 for cell in cell_records if cell.formula is not None)),
+            "formula_cell_count": str(sum(1 for cell in cell_records if cell.has_formula)),
             "attachment_count": str(len(attachments)),
             "attachment_read_error_count": str(attachment_read_error_count),
             "control_read_error_count": str(control_read_error_count),
@@ -875,7 +875,7 @@ def convert_xlsx_to_duckdb(
             projection_truncated_sheet_count=projection_truncated_sheet_count,
             max_projection_cells=max_projection_cells,
             cell_count=len(cell_records),
-            formula_cell_count=sum(1 for cell in cell_records if cell.formula is not None),
+            formula_cell_count=sum(1 for cell in cell_records if cell.has_formula),
             ole_stream_read_count=stream_read_count,
             ole_stream_skipped_count=stream_skipped_count,
             attachment_read_error_count=attachment_read_error_count,
