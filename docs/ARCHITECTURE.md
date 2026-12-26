@@ -56,6 +56,20 @@ The `_internal.attachments` table keeps all attachments, including those with no
 
 The adapter also writes the exact input ZIP/XLSX file bytes to `_internal.source_workbook.raw_blob`, with the original file name, byte size and SHA-256. This is the canonical lossless copy of the complete OPC package, including parts not yet interpreted by olecore. The per-sheet DuckDB tables/views are analytical projections (for example, `header_row` may be used to derive column names); they are not a lossless representation of every Excel cell/style/workbook feature. The source BLOB is retained so the original workbook can be reconstructed byte-for-byte.
 
+## 5a. Full XLSX package and physical cell catalogs
+
+`xlsx_catalog.py` is a reusable, standard-library-only companion to the OPC relationship reader. `read_xlsx_package_parts()` catalogs every non-directory ZIP member, resolves Content Types, records compressed/uncompressed sizes, CRC32 and SHA-256, and keeps each part BLOB subject to an explicit per-part limit. `read_xlsx_cells()` catalogs every physically serialized worksheet cell, including raw formula text and formula attributes, style index, raw cached value, shared-string index and resolved text. These catalogs are exported to `_internal.xlsx_package_parts` and `_internal.xlsx_cells`.
+`read_xlsx_structures()` additionally catalogs non-cell XML structure across workbook, worksheets, styles, shared strings, tables, drawings, VML, comments and other XML parts. `_internal.xlsx_structures` retains element paths, attributes, text, relationship IDs and resolved relationship targets; this includes merges, hyperlinks, row/column settings, views, protection, validations, conditional formatting, print settings, and workbook names. XML parse errors, part-size skips and element-limit truncations are represented explicitly and make the structural conversion incomplete.
+`read_xlsx_relationships()` catalogs every OPC `.rels` entry in `_internal.xlsx_relationships`, including root/workbook/worksheet/drawing/table/control relationships and external targets. Missing attributes, invalid internal targets, malformed XML and size-limit skips are explicit statuses and make the relationship catalog incomplete.
+
+The full original XLSX byte stream remains in `_internal.source_workbook.raw_blob`. Package-part BLOBs and cell records are queryable projections, not replacements for the original package. A skipped part or CFB stream is explicitly recorded and makes `ConversionReport.conversion_complete` false. Unknown parts/formats are still retained as raw bytes.
+
+## 5b. Standalone conversion application
+
+The reusable library remains under `src/olecore`. The concrete workflow matching the former two scripts is kept separately in `applications/xlsx_to_duckdb`. It calls the public manifest/attachment APIs, chooses a parser payload or raw fallback, writes per-object files and `ole_map.csv`, removes OLE presentation nodes from a copy of the workbook, adds `OLE_XXXX` identifiers and relative hyperlinks, and invokes the library DuckDB adapter on the untouched source workbook. It adds application-specific `_internal.ole_map`, `_internal.cell_links` and `_internal.v_cell_attachments` tables.
+
+The fixed workbook is a convenience artifact. Only the original XLSX BLOB is promised to be byte-for-byte identical; edited worksheet XML in the fixed copy is serialized and may differ in whitespace/prefix formatting. Formula cells are not overwritten with tokens; they retain their formulas and receive a hyperlink whose tooltip contains the OLE identifiers.
+
 ## 6. Write APIs
 
 build_stream() serializes one schema-defined stream.
