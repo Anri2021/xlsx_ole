@@ -350,6 +350,8 @@ def read_xlsx_cells(
     """
     from .xlsx import read_xlsx_manifest
 
+    if not isinstance(max_xml_size, int) or isinstance(max_xml_size, bool) or max_xml_size < 1:
+        raise ValueError("max_xml_size must be a positive integer")
     source_blob = _read_source(source)
     if sheets is None:
         sheets = read_xlsx_manifest(
