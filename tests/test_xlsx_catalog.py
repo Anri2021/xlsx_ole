@@ -93,3 +93,29 @@ def test_sheet_structure_catalog_keeps_merges_hyperlinks_and_row_column_properti
     assert any(item.attributes.get("ht") == "27" for item in by_name["row"])
     assert any(item.attributes.get("width") == "22" for item in by_name["col"])
     assert any(item.element_name == "pane" for item in records)
+
+
+def test_opc_relationship_catalog_preserves_source_and_external_targets(tmp_path):
+    from olecore import read_xlsx_relationships
+
+    path = tmp_path / "relationships.xlsx"
+    workbook = openpyxl.Workbook()
+    sheet = workbook.active
+    sheet["A1"] = "link"
+    sheet["A1"].hyperlink = "https://example.test/target"
+    workbook.save(path)
+
+    relationships = read_xlsx_relationships(path)
+    assert any(
+        item.relationship_part == "_rels/.rels"
+        and item.relationship_type.endswith("/officeDocument")
+        and item.resolved_target == "xl/workbook.xml"
+        for item in relationships
+    )
+    assert any(
+        item.relationship_type.endswith("/hyperlink")
+        and item.target == "https://example.test/target"
+        and item.is_external is True
+        and item.read_status == "read"
+        for item in relationships
+    )
