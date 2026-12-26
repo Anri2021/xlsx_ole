@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import zipfile
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import openpyxl
@@ -98,7 +99,8 @@ def test_sheet_structure_catalog_keeps_merges_hyperlinks_and_row_column_properti
     assert any(item.attributes.get("width") == "22" for item in by_name["col"])
     assert any(item.element_name == "pane" for item in records)
     assert any(item.source_part.lower().endswith(".vml") and item.element_name == "shape" for item in records)
-    assert any(item.element_name == "t" and item.text == "linked" for item in records)
+    cell = next(item for item in read_xlsx_cells(path) if item.cell_ref == "A1")
+    assert cell.value_text == "linked"
 
 
 def test_opc_relationship_catalog_preserves_source_and_external_targets(tmp_path):
