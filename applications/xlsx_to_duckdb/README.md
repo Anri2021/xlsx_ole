@@ -67,6 +67,8 @@ The application adds `_internal.ole_map`, `_internal.cell_links` and
 `_internal.v_cell_attachments`. These tables provide a SQL equivalent of the
 CSV and attachment-folder map.
 
+The library also exports `_internal.xlsx_structures` for worksheet/workbook metadata and `_internal.conversion_diagnostics` reports XML structure skips/truncations separately from raw source preservation. A caller embedding the app from Python can supply an `OleFormatRegistry` via `run_conversion(..., registry=my_registry)` and a `SignatureRegistry` via `signature_registry=...`; no library changes are needed for new vendor parsers.
+
 ## Completeness and preservation
 
 The process distinguishes exact source preservation from completeness of
