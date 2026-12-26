@@ -236,3 +236,43 @@ def test_inline_tokens_preserve_typed_cell_values_and_extensions():
         "keep me\nOLE_0003"
     ]
     assert any(item.tag.endswith("}extLst") for item in text)
+
+
+def test_application_uses_one_immutable_source_snapshot(tmp_path, monkeypatch):
+    pytest.importorskip("duckdb")
+    import applications.xlsx_to_duckdb.pipeline as pipeline_module
+
+    source = tmp_path / "snapshot.xlsx"
+    output = tmp_path / "snapshot-output"
+    _xlsx_with_two_ole_objects(source)
+    original = source.read_bytes()
+    original_sha = hashlib.sha256(original).hexdigest()
+    real_read_manifest = pipeline_module.read_xlsx_manifest
+    mutated = False
+
+    def mutate_source_after_manifest(snapshot, *args, **kwargs):
+        nonlocal mutated
+        result = real_read_manifest(snapshot, *args, **kwargs)
+        if not mutated:
+            source.write_bytes(b"external concurrent modification")
+            mutated = True
+        return result
+
+    monkeypatch.setattr(
+        pipeline_module, "read_xlsx_manifest", mutate_source_after_manifest
+    )
+    report = run_conversion(source, output)
+
+    assert mutated is True
+    assert report.source_sha256 == original_sha
+    import duckdb
+
+    connection = duckdb.connect(report.duckdb_file, read_only=True)
+    try:
+        source_blob = connection.execute(
+            "SELECT raw_blob FROM _internal.source_workbook WHERE id=1"
+        ).fetchone()[0]
+        assert source_blob == original
+        assert hashlib.sha256(source_blob).hexdigest() == original_sha
+    finally:
+        connection.close()
