@@ -36,6 +36,17 @@ class ConversionReport:
     source_size_bytes: int = 0
     source_sha256: str | None = None
     source_preserved: bool = True
+    package_part_count: int = 0
+    package_part_read_count: int = 0
+    package_part_skipped_count: int = 0
+    cell_count: int = 0
+    formula_cell_count: int = 0
+    ole_stream_read_count: int = 0
+    ole_stream_skipped_count: int = 0
+    attachment_read_error_count: int = 0
+    parser_error_count: int = 0
+    conversion_complete: bool = False
+    incomplete_reasons: tuple[str, ...] = ()
 
 
 def _quote_identifier(value: str) -> str:
@@ -133,6 +144,7 @@ def convert_xlsx_to_duckdb(
     max_total_uncompressed: int = 512 * 1024 * 1024,
     max_xml_size: int = 16 * 1024 * 1024,
     max_blob_size: int = 64 * 1024 * 1024,
+    max_part_size: int | None = None,
     max_stream_bytes: int | None = None,
     max_total_stream_bytes: int | None = None,
     max_directory_entries: int | None = 100_000,
@@ -154,6 +166,7 @@ def convert_xlsx_to_duckdb(
     from .attachments import read_attachments
     from .table_mapping import map_attachment
     from .xlsx import read_xlsx_manifest
+    from .xlsx_catalog import read_xlsx_cells, read_xlsx_package_parts
 
     source_blob, source_name = _snapshot_source(source)
     source_sha256 = hashlib.sha256(source_blob).hexdigest()
@@ -161,6 +174,19 @@ def convert_xlsx_to_duckdb(
         io.BytesIO(source_blob), max_entries=max_entries,
         max_total_uncompressed=max_total_uncompressed,
         max_xml_size=max_xml_size, max_blob_size=max_blob_size,
+    )
+    package_parts = read_xlsx_package_parts(
+        source_blob,
+        max_entries=max_entries,
+        max_total_uncompressed=max_total_uncompressed,
+        max_part_size=max_part_size,
+    )
+    cell_records = read_xlsx_cells(
+        source_blob,
+        manifest.sheets,
+        max_entries=max_entries,
+        max_total_uncompressed=max_total_uncompressed,
+        max_xml_size=max_xml_size,
     )
     attachments = read_attachments(
         io.BytesIO(source_blob), manifest.objects, registry=registry,
@@ -186,6 +212,12 @@ def convert_xlsx_to_duckdb(
     workbook = openpyxl.load_workbook(io.BytesIO(source_blob), data_only=False, read_only=True)
     connection = duckdb.connect(str(destination))
     placed_count = sum(1 for obj, _ in attachments if obj.cell_address is not None)
+    stream_read_count = 0
+    stream_skipped_count = 0
+    attachment_read_error_count = sum(
+        1 for obj, _ in attachments if obj.read_error and not obj.is_external
+    )
+    parser_error_count = 0
     try:
         connection.execute("CREATE SCHEMA IF NOT EXISTS _internal")
         # The raw workbook is the canonical lossless record. The sheet tables
@@ -200,6 +232,43 @@ def convert_xlsx_to_duckdb(
             "INSERT INTO _internal.source_workbook VALUES (1, ?, ?, ?, ?)",
             [source_name, len(source_blob), source_sha256, source_blob],
         )
+        connection.execute(
+            """CREATE TABLE _internal.xlsx_package_parts(
+                id BIGINT, part_name VARCHAR, content_type VARCHAR, compression VARCHAR,
+                compressed_size UBIGINT, size_bytes UBIGINT, crc32 UBIGINT,
+                sha256 VARCHAR, read_status VARCHAR, read_error VARCHAR, raw_blob BLOB
+            )"""
+        )
+        for part_id, part in enumerate(package_parts, 1):
+            connection.execute(
+                "INSERT INTO _internal.xlsx_package_parts VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                [
+                    part_id, part.part_name, part.content_type, part.compression,
+                    part.compressed_size, part.size, part.crc32, part.sha256,
+                    part.read_status, part.read_error, part.raw_blob,
+                ],
+            )
+        connection.execute(
+            """CREATE TABLE _internal.xlsx_cells(
+                id BIGINT, sheet_index INTEGER, sheet_name VARCHAR, sheet_part VARCHAR,
+                cell_ref VARCHAR, row_num INTEGER, column_num INTEGER,
+                cell_type VARCHAR, style_id INTEGER, formula VARCHAR,
+                formula_attributes_json VARCHAR, value_raw VARCHAR, value_text VARCHAR,
+                shared_string_index BIGINT, has_inline_string BOOLEAN
+            )"""
+        )
+        for cell_id, cell in enumerate(cell_records, 1):
+            connection.execute(
+                "INSERT INTO _internal.xlsx_cells VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                [
+                    cell_id, cell.sheet_index, cell.sheet_name, cell.sheet_part,
+                    cell.cell_ref, cell.row, cell.column, cell.cell_type,
+                    cell.style_id, cell.formula,
+                    json.dumps(cell.formula_attributes, ensure_ascii=False, sort_keys=True),
+                    cell.value_raw, cell.value_text, cell.shared_string_index,
+                    cell.has_inline_string,
+                ],
+            )
         connection.execute(
             """CREATE TABLE _internal.controls(
                 id BIGINT, sheet_name VARCHAR, sheet_index INTEGER, name VARCHAR,
@@ -380,8 +449,15 @@ def convert_xlsx_to_duckdb(
             directory_link_anomaly_count += int(parsed.metadata.get("directory_link_anomaly_count", 0))
             directory_tree_anomaly_count += int(parsed.metadata.get("directory_tree_anomaly_count", 0))
             directory_record_validation_anomaly_count += int(parsed.metadata.get("directory_record_validation_anomaly_count", 0))
+            parser_error_count += len(parsed.errors)
             for stream in parsed.streams:
                 stream_count += 1
+                if stream.read_status == "read":
+                    stream_read_count += 1
+                else:
+                    stream_skipped_count += 1
+                if stream.blob is None:
+                    stream_skipped_count += 1
                 connection.execute(
                     stream_insert,
                     [
@@ -546,6 +622,52 @@ def convert_xlsx_to_duckdb(
                 f"AS SELECT * FROM {_quote_identifier(table_name)}"
             )
 
+        package_part_count = len(package_parts)
+        package_part_read_count = sum(1 for part in package_parts if part.raw_blob is not None)
+        package_part_skipped_count = package_part_count - package_part_read_count
+        incomplete_reasons = []
+        if package_part_skipped_count:
+            incomplete_reasons.append("one_or_more_xlsx_package_parts_not_materialized")
+        if attachment_read_error_count:
+            incomplete_reasons.append("one_or_more_attachments_have_read_errors")
+        if stream_skipped_count:
+            incomplete_reasons.append("one_or_more_ole_streams_not_materialized")
+        if any(
+            parsed is not None and (
+                parsed.metadata.get("directory_entry_catalog_truncated")
+                or parsed.metadata.get("stream_catalog_complete") is False
+                or parsed.metadata.get("stream_content_complete") is False
+            )
+            for _, parsed in attachments
+        ):
+            incomplete_reasons.append("one_or_more_cfb_catalogs_are_incomplete")
+        conversion_complete = not incomplete_reasons
+        connection.execute(
+            """CREATE TABLE _internal.conversion_diagnostics(
+                metric VARCHAR PRIMARY KEY, value VARCHAR
+            )"""
+        )
+        diagnostics = {
+            "conversion_complete": str(conversion_complete).lower(),
+            "incomplete_reasons": json.dumps(incomplete_reasons, ensure_ascii=False),
+            "source_sha256": source_sha256,
+            "package_part_count": str(package_part_count),
+            "package_part_read_count": str(package_part_read_count),
+            "package_part_skipped_count": str(package_part_skipped_count),
+            "cell_count": str(len(cell_records)),
+            "formula_cell_count": str(sum(1 for cell in cell_records if cell.formula is not None)),
+            "attachment_count": str(len(attachments)),
+            "attachment_read_error_count": str(attachment_read_error_count),
+            "ole_stream_count": str(stream_count),
+            "ole_stream_read_count": str(stream_read_count),
+            "ole_stream_skipped_count": str(stream_skipped_count),
+            "parser_error_count": str(parser_error_count),
+        }
+        connection.executemany(
+            "INSERT INTO _internal.conversion_diagnostics VALUES (?,?)",
+            list(diagnostics.items()),
+        )
+
         return ConversionReport(
             destination=str(destination),
             sheet_count=len(workbook.worksheets),
@@ -571,6 +693,17 @@ def convert_xlsx_to_duckdb(
             source_size_bytes=len(source_blob),
             source_sha256=source_sha256,
             source_preserved=True,
+            package_part_count=package_part_count,
+            package_part_read_count=package_part_read_count,
+            package_part_skipped_count=package_part_skipped_count,
+            cell_count=len(cell_records),
+            formula_cell_count=sum(1 for cell in cell_records if cell.formula is not None),
+            ole_stream_read_count=stream_read_count,
+            ole_stream_skipped_count=stream_skipped_count,
+            attachment_read_error_count=attachment_read_error_count,
+            parser_error_count=parser_error_count,
+            conversion_complete=conversion_complete,
+            incomplete_reasons=tuple(incomplete_reasons),
         )
     finally:
         connection.close()
