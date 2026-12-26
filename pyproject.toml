@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "olecore-xlsx"
-version = "0.17.0"
-description = "Lossless, extensible OLE/CFB and Office document extraction"
+version = "0.18.0"
+description = "Lossless XLSX/OPC catalog and DuckDB export with optional OLE/CFB inspection"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = []
