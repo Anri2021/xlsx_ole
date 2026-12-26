@@ -407,13 +407,37 @@ def convert_xlsx_to_duckdb(
                 read_status VARCHAR, read_error VARCHAR
             )"""
         )
+        sheet_parts_by_index = {
+            sheet.index: sheet.part_name for sheet in manifest.sheets
+        }
+        manifest_objects_by_relationship = {}
+        for obj in manifest.objects:
+            source_part = sheet_parts_by_index.get(obj.sheet_index)
+            if source_part and obj.relationship_id:
+                manifest_objects_by_relationship[(source_part, obj.relationship_id)] = obj
         for item in embedded_object_records:
+            placement = manifest_objects_by_relationship.get(
+                (item.source_part, item.relationship_id)
+            )
+            cell_reference = item.cell_reference
+            shape_id = item.shape_id
+            program_id = item.program_id
+            sheet_name = item.sheet_name
+            if placement is not None:
+                sheet_name = sheet_name or placement.sheet_name
+                shape_id = shape_id or placement.shape_id
+                program_id = program_id or placement.program_id
+                if cell_reference is None and placement.row and placement.column:
+                    cell_reference = (
+                        f"{openpyxl.utils.get_column_letter(placement.column)}"
+                        f"{placement.row}"
+                    )
             connection.execute(
                 "INSERT INTO _internal.embedded_objects VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 [item.object_id, item.source_part, item.relationship_id,
                  item.relationship_type, item.target_part, item.content_type,
-                 item.object_kind, item.sheet_name, item.cell_reference,
-                 item.shape_id, item.program_id, item.is_external,
+                 item.object_kind, sheet_name, cell_reference,
+                 shape_id, program_id, item.is_external,
                  item.external_target, item.size_bytes, item.sha256,
                  item.read_status, item.read_error],
             )
