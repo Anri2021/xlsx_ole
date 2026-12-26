@@ -64,3 +64,32 @@ def test_physical_cell_catalog_preserves_formula_style_and_values(tmp_path):
     assert by_ref["C1"].style_id is not None
     assert by_ref["D1"].value_text == "literal text"
     assert by_ref["C1"].sheet_name == "Data"
+
+
+def test_sheet_structure_catalog_keeps_merges_hyperlinks_and_row_column_properties(tmp_path):
+    path = tmp_path / "structures.xlsx"
+    workbook = openpyxl.Workbook()
+    sheet = workbook.active
+    sheet.title = "Structure"
+    sheet["A1"] = "linked"
+    sheet["A1"].hyperlink = "https://example.test/resource"
+    sheet.merge_cells("B1:C1")
+    sheet["B1"] = "merged"
+    sheet.row_dimensions[1].height = 27
+    sheet.column_dimensions["A"].width = 22
+    sheet.freeze_panes = "B2"
+    workbook.save(path)
+
+    from olecore import read_xlsx_structures
+
+    records = read_xlsx_structures(path)
+    by_name = {}
+    for item in records:
+        by_name.setdefault(item.element_name, []).append(item)
+
+    assert any(item.attributes.get("ref") == "B1:C1" for item in by_name["mergeCell"])
+    hyperlink = next(item for item in by_name["hyperlink"] if item.attributes.get("ref") == "A1")
+    assert hyperlink.relationship_target == "https://example.test/resource"
+    assert any(item.attributes.get("ht") == "27" for item in by_name["row"])
+    assert any(item.attributes.get("width") == "22" for item in by_name["col"])
+    assert any(item.element_name == "pane" for item in records)
