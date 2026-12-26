@@ -84,12 +84,17 @@ def _open_zip(source):
 
 
 def _validate_package(package: zipfile.ZipFile, max_entries: int, max_total_uncompressed: int):
+    if not isinstance(max_entries, int) or isinstance(max_entries, bool) or max_entries < 1:
+        raise ValueError("max_entries must be a positive integer")
+    if not isinstance(max_total_uncompressed, int) or isinstance(max_total_uncompressed, bool) or max_total_uncompressed < 1:
+        raise ValueError("max_total_uncompressed must be a positive integer")
     infos = package.infolist()
     if len(infos) > max_entries:
         raise XlsxCatalogError(
             f"ZIP member count exceeds configured limit ({len(infos)} > {max_entries})"
         )
     names = set()
+    normalized_names = set()
     total = 0
     for info in infos:
         name = info.filename
@@ -100,11 +105,13 @@ def _validate_package(package: zipfile.ZipFile, max_entries: int, max_total_unco
         if (
             any(part in ("", ".", "..") for part in parts)
             or posixpath.normpath(normalized) != normalized
+            or name.endswith("//")
         ):
             raise XlsxCatalogError(f"non-canonical OPC ZIP member name: {name!r}")
-        if name in names:
-            raise XlsxCatalogError(f"duplicate OPC ZIP member name: {name!r}")
+        if name in names or normalized in normalized_names:
+            raise XlsxCatalogError(f"duplicate or colliding OPC ZIP member name: {name!r}")
         names.add(name)
+        normalized_names.add(normalized)
         total += info.file_size
         if total > max_total_uncompressed:
             raise XlsxCatalogError(
@@ -161,12 +168,12 @@ def read_xlsx_package_parts(
     status. The complete original ZIP bytes should also be retained separately
     for byte-for-byte workbook reconstruction.
     """
-    if not isinstance(max_entries, int) or max_entries < 1:
+    if not isinstance(max_entries, int) or isinstance(max_entries, bool) or max_entries < 1:
         raise ValueError("max_entries must be a positive integer")
-    if not isinstance(max_total_uncompressed, int) or max_total_uncompressed < 1:
+    if not isinstance(max_total_uncompressed, int) or isinstance(max_total_uncompressed, bool) or max_total_uncompressed < 1:
         raise ValueError("max_total_uncompressed must be a positive integer")
     if max_part_size is not None and (
-        not isinstance(max_part_size, int) or max_part_size < 1
+        not isinstance(max_part_size, int) or isinstance(max_part_size, bool) or max_part_size < 1
     ):
         raise ValueError("max_part_size must be a positive integer or None")
     if not isinstance(max_xml_size, int) or isinstance(max_xml_size, bool) or max_xml_size < 1:
@@ -683,25 +690,57 @@ def read_xlsx_relationships(
                     read_status="parse_error", read_error=str(exc)[:2048],
                 ))
                 continue
+            seen_ids: set[str] = set()
             for node in root:
                 if node.tag.rsplit("}", 1)[-1] != "Relationship":
                     continue
                 relationship_id = node.get("Id")
                 target = node.get("Target")
                 relationship_type = node.get("Type")
+                target_mode = node.get("TargetMode")
                 if not relationship_id or target is None or not relationship_type:
                     records.append(XlsxRelationshipRecord(
                         relationship_part, source_part,
                         relationship_id or "", relationship_type or "", target or "",
-                        node.get("TargetMode"), False, None,
+                        target_mode, False, None,
                         read_status="malformed_relationship",
                         read_error="Relationship is missing Id, Type, or Target",
                     ))
                     continue
-                target_mode = node.get("TargetMode")
-                external = (target_mode or "").casefold() == "external"
+                if relationship_id in seen_ids:
+                    records.append(XlsxRelationshipRecord(
+                        relationship_part, source_part, relationship_id,
+                        relationship_type, target, target_mode,
+                        (target_mode or "").casefold() == "external",
+                        None,
+                        read_status="duplicate_relationship_id",
+                        read_error=f"duplicate Relationship Id {relationship_id!r} in {relationship_part}",
+                    ))
+                    continue
+                seen_ids.add(relationship_id)
+                mode = (target_mode or "internal").casefold()
+                external = mode == "external"
+                if mode not in {"internal", "external"}:
+                    records.append(XlsxRelationshipRecord(
+                        relationship_part, source_part, relationship_id,
+                        relationship_type, target, target_mode, False, None,
+                        read_status="invalid_target_mode",
+                        read_error=f"unsupported TargetMode {target_mode!r}",
+                    ))
+                    continue
                 resolved = target if external else _relationship_target(source_part, target)
-                status = "read" if external or resolved is not None else "invalid_target"
+                if external:
+                    status = "read"
+                    error = None
+                elif resolved is None:
+                    status = "invalid_target"
+                    error = "internal relationship target escapes or is invalid for its source part"
+                elif resolved not in names:
+                    status = "missing_target"
+                    error = f"internal relationship target part does not exist: {resolved}"
+                else:
+                    status = "read"
+                    error = None
                 records.append(XlsxRelationshipRecord(
                     relationship_part=relationship_part,
                     source_part=source_part,
@@ -712,6 +751,6 @@ def read_xlsx_relationships(
                     is_external=external,
                     resolved_target=resolved,
                     read_status=status,
-                    read_error=None if status == "read" else "internal relationship target escapes or is invalid for its source part",
+                    read_error=error,
                 ))
         return tuple(records)
