@@ -199,6 +199,7 @@ def convert_xlsx_to_duckdb(
         max_entries=max_entries,
         max_total_uncompressed=max_total_uncompressed,
         max_part_size=max_part_size,
+        max_xml_size=max_xml_size,
     )
     cell_records = read_xlsx_cells(
         source_blob,
