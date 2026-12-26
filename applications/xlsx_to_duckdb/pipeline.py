@@ -289,18 +289,44 @@ def _find_or_create_cell(row_node, reference: str, column: int):
 
 
 def _add_inline_tokens(cell, tokens: list[str], shared_strings: list[str]) -> None:
+    """Show OLE identifiers in text/blank cells without changing typed values.
+
+    Formula, numeric, boolean, date and error cells retain their original XML
+    value and type. The hyperlink tooltip/display still identifies attachments
+    in those cells. For text and empty cells, identifiers are appended as an
+    inline string. Unknown extension children are left untouched.
+    """
     formula = next((n for n in cell if _local(n.tag) == "f"), None)
     if formula is not None:
         return
+
+    cell_type = cell.get("t")
+    value_node = next((n for n in cell if _local(n.tag) == "v"), None)
+    inline_node = next((n for n in cell if _local(n.tag) == "is"), None)
+    if value_node is not None and value_node.text is not None and cell_type not in {"s", "str"}:
+        # No explicit string type means numeric; b/e/d are also typed values.
+        return
+    if cell_type not in {None, "s", "str", "inlineStr"}:
+        return
+
     original = _cell_text(cell, shared_strings)
     text = "\n".join(([original] if original else []) + tokens)
+
     for child in list(cell):
-        cell.remove(child)
+        if _local(child.tag) in {"v", "is"}:
+            cell.remove(child)
     cell.set("t", "inlineStr")
-    inline = ET.SubElement(cell, f"{{{_MAIN_NS}}}is")
+    inline = ET.Element(f"{{{_MAIN_NS}}}is")
     text_node = ET.SubElement(inline, f"{{{_MAIN_NS}}}t")
     text_node.set(f"{{{_XML_NS}}}space", "preserve")
     text_node.text = text
+    # Preserve extLst and any other extension child nodes in their original
+    # relative order by inserting the new inline string before extLst.
+    ext_index = next(
+        (index for index, item in enumerate(list(cell)) if _local(item.tag) == "extLst"),
+        len(cell),
+    )
+    cell.insert(ext_index, inline)
 
 
 def _remove_ole_nodes(sheet_root) -> tuple[set[str], set[str]]:
