@@ -80,6 +80,7 @@ def test_object_catalog_uses_full_relationship_uri_and_content_type(tmp_path):
     assert by_id["rChart"].object_kind == "chart"
     assert by_id["rUnknown"].object_kind == "unknown"
     assert by_id["rExternal"].is_external is True
+    assert by_id["rExternal"].object_kind == "external_reference"
     assert by_id["rExternal"].external_target == "https://example.invalid/object"
 
 
