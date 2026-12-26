@@ -92,8 +92,35 @@ def _parse_xml(raw: bytes):
     return ET.fromstring(raw, parser=parser)
 
 
-def _serialize_xml(root) -> bytes:
-    return ET.tostring(root, encoding="utf-8", xml_declaration=True)
+def _serialize_xml(root, original_raw: bytes | None = None) -> bytes:
+    """Serialize edited XML while retaining unused namespace declarations.
+
+    OOXML's mc:Ignorable attribute may name prefixes not otherwise referenced
+    by element tags. ElementTree drops unused declarations unless restored.
+    """
+    serialized = ET.tostring(root, encoding="utf-8", xml_declaration=True)
+    if not original_raw:
+        return serialized
+    declaration_end = original_raw.find(b"?>")
+    root_start = original_raw.find(b"<", declaration_end + 2 if declaration_end >= 0 else 0)
+    root_end = original_raw.find(b">", root_start)
+    output_decl_end = serialized.find(b"?>")
+    output_root_start = serialized.find(b"<", output_decl_end + 2 if output_decl_end >= 0 else 0)
+    output_root_end = serialized.find(b">", output_root_start)
+    if min(root_start, root_end, output_root_start, output_root_end) < 0:
+        return serialized
+    original_start_tag = original_raw[root_start:root_end]
+    output_start_tag = serialized[output_root_start:output_root_end]
+    declarations = re.findall(rb'xmlns(?::[A-Za-z_][A-Za-z0-9_.-]*)?="[^"]+"', original_start_tag)
+    missing = []
+    for declaration in declarations:
+        name = declaration.split(b"=", 1)[0]
+        if name + b"=" not in output_start_tag:
+            missing.append(declaration)
+    if not missing:
+        return serialized
+    insertion = b" " + b" ".join(missing)
+    return serialized[:output_root_end] + insertion + serialized[output_root_end:]
 
 
 def _rels_part(source_part: str) -> str:
@@ -340,7 +367,7 @@ def _remove_shapes_from_part(raw: bytes, shape_ids: set[str], part_type: str) ->
         if parent is not None:
             parent.remove(node)
             removed.add(node)
-    return _serialize_xml(root) if removed else None
+    return _serialize_xml(root, raw) if removed else None
 
 
 def _insert_hyperlinks(sheet_root, sheet_data, links, shared_strings, relationship_root):
@@ -363,6 +390,8 @@ def _insert_hyperlinks(sheet_root, sheet_data, links, shared_strings, relationsh
         sheet_root.insert(index, hyperlinks)
 
     for reference, item in sorted(links.items()):
+        if not item.get("target"):
+            continue
         for previous in list(hyperlinks):
             if previous.get("ref") == reference:
                 hyperlinks.remove(previous)
@@ -424,7 +453,7 @@ def _remove_content_type_overrides(raw: bytes, removed_parts: set[str]) -> bytes
         if _local(node.tag) == "Override" and node.get("PartName", "").lstrip("/") in removed_parts:
             root.remove(node)
             changed = True
-    return _serialize_xml(root) if changed else None
+    return _serialize_xml(root, raw) if changed else None
 
 
 def _write_linked_workbook(
@@ -550,7 +579,12 @@ def _write_linked_workbook(
             item["tokens"].append(record["link_id"])
             if item["target"] is None:
                 if record.get("rel_path"):
-                    item["target"] = quote(record["rel_path"], safe="/")
+                    sheet_part = sheets_by_index[sheet_index].part_name
+                    relative_target = posixpath.relpath(
+                        record["rel_path"],
+                        start=posixpath.dirname(sheet_part) or ".",
+                    )
+                    item["target"] = quote(relative_target, safe="/.")
                 elif obj.is_external and obj.external_target:
                     item["target"] = obj.external_target
 
@@ -564,8 +598,10 @@ def _write_linked_workbook(
                 sheet_root, sheet_data, cell_links, shared_strings, relationship_root
             )
 
-        changed_parts[sheet_part] = _serialize_xml(sheet_root)
-        changed_parts[relationships_part] = _serialize_xml(relationship_root)
+        changed_parts[sheet_part] = _serialize_xml(sheet_root, sheet_raw)
+        changed_parts[relationships_part] = _serialize_xml(
+            relationship_root, entries.get(relationships_part)
+        )
         rewritten_sheets += 1
 
     entries.update(changed_parts)
