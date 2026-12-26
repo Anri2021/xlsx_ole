@@ -18,7 +18,8 @@ def _xlsx_with_two_ole_objects(path: Path):
     sheet.title = "Data"
     sheet["A1"] = 10
     sheet["B1"] = 20
-    sheet["C2"] = "Attachment cell"
+    # An OLE anchor can coexist with a meaningful typed cell value.
+    sheet["C2"] = 123
     sheet["D2"] = "=A1+B1"
     sheet["D2"].number_format = "0.00"
     sheet["A1"].hyperlink = "https://example.test/original"
@@ -133,9 +134,11 @@ def test_unified_application_extracts_links_csv_and_duckdb(tmp_path):
     fixed = openpyxl.load_workbook(report.fixed_xlsx, data_only=False)
     try:
         sheet = fixed["Data"]
-        assert "OLE_0001" in sheet["C2"].value
-        assert "OLE_0002" in sheet["C2"].value
+        assert sheet["C2"].value == 123
         assert sheet["C2"].hyperlink is not None
+        assert "OLE_0001" in sheet["C2"].hyperlink.tooltip
+        assert "OLE_0002" in sheet["C2"].hyperlink.tooltip
+        assert sheet["C2"].hyperlink.display == "OLE_0001 (+1)"
         assert sheet["C2"].hyperlink.target.startswith("../../attachments/")
         assert "/c03" in sheet["C2"].hyperlink.target
         assert not sheet["C2"].hyperlink.target.lower().endswith(".pdf")
@@ -203,3 +206,33 @@ def test_unified_application_extracts_links_csv_and_duckdb(tmp_path):
 
 def report_path(value):
     return Path(value)
+
+
+def test_inline_tokens_preserve_typed_cell_values_and_extensions():
+    from applications.xlsx_to_duckdb.pipeline import _add_inline_tokens
+
+    main_ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+
+    numeric = ET.Element(f"{{{main_ns}}}c", {"r": "A1"})
+    ET.SubElement(numeric, f"{{{main_ns}}}v").text = "123"
+    ET.SubElement(numeric, f"{{{main_ns}}}extLst")
+    original_numeric = ET.tostring(numeric)
+    _add_inline_tokens(numeric, ["OLE_0001"], [])
+    assert ET.tostring(numeric) == original_numeric
+
+    boolean = ET.Element(f"{{{main_ns}}}c", {"r": "B1", "t": "b"})
+    ET.SubElement(boolean, f"{{{main_ns}}}v").text = "1"
+    original_boolean = ET.tostring(boolean)
+    _add_inline_tokens(boolean, ["OLE_0002"], [])
+    assert ET.tostring(boolean) == original_boolean
+
+    text = ET.Element(f"{{{main_ns}}}c", {"r": "C1", "t": "inlineStr"})
+    inline = ET.SubElement(text, f"{{{main_ns}}}is")
+    ET.SubElement(inline, f"{{{main_ns}}}t").text = "keep me"
+    ET.SubElement(text, f"{{{main_ns}}}extLst")
+    _add_inline_tokens(text, ["OLE_0003"], [])
+    assert text.get("t") == "inlineStr"
+    assert [item.text for item in text.iter() if item.tag.endswith("}t")] == [
+        "keep me\nOLE_0003"
+    ]
+    assert any(item.tag.endswith("}extLst") for item in text)
