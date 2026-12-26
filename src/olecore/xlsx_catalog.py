@@ -583,12 +583,16 @@ def read_xlsx_structures(
                     # formula/value payloads to XlsxCellRecord.
                     children = []
                     sibling_counts: dict[str, int] = {}
+                    cell_path = (
+                        f"{parent_path}/c[@r={node.get('r', '')}]"
+                        if parent_path else f"c[@r={node.get('r', '')}]"
+                    )
                     for child_node in list(node):
                         child_name = child_node.tag.rsplit("}", 1)[-1]
                         if child_name in {"f", "v"}:
                             continue
                         sibling_counts[child_name] = sibling_counts.get(child_name, 0) + 1
-                        children.append((child_node, parent_path, sibling_counts[child_name]))
+                        children.append((child_node, cell_path, sibling_counts[child_name]))
                     stack.extend(reversed(children))
                     continue
                 visited += 1
