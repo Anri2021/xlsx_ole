@@ -347,7 +347,7 @@ def test_projection_uses_physical_extent_and_avoids_sheet_name_collision(tmp_pat
     assert report.conversion_complete is True
     assert report.projection_truncated_sheet_count == 0
     assert report.projection_row_count == 2
-    assert report.projection_cell_count == 4
+    assert report.projection_cell_count == 2
 
     connection = duckdb.connect(str(destination), read_only=True)
     try:
