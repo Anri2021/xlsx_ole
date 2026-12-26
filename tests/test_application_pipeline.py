@@ -164,6 +164,15 @@ def test_unified_application_extracts_links_csv_and_duckdb(tmp_path):
         ).fetchone()[0]
         assert formula == "A1+B1"
 
+        external_link = connection.execute(
+            "SELECT target, is_external, read_status FROM _internal.xlsx_relationships "
+            "WHERE relationship_type LIKE '%/hyperlink' AND target='https://example.test/original'"
+        ).fetchone()
+        assert external_link == ("https://example.test/original", True, "read")
+        assert connection.execute(
+            "SELECT count(*) FROM _internal.xlsx_relationships"
+        ).fetchone()[0] > 0
+
         structures = connection.execute(
             "SELECT element_name, attributes_json, relationship_target "
             "FROM _internal.xlsx_structures"
