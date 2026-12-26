@@ -50,6 +50,30 @@ def build_parser() -> argparse.ArgumentParser:
         help="Maximum size of an embedded package part in bytes (default: 64 MiB)",
     )
     parser.add_argument(
+        "--max-entries",
+        type=int,
+        default=100_000,
+        help="Maximum number of ZIP parts in the workbook (default: 100000)",
+    )
+    parser.add_argument(
+        "--max-total-uncompressed",
+        type=int,
+        default=512 * 1024 * 1024,
+        help="Maximum cumulative uncompressed ZIP size in bytes (default: 512 MiB)",
+    )
+    parser.add_argument(
+        "--max-xml-size",
+        type=int,
+        default=16 * 1024 * 1024,
+        help="Maximum XML part size in bytes (default: 16 MiB)",
+    )
+    parser.add_argument(
+        "--max-structure-elements",
+        type=int,
+        default=2_000_000,
+        help="Maximum aggregate XML structure records (default: 2000000)",
+    )
+    parser.add_argument(
         "--max-part-size",
         type=int,
         default=None,
@@ -93,6 +117,10 @@ def main(argv: list[str] | None = None) -> int:
             header_row=None if args.no_header else args.header_row,
             ansi_encoding=args.ansi_encoding,
             max_blob_size=args.max_blob_size,
+            max_entries=args.max_entries,
+            max_total_uncompressed=args.max_total_uncompressed,
+            max_xml_size=args.max_xml_size,
+            max_structure_elements=args.max_structure_elements,
             max_part_size=args.max_part_size,
             max_stream_bytes=args.max_stream_bytes,
             max_total_stream_bytes=args.max_total_stream_bytes,
