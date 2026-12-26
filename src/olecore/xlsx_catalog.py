@@ -618,6 +618,8 @@ class XlsxRelationshipRecord:
     target_mode: str | None
     is_external: bool
     resolved_target: str | None
+    read_status: str = "read"
+    read_error: str | None = None
 
 
 def read_xlsx_relationships(
@@ -634,8 +636,6 @@ def read_xlsx_relationships(
         for info in infos:
             if info.is_dir() or not info.filename.endswith(".rels"):
                 continue
-            if info.file_size > max_xml_size:
-                continue
             relationship_part = info.filename
             if relationship_part == "_rels/.rels":
                 source_part = ""
@@ -645,9 +645,20 @@ def read_xlsx_relationships(
                     continue
                 prefix, tail = relationship_part.split(marker, 1)
                 source_part = posixpath.join(prefix, tail[:-5])
+            if info.file_size > max_xml_size:
+                records.append(XlsxRelationshipRecord(
+                    relationship_part, source_part, "", "", "", None, False, None,
+                    read_status="skipped_size_limit",
+                    read_error=f"relationships part exceeds max_xml_size ({info.file_size} > {max_xml_size})",
+                ))
+                continue
             try:
                 root = ET.fromstring(package.read(info))
-            except (ET.ParseError, KeyError, OSError, RuntimeError):
+            except (ET.ParseError, KeyError, OSError, RuntimeError) as exc:
+                records.append(XlsxRelationshipRecord(
+                    relationship_part, source_part, "", "", "", None, False, None,
+                    read_status="parse_error", read_error=str(exc)[:2048],
+                ))
                 continue
             for node in root:
                 if node.tag.rsplit("}", 1)[-1] != "Relationship":
@@ -656,10 +667,18 @@ def read_xlsx_relationships(
                 target = node.get("Target")
                 relationship_type = node.get("Type")
                 if not relationship_id or target is None or not relationship_type:
+                    records.append(XlsxRelationshipRecord(
+                        relationship_part, source_part,
+                        relationship_id or "", relationship_type or "", target or "",
+                        node.get("TargetMode"), False, None,
+                        read_status="malformed_relationship",
+                        read_error="Relationship is missing Id, Type, or Target",
+                    ))
                     continue
                 target_mode = node.get("TargetMode")
                 external = (target_mode or "").casefold() == "external"
                 resolved = target if external else _relationship_target(source_part, target)
+                status = "read" if external or resolved is not None else "invalid_target"
                 records.append(XlsxRelationshipRecord(
                     relationship_part=relationship_part,
                     source_part=source_part,
@@ -669,5 +688,7 @@ def read_xlsx_relationships(
                     target_mode=target_mode,
                     is_external=external,
                     resolved_target=resolved,
+                    read_status=status,
+                    read_error=None if status == "read" else "internal relationship target escapes or is invalid for its source part",
                 ))
         return tuple(records)
