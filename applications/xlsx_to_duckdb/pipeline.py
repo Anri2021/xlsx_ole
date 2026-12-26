@@ -40,7 +40,8 @@ _TOKEN_RE = re.compile(r"^OLE_[0-9]{4,}$")
 _CSV_FIELDS = [
     "id", "link_id", "unique_prefix", "subfolder", "rel_path",
     "sheet_idx", "sheet_name", "r", "c", "row_off", "col_off", "ord",
-    "file_name_text", "display_name", "ext", "format_id", "extractor",
+    "file_name_text", "file_name_emf", "display_name", "ext",
+    "declared_ext", "magic_ext", "format_id", "extractor",
     "payload_status", "parser_status", "prog_id", "relationship_type",
     "source_entry", "icon_entry", "external_target", "is_external",
     "data_size", "data_sha256", "raw_size", "raw_sha256", "read_error",
@@ -582,6 +583,13 @@ def _write_linked_workbook(
                 "target": None,
             })
             item["tokens"].append(record["link_id"])
+            if len(item["tokens"]) > 1:
+                sheet_part = sheets_by_index[obj.sheet_index].part_name
+                relative_target = posixpath.relpath(
+                    record["subfolder"],
+                    start=posixpath.dirname(sheet_part) or ".",
+                )
+                item["target"] = quote(relative_target, safe="/.")
             if item["target"] is None:
                 if record.get("rel_path"):
                     sheet_part = sheets_by_index[sheet_index].part_name
@@ -717,9 +725,12 @@ def _build_records(output_dir: Path, manifest, attachments, *, signature_registr
             "row_off": obj.row_offset,
             "col_off": obj.column_offset,
             "ord": obj.ordinal,
-            "file_name_text": selected.display_name or "",
+            "file_name_text": selected.text_name or "",
+            "file_name_emf": selected.emf_name or "",
             "display_name": selected.display_name or f"{aid:04d}{extension}",
             "ext": extension,
+            "declared_ext": selected.declared_extension or "",
+            "magic_ext": selected.magic_extension or "",
             "format_id": selected.format_id or "",
             "extractor": selected.extractor,
             "payload_status": selected.status,
@@ -762,7 +773,8 @@ def _append_application_tables(db_path: Path, records: list[dict[str, Any]], man
                 id BIGINT PRIMARY KEY, link_id VARCHAR UNIQUE, unique_prefix VARCHAR,
                 subfolder VARCHAR, rel_path VARCHAR, sheet_idx INTEGER, sheet_name VARCHAR,
                 row_num INTEGER, column_num INTEGER, row_offset BIGINT, column_offset BIGINT,
-                ordinal INTEGER, file_name_text VARCHAR, display_name VARCHAR, extension VARCHAR,
+                ordinal INTEGER, file_name_text VARCHAR, file_name_emf VARCHAR,
+                display_name VARCHAR, extension VARCHAR, declared_ext VARCHAR, magic_ext VARCHAR,
                 format_id VARCHAR, extractor VARCHAR, payload_status VARCHAR, parser_status VARCHAR,
                 program_id VARCHAR, relationship_type VARCHAR, source_entry VARCHAR, icon_entry VARCHAR,
                 external_target VARCHAR, is_external BOOLEAN, data_size UBIGINT,
@@ -783,8 +795,9 @@ def _append_application_tables(db_path: Path, records: list[dict[str, Any]], man
                 record["id"], record["link_id"], record["unique_prefix"], record["subfolder"],
                 record["rel_path"], record["sheet_idx"], record["sheet_name"],
                 record["r"] or None, record["c"] or None, record["row_off"], record["col_off"],
-                record["ord"], record["file_name_text"] or None, record["display_name"],
-                record["ext"], record["format_id"] or None, record["extractor"],
+                record["ord"], record["file_name_text"] or None, record["file_name_emf"] or None,
+                record["display_name"], record["ext"], record["declared_ext"] or None,
+                record["magic_ext"] or None, record["format_id"] or None, record["extractor"],
                 record["payload_status"], record["parser_status"], record["prog_id"] or None,
                 record["relationship_type"] or None, record["source_entry"] or None,
                 record["icon_entry"] or None, record["external_target"] or None,
@@ -799,7 +812,7 @@ def _append_application_tables(db_path: Path, records: list[dict[str, Any]], man
                 ])
         if rows:
             connection.executemany(
-                "INSERT INTO _internal.ole_map VALUES (" + ",".join(["?"] * 33) + ")",
+                "INSERT INTO _internal.ole_map VALUES (" + ",".join(["?"] * 36) + ")",
                 rows,
             )
         if links:
