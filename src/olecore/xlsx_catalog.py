@@ -114,10 +114,16 @@ def _validate_package(package: zipfile.ZipFile, max_entries: int, max_total_unco
     return infos, names, total
 
 
-def _content_type_lookup(package: zipfile.ZipFile, names: set[str]) -> dict[str, str]:
+def _content_type_lookup(
+    package: zipfile.ZipFile, names: set[str], *, max_xml_size: int
+) -> dict[str, str]:
     part = "[Content_Types].xml"
     if part not in names:
         return {}
+    if package.getinfo(part).file_size > max_xml_size:
+        raise XlsxCatalogError(
+            f"[Content_Types].xml exceeds max_xml_size ({package.getinfo(part).file_size} > {max_xml_size})"
+        )
     try:
         root = ET.fromstring(package.read(part))
     except (ET.ParseError, KeyError, OSError, RuntimeError) as exc:
@@ -147,6 +153,7 @@ def read_xlsx_package_parts(
     max_entries: int = 100_000,
     max_total_uncompressed: int = 512 * 1024 * 1024,
     max_part_size: int | None = None,
+    max_xml_size: int = 16 * 1024 * 1024,
 ) -> tuple[XlsxPackagePart, ...]:
     """Return a complete inventory of ZIP parts and their bytes/hashes.
 
@@ -162,10 +169,12 @@ def read_xlsx_package_parts(
         not isinstance(max_part_size, int) or max_part_size < 1
     ):
         raise ValueError("max_part_size must be a positive integer or None")
+    if not isinstance(max_xml_size, int) or isinstance(max_xml_size, bool) or max_xml_size < 1:
+        raise ValueError("max_xml_size must be a positive integer")
 
     with _open_zip(source) as package:
         infos, names, _ = _validate_package(package, max_entries, max_total_uncompressed)
-        content_types = _content_type_lookup(package, names)
+        content_types = _content_type_lookup(package, names, max_xml_size=max_xml_size)
         records = []
         for info in infos:
             if info.is_dir():
@@ -231,12 +240,14 @@ def _relationship_target(source_part: str, target: str) -> str | None:
 
 
 def _workbook_and_shared_strings_parts(
-    package: zipfile.ZipFile, names: set[str]
+    package: zipfile.ZipFile, names: set[str], *, max_xml_size: int
 ) -> tuple[str, str | None]:
     workbook_part = "xl/workbook.xml"
     shared_part = None
     root_rels = "_rels/.rels"
     if root_rels in names:
+        if package.getinfo(root_rels).file_size > max_xml_size:
+            raise XlsxCatalogError("package root relationships part exceeds max_xml_size")
         try:
             root = ET.fromstring(package.read(root_rels))
             for node in root:
@@ -254,6 +265,8 @@ def _workbook_and_shared_strings_parts(
         posixpath.basename(workbook_part) + ".rels",
     )
     if workbook_rels in names:
+        if package.getinfo(workbook_rels).file_size > max_xml_size:
+            raise XlsxCatalogError("workbook relationships part exceeds max_xml_size")
         try:
             root = ET.fromstring(package.read(workbook_rels))
             for node in root:
@@ -272,10 +285,14 @@ def _workbook_and_shared_strings_parts(
 
 
 def _shared_strings(
-    package: zipfile.ZipFile, names: set[str], part: str | None
+    package: zipfile.ZipFile, names: set[str], part: str | None, *, max_xml_size: int
 ) -> list[str]:
     if not part or part not in names:
         return []
+    if package.getinfo(part).file_size > max_xml_size:
+        raise XlsxCatalogError(
+            f"shared strings part exceeds max_xml_size ({package.getinfo(part).file_size} > {max_xml_size})"
+        )
     try:
         root = ET.fromstring(package.read(part))
     except (ET.ParseError, KeyError, OSError, RuntimeError) as exc:
@@ -337,8 +354,12 @@ def read_xlsx_cells(
     with _open_zip(source) as package:
         infos, names, _ = _validate_package(package, max_entries, max_total_uncompressed)
         info_by_name = {item.filename: item for item in infos}
-        _, shared_strings_part = _workbook_and_shared_strings_parts(package, names)
-        strings = _shared_strings(package, names, shared_strings_part)
+        _, shared_strings_part = _workbook_and_shared_strings_parts(
+            package, names, max_xml_size=max_xml_size
+        )
+        strings = _shared_strings(
+            package, names, shared_strings_part, max_xml_size=max_xml_size
+        )
         records = []
         for sheet in sheets:
             info = info_by_name.get(sheet.part_name)
@@ -472,7 +493,7 @@ def read_xlsx_structures(
         xml_parts = [
             info for info in infos
             if not info.is_dir()
-            and info.filename.lower().endswith(".xml")
+            and info.filename.lower().endswith((".xml", ".vml"))
             and "/_rels/" not in info.filename
         ]
         records: list[XlsxStructureRecord] = []
@@ -524,7 +545,7 @@ def read_xlsx_structures(
                 posixpath.basename(info.filename) + ".rels",
             )
             relationships: dict[str, tuple[str | None, bool]] = {}
-            if rels_name in names:
+            if rels_name in names and package.getinfo(rels_name).file_size <= max_xml_size:
                 try:
                     rel_root = ET.fromstring(package.read(rels_name))
                     for relationship in rel_root:
@@ -630,8 +651,10 @@ def read_xlsx_relationships(
     max_xml_size: int = 16 * 1024 * 1024,
 ) -> tuple[XlsxRelationshipRecord, ...]:
     """Catalog all OPC Relationships parts, including external and orphan links."""
+    if not isinstance(max_xml_size, int) or isinstance(max_xml_size, bool) or max_xml_size < 1:
+        raise ValueError("max_xml_size must be a positive integer")
     with _open_zip(source) as package:
-        infos, _, _ = _validate_package(package, max_entries, max_total_uncompressed)
+        infos, names, _ = _validate_package(package, max_entries, max_total_uncompressed)
         records = []
         for info in infos:
             if info.is_dir() or not info.filename.endswith(".rels"):
