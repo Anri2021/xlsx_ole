@@ -30,7 +30,7 @@ from .xlsx import XlsxManifest, XlsxPackageError, read_xlsx_manifest, read_xlsx_
 from .attachments import read_attachments, read_xlsx_attachments
 from .attachment_payload import AttachmentPayload, select_xlsx_attachment_payload
 from .emf import extract_emf_text, extract_emf_caption_name
-from .xlsx_catalog import XlsxCatalogError, XlsxPackagePart, XlsxCellRecord, XlsxStructureRecord, read_xlsx_package_parts, read_xlsx_cells, read_xlsx_structures
+from .xlsx_catalog import XlsxCatalogError, XlsxPackagePart, XlsxCellRecord, XlsxStructureRecord, XlsxRelationshipRecord, read_xlsx_package_parts, read_xlsx_cells, read_xlsx_structures, read_xlsx_relationships
 from .property_sets import PropertySetError, parse_property_set_stream
 from .monikers import parse_moniker
 from .biff_drawing import BiffDrawingError, parse_biff_drawing_stream
@@ -57,8 +57,8 @@ __all__ = [
     "read_attachments", "read_xlsx_attachments", "group_by_cell", "objects_at",
     "AttachmentPayload", "select_xlsx_attachment_payload",
     "extract_emf_text", "extract_emf_caption_name",
-    "XlsxCatalogError", "XlsxPackagePart", "XlsxCellRecord", "XlsxStructureRecord",
-    "read_xlsx_package_parts", "read_xlsx_cells", "read_xlsx_structures",
+    "XlsxCatalogError", "XlsxPackagePart", "XlsxCellRecord", "XlsxStructureRecord", "XlsxRelationshipRecord",
+    "read_xlsx_package_parts", "read_xlsx_cells", "read_xlsx_structures", "read_xlsx_relationships",
     "SignatureRegistry", "SignatureSpec", "detect_signature",
     "FieldSpec", "OleFormatRegistry", "PayloadDecoder", "StreamFormatSpec",
     "make_default_registry", "parse_stream", "build_stream", "CompoundFileBuilder", "CfbpyCompoundFileBuilder",
