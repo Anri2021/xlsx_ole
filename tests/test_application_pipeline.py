@@ -276,3 +276,32 @@ def test_application_uses_one_immutable_source_snapshot(tmp_path, monkeypatch):
         assert hashlib.sha256(source_blob).hexdigest() == original_sha
     finally:
         connection.close()
+
+
+def test_attachment_output_paths_cannot_escape_through_symlinks(tmp_path):
+    from applications.xlsx_to_duckdb.pipeline import _resolve_output_path
+
+    output = tmp_path / "output"
+    outside = tmp_path / "outside"
+    (output / "attachments").mkdir(parents=True)
+    outside.mkdir()
+    try:
+        (output / "attachments" / "s01").symlink_to(outside, target_is_directory=True)
+    except OSError:
+        pytest.skip("symlink creation is not available on this platform")
+
+    with pytest.raises(ValueError, match="escapes output directory"):
+        _resolve_output_path(
+            output, "attachments/s01/r0001/c01/0001.bin"
+        )
+
+
+def test_application_rejects_boolean_resource_limits_before_creating_output(tmp_path):
+    source = tmp_path / "input.xlsx"
+    output = tmp_path / "not-created"
+    _xlsx_with_two_ole_objects(source)
+
+    with pytest.raises(ValueError, match="max_projection_cells"):
+        run_conversion(source, output, max_projection_cells=True)
+
+    assert not output.exists()
