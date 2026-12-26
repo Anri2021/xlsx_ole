@@ -452,11 +452,9 @@ def convert_xlsx_to_duckdb(
             parser_error_count += len(parsed.errors)
             for stream in parsed.streams:
                 stream_count += 1
-                if stream.read_status == "read":
+                if stream.read_status == "read" and stream.blob is not None:
                     stream_read_count += 1
                 else:
-                    stream_skipped_count += 1
-                if stream.blob is None:
                     stream_skipped_count += 1
                 connection.execute(
                     stream_insert,
