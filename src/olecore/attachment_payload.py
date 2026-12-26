@@ -63,6 +63,7 @@ def select_xlsx_attachment_payload(
     raw_blob = bytes(raw_blob)
 
     name = getattr(parsed, "declared_name", None) if parsed is not None else None
+    text_name = name
     format_id = getattr(parsed, "format_id", None) if parsed is not None else None
     selected: bytes | None = None
     extractor = "raw_container"
@@ -81,6 +82,8 @@ def select_xlsx_attachment_payload(
         if len(payload_objects) == 1:
             source_path = getattr(payload_objects[0], "native_stream_path", None)
             name = name or getattr(payload_objects[0], "name", None)
+            if text_name is None:
+                text_name = name
             format_id = format_id or getattr(payload_objects[0], "format_id", None)
 
     if selected is None and parsed is not None:
@@ -142,7 +145,7 @@ def select_xlsx_attachment_payload(
         status=status,
         source_stream_path=tuple(source_path) if source_path else None,
         emf_name=emf_name,
-        text_name=name if name != emf_name else None,
+        text_name=text_name,
         declared_extension=declared_extension,
         magic_extension=magic_extension,
     )
