@@ -1099,6 +1099,10 @@ def run_conversion(
     rewritten_sheets, removed_parts = _write_linked_workbook(
         source_path, fixed_path, manifest, attachments, records
     )
+    verification_errors = []
+    verification_errors.extend(_verify_attachment_files(output_dir, records))
+    verification_errors.extend(_verify_csv_map(csv_path, records))
+    verification_errors.extend(_verify_fixed_workbook(fixed_path, manifest, records))
     db_path = output_dir / f"{source_path.stem}.duckdb"
     temporary_db_path = output_dir / f".{source_path.stem}.building.duckdb"
     if temporary_db_path.exists():
@@ -1122,6 +1126,29 @@ def run_conversion(
             attachments=attachments,
         )
         _append_application_tables(temporary_db_path, records, manifest, fixed_path, csv_path)
+        verification_errors.extend(
+            _verify_duckdb(temporary_db_path, records, hashlib.sha256(source_path.read_bytes()).hexdigest())
+        )
+        if verification_errors:
+            diagnostic_connection = duckdb.connect(str(temporary_db_path))
+            try:
+                diagnostic_connection.execute(
+                    "UPDATE _internal.conversion_diagnostics SET value='false' WHERE metric='conversion_complete'"
+                )
+                diagnostic_connection.execute(
+                    "UPDATE _internal.conversion_diagnostics SET value=? WHERE metric='incomplete_reasons'",
+                    [json.dumps(["application_integrity_checks_failed"], ensure_ascii=False)],
+                )
+                diagnostic_connection.execute(
+                    "INSERT OR REPLACE INTO _internal.conversion_diagnostics VALUES ('application_verification_error_count', ?)",
+                    [str(len(verification_errors))],
+                )
+                diagnostic_connection.execute(
+                    "INSERT OR REPLACE INTO _internal.conversion_diagnostics VALUES ('application_verification_errors', ?)",
+                    [json.dumps(verification_errors, ensure_ascii=False)],
+                )
+            finally:
+                diagnostic_connection.close()
         os.replace(temporary_db_path, db_path)
     except Exception:
         try:
@@ -1136,6 +1163,8 @@ def run_conversion(
         incomplete_reasons.append("one_or_more_attachment_extraction_warnings")
     if any(not record["rel_path"] and not record["is_external"] for record in records):
         incomplete_reasons.append("one_or_more_attachments_have_no_exportable_payload")
+    if verification_errors:
+        incomplete_reasons.append("application_integrity_checks_failed")
     conversion_complete = db_report.conversion_complete and not incomplete_reasons
     # Reflect application-layer extraction results in the database diagnostics
     # as well as in the CLI report.
@@ -1157,6 +1186,14 @@ def run_conversion(
         diagnostic_connection.execute(
             "INSERT OR REPLACE INTO _internal.conversion_diagnostics VALUES ('application_external_reference_count', ?)",
             [str(external)],
+        )
+        diagnostic_connection.execute(
+            "INSERT OR REPLACE INTO _internal.conversion_diagnostics VALUES ('application_verification_error_count', ?)",
+            [str(len(verification_errors))],
+        )
+        diagnostic_connection.execute(
+            "INSERT OR REPLACE INTO _internal.conversion_diagnostics VALUES ('application_verification_errors', ?)",
+            [json.dumps(verification_errors, ensure_ascii=False)],
         )
     finally:
         diagnostic_connection.close()
@@ -1181,5 +1218,7 @@ def run_conversion(
         source_sha256=source_sha,
         conversion_complete=conversion_complete,
         incomplete_reasons=tuple(dict.fromkeys(incomplete_reasons)),
+        verification_error_count=len(verification_errors),
+        verification_errors=tuple(verification_errors),
         duckdb_report=db_report_dict,
     )
