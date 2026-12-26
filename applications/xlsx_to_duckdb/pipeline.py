@@ -1,8 +1,7 @@
-"""Application pipeline: extract XLSX OLE objects, make a linked workbook, and build DuckDB.
+"""Parser-free application pipeline for XLSX/OPC inventory and DuckDB export.
 
-This layer is intentionally separate from the reusable olecore library. It
-orchestrates the library API and implements the concrete OLE_XXXX + CSV +
-attachments-folder workflow used by the command-line application.
+The application orchestrates the standalone xlsxopc and xlsxduckdb packages.
+Embedded payloads are copied as original package-part bytes, never parsed.
 """
 from __future__ import annotations
 
