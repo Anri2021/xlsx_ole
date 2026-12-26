@@ -212,6 +212,30 @@ print(report)
 - `_internal.source_workbook` שומרת את קובץ ה־XLSX המקורי בשלמותו כ־BLOB, יחד עם שם קובץ, גודל ו־SHA-256. זו העותקה הקנונית לשחזור ללא אובדן; טבלאות הגיליונות הן projections לניתוח ואינן תחליף למקור.
 - ניתן לשחזר את הקובץ המקורי מהמסד באמצעות קריאת `raw_blob` מתוך `_internal.source_workbook`. בדיקת האינטגרציה משווה את ה־BLOB שחזר לבתים המקוריים, ולא רק את הגודל או מספר השורות.
 
+## קטלוג XLSX מלא ושימור מטא־נתוני תאים
+
+ה־DuckDB adapter שומר את קובץ המקור ב־`_internal.source_workbook` ומוסיף שתי שכבות ניתוח:
+
+- `_internal.xlsx_package_parts` — כל חלקי ZIP/OPC, כולל חלקים לא מוכרים, Content Type, גדלים דחוסים/לא־דחוסים, CRC32, SHA-256 ו־BLOB של כל Part שנקרא.
+- `_internal.xlsx_cells` — כל תאי worksheet שמסודרים פיזית ב־XML, כולל כתובת, טיפוס, Style ID, נוסחה, מאפייני נוסחה, ערך XML גולמי, טקסט מפוענח ו־Shared String Index.
+
+`_internal.conversion_diagnostics` ו־`ConversionReport` מסכמים חלקים/Streams שלא נטענו, שגיאות קריאה, ספירת נוסחאות והאם הקטלוג הממומש שלם. קובץ מקור שמור במדויק אינו שקול לקטלוג מפוענח מלא; לכן מגבלת גודל או חלק שלא נקרא מסומנים בנפרד. תוכן לא מוכר נשמר כ־BLOB ואינו נחשב לכישלון פענוח.
+
+לבחירת payload של אובייקט מוטמע, `select_xlsx_attachment_payload()` מעדיפה payload שפוענח על ידי OLE parser, אחריו Stream יחיד בשם `CONTENTS`, ולבסוף את ה־BLOB המקורי אם הפורמט אינו מוכר או שיש כמה מועמדים. `extract_emf_caption_name()` מספקת רמז שם אופציונלי מתוך אייקון EMF; הבתים המקוריים נשמרים תמיד.
+
+## יישום מלא: XLSX → קישורים + CSV + DuckDB
+
+הספריות תחת `src/olecore` נשארות אוניברסליות. היישום שמריץ את תהליך העבודה נמצא בנפרד תחת `applications/xlsx_to_duckdb`:
+
+```bash
+python -m pip install -e ".[duckdb]"
+python applications/xlsx_to_duckdb/convert.py input.xlsx output_directory
+```
+
+היישום משאיר את המקור ללא שינוי, מחלץ כל payload לתיקיית `attachments/`, יוצר `ole_map.csv`, מייצר `*_fixed.xlsx` שבו אובייקטי OLE מוחלפים במזהי `OLE_XXXX` וקישורים יחסיים, ולבסוף יוצר DuckDB מהקובץ המקורי. מסד הנתונים כולל את המיפוי וה־BLOBs של הקבצים שחולצו. קובץ ה־XLSX המתוקן הוא תוצר נוחות; ה־BLOB המקורי ב־DuckDB נשאר מקור האמת לשחזור בינארי.
+
+פירוט, מגבלות וקוד CLI: [applications/xlsx_to_duckdb/README.md](applications/xlsx_to_duckdb/README.md).
+
 ## כתיבה ועדכון
 
 - build_stream() בונה Stream יחיד לפי Schema.
