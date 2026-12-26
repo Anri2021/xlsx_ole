@@ -231,10 +231,15 @@ print(report)
 
 ```bash
 python -m pip install -e ".[duckdb]"
-python applications/xlsx_to_duckdb/convert.py input.xlsx output_directory
+xlsx-to-duckdb input.xlsx output_directory
 ```
 
+היישום נארז גם כפקודת CLI ניתנת להתקנה, אך נשאר בתיקיית `applications`
+ומופרד מקוד הספריות. מתוך checkout ניתן עדיין להריץ את קובץ ה־Python ישירות.
+
 היישום משאיר את המקור ללא שינוי, מחלץ כל payload לתיקיית `attachments/`, יוצר `ole_map.csv`, מייצר `*_fixed.xlsx` שבו אובייקטי OLE מוחלפים במזהי `OLE_XXXX` וקישורים יחסיים, ולבסוף יוצר DuckDB מהקובץ המקורי. מסד הנתונים כולל את המיפוי וה־BLOBs של הקבצים שחולצו. קובץ ה־XLSX המתוקן הוא תוצר נוחות; ה־BLOB המקורי ב־DuckDB נשאר מקור האמת לשחזור בינארי.
+
+ההיטל האנליטי לגליונות מוגבל ב־5 מיליון תאים כברירת מחדל דרך `--max-projection-cells`. אם הגבול נחצה, ה־BLOB המקורי וקטלוג התאים נשארים שלמים, אבל דוח ההמרה מסמן שהטבלאות האנליטיות נחתכו.
 
 פירוט, מגבלות וקוד CLI: [applications/xlsx_to_duckdb/README.md](applications/xlsx_to_duckdb/README.md).
 

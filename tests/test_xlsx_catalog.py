@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import zipfile
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import openpyxl
@@ -61,6 +62,8 @@ def test_physical_cell_catalog_preserves_formula_style_and_values(tmp_path):
     assert by_ref["A1"].value_raw == "12"
     assert by_ref["B1"].value_raw == "30"
     assert by_ref["C1"].formula == "SUM(A1:B1)"
+    assert by_ref["C1"].has_formula is True
+    assert by_ref["D1"].has_formula is False
     assert by_ref["C1"].style_id is not None
     assert by_ref["D1"].value_text == "literal text"
     assert by_ref["C1"].sheet_name == "Data"
@@ -78,6 +81,8 @@ def test_sheet_structure_catalog_keeps_merges_hyperlinks_and_row_column_properti
     sheet.row_dimensions[1].height = 27
     sheet.column_dimensions["A"].width = 22
     sheet.freeze_panes = "B2"
+    from openpyxl.comments import Comment
+    sheet["D1"].comment = Comment("VML comment text", "olecore-test")
     workbook.save(path)
 
     from olecore import read_xlsx_structures
@@ -93,6 +98,9 @@ def test_sheet_structure_catalog_keeps_merges_hyperlinks_and_row_column_properti
     assert any(item.attributes.get("ht") == "27" for item in by_name["row"])
     assert any(item.attributes.get("width") == "22" for item in by_name["col"])
     assert any(item.element_name == "pane" for item in records)
+    assert any(item.source_part.lower().endswith(".vml") and item.element_name == "shape" for item in records)
+    cell = next(item for item in read_xlsx_cells(path) if item.cell_ref == "A1")
+    assert cell.value_text == "linked"
 
 
 def test_opc_relationship_catalog_preserves_source_and_external_targets(tmp_path):
@@ -119,3 +127,78 @@ def test_opc_relationship_catalog_preserves_source_and_external_targets(tmp_path
         and item.read_status == "read"
         for item in relationships
     )
+
+
+def test_opc_relationship_catalog_reports_missing_duplicate_and_invalid_targets(tmp_path):
+    from olecore import read_xlsx_relationships
+
+    path = tmp_path / "broken-relationships.xlsx"
+    workbook = openpyxl.Workbook()
+    sheet = workbook.active
+    sheet["A1"] = "link"
+    sheet["A1"].hyperlink = "https://example.test/target"
+    workbook.save(path)
+
+    relationship_part = "xl/worksheets/_rels/sheet1.xml.rels"
+    with zipfile.ZipFile(path, "r") as package:
+        entries = {name: package.read(name) for name in package.namelist()}
+    rel_root = ET.fromstring(entries[relationship_part])
+    ns = "http://schemas.openxmlformats.org/package/2006/relationships"
+    ET.SubElement(rel_root, f"{{{ns}}}Relationship", {
+        "Id": "rIdMissing",
+        "Type": "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image",
+        "Target": "../media/not-present.png",
+    })
+    ET.SubElement(rel_root, f"{{{ns}}}Relationship", {
+        "Id": "rIdMode",
+        "Type": "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image",
+        "Target": "../media/not-present-2.png",
+        "TargetMode": "invalid",
+    })
+    # Reuse the original hyperlink relationship ID to test duplicate IDs.
+    original_id = next(node.get("Id") for node in rel_root if node.get("Type", "").endswith("/hyperlink"))
+    ET.SubElement(rel_root, f"{{{ns}}}Relationship", {
+        "Id": original_id,
+        "Type": "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image",
+        "Target": "../media/duplicate.png",
+    })
+    entries[relationship_part] = ET.tostring(rel_root, encoding="utf-8", xml_declaration=True)
+    with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as package:
+        for name, data in entries.items():
+            package.writestr(name, data)
+
+    records = read_xlsx_relationships(path)
+    sheet_records = [item for item in records if item.relationship_part == relationship_part]
+    assert next(item for item in sheet_records if item.relationship_id == "rIdMissing").read_status == "missing_target"
+    assert next(item for item in sheet_records if item.relationship_id == "rIdMode").read_status == "invalid_target_mode"
+    assert any(item.read_status == "duplicate_relationship_id" for item in sheet_records)
+
+
+def test_cell_reference_parser_rejects_malformed_or_out_of_grid_coordinates():
+    import pytest
+    from olecore.xlsx_catalog import XlsxCatalogError, _cell_coordinates
+
+    assert _cell_coordinates("XFD1048576") == (1_048_576, 16_384)
+    for reference in ("A0", "A1048577", "XFE1", "A1B2", "A-1", "Å1"):
+        with pytest.raises(XlsxCatalogError):
+            _cell_coordinates(reference)
+
+
+def test_structure_catalog_rejects_boolean_resource_limits(tmp_path):
+    import pytest
+    from olecore import read_xlsx_structures
+
+    path = tmp_path / "structure-limits.xlsx"
+    _workbook(path)
+    for option in ("max_xml_size", "max_elements", "max_total_elements"):
+        with pytest.raises(ValueError, match="positive integer"):
+            read_xlsx_structures(path, **{option: True})
+
+
+def test_cell_catalog_rejects_boolean_xml_limit_even_with_supplied_sheets(tmp_path):
+    import pytest
+
+    path = tmp_path / "cell-limits.xlsx"
+    _workbook(path)
+    with pytest.raises(ValueError, match="max_xml_size must be a positive integer"):
+        read_xlsx_cells(path, sheets=(), max_xml_size=True)

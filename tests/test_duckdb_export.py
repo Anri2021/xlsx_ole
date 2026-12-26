@@ -311,3 +311,104 @@ def test_xlsx_to_duckdb_persists_physical_cfb_directory_and_sector_chains(tmp_pa
         assert connection.execute("SELECT count(*) FROM _internal.ole_allocation_anomalies").fetchone()[0] == 0
     finally:
         connection.close()
+
+
+def test_projection_uses_physical_extent_and_avoids_sheet_name_collision(tmp_path):
+    duckdb = pytest.importorskip("duckdb")
+    openpyxl = pytest.importorskip("openpyxl")
+    from olecore.duckdb_export import convert_xlsx_to_duckdb
+
+    source = tmp_path / "sheet-name.xlsx"
+    destination = tmp_path / "sheet-name.duckdb"
+    workbook = openpyxl.Workbook()
+    first = workbook.active
+    first.title = "sheet_0001"
+    first.append(["Value"])
+    first.append([11])
+    second = workbook.create_sheet("Other")
+    second.append(["Count"])
+    second.append([22])
+    workbook.save(source)
+
+    # Simulate a stale/overstated Excel worksheet dimension. Physical cells
+    # are still only A1:A2 and A1:A2.
+    with zipfile.ZipFile(source, "r") as package:
+        entries = {name: package.read(name) for name in package.namelist()}
+    sheet_xml = entries["xl/worksheets/sheet1.xml"]
+    entries["xl/worksheets/sheet1.xml"] = sheet_xml.replace(
+        b'ref="A1:A2"', b'ref="A1:XFD1048576"'
+    )
+    with zipfile.ZipFile(source, "w", compression=zipfile.ZIP_DEFLATED) as package:
+        for name, data in entries.items():
+            package.writestr(name, data)
+
+    report = convert_xlsx_to_duckdb(source, destination)
+
+    assert report.conversion_complete is True
+    assert report.projection_truncated_sheet_count == 0
+    assert report.projection_row_count == 2
+    assert report.projection_cell_count == 2
+
+    connection = duckdb.connect(str(destination), read_only=True)
+    try:
+        assert connection.execute(
+            'SELECT "Value" FROM main."sheet_0001" WHERE "_excel_row"=2'
+        ).fetchone()[0] == 11
+        assert connection.execute(
+            'SELECT "Count" FROM main."Other" WHERE "_excel_row"=2'
+        ).fetchone()[0] == 22
+        assert connection.execute(
+            "SELECT count(*) FROM information_schema.tables "
+            "WHERE table_schema='_internal' AND table_name='sheet_0001'"
+        ).fetchone()[0] == 1
+    finally:
+        connection.close()
+
+
+def test_projection_limit_is_explicit_and_raw_cell_catalog_remains_complete(tmp_path):
+    duckdb = pytest.importorskip("duckdb")
+    openpyxl = pytest.importorskip("openpyxl")
+    from olecore.duckdb_export import convert_xlsx_to_duckdb
+
+    source = tmp_path / "bounded.xlsx"
+    destination = tmp_path / "bounded.duckdb"
+    workbook = openpyxl.Workbook()
+    sheet = workbook.active
+    sheet.title = "Data"
+    sheet["A1"] = "Value"
+    sheet["A2"] = "first"
+    sheet["A200"] = "last"
+    workbook.save(source)
+
+    report = convert_xlsx_to_duckdb(
+        source,
+        destination,
+        header_row=1,
+        max_projection_cells=15,
+    )
+
+    assert report.projection_row_count == 15
+    assert report.projection_cell_count == 15
+    assert report.projection_truncated_sheet_count == 1
+    assert report.conversion_complete is False
+    assert "one_or_more_worksheet_projections_truncated" in report.incomplete_reasons
+
+    connection = duckdb.connect(str(destination), read_only=True)
+    try:
+        assert connection.execute(
+            'SELECT count(*) FROM main."Data"'
+        ).fetchone()[0] == 15
+        assert connection.execute(
+            'SELECT max("_excel_row") FROM main."Data"'
+        ).fetchone()[0] == 16
+        # The full source and physical XML cell catalog are not truncated.
+        assert connection.execute(
+            "SELECT count(*) FROM _internal.xlsx_cells "
+            "WHERE sheet_name='Data' AND cell_ref='A200'"
+        ).fetchone()[0] == 1
+        assert connection.execute(
+            "SELECT value FROM _internal.conversion_diagnostics "
+            "WHERE metric='conversion_complete'"
+        ).fetchone()[0] == "false"
+    finally:
+        connection.close()

@@ -13,7 +13,6 @@ import json
 import os
 import posixpath
 import re
-import shutil
 import tempfile
 import zipfile
 import xml.etree.ElementTree as ET
@@ -289,18 +288,44 @@ def _find_or_create_cell(row_node, reference: str, column: int):
 
 
 def _add_inline_tokens(cell, tokens: list[str], shared_strings: list[str]) -> None:
+    """Show OLE identifiers in text/blank cells without changing typed values.
+
+    Formula, numeric, boolean, date and error cells retain their original XML
+    value and type. The hyperlink tooltip/display still identifies attachments
+    in those cells. For text and empty cells, identifiers are appended as an
+    inline string. Unknown extension children are left untouched.
+    """
     formula = next((n for n in cell if _local(n.tag) == "f"), None)
     if formula is not None:
         return
+
+    cell_type = cell.get("t")
+    value_node = next((n for n in cell if _local(n.tag) == "v"), None)
+    inline_node = next((n for n in cell if _local(n.tag) == "is"), None)
+    if value_node is not None and value_node.text is not None and cell_type not in {"s", "str"}:
+        # No explicit string type means numeric; b/e/d are also typed values.
+        return
+    if cell_type not in {None, "s", "str", "inlineStr"}:
+        return
+
     original = _cell_text(cell, shared_strings)
     text = "\n".join(([original] if original else []) + tokens)
+
     for child in list(cell):
-        cell.remove(child)
+        if _local(child.tag) in {"v", "is"}:
+            cell.remove(child)
     cell.set("t", "inlineStr")
-    inline = ET.SubElement(cell, f"{{{_MAIN_NS}}}is")
+    inline = ET.Element(f"{{{_MAIN_NS}}}is")
     text_node = ET.SubElement(inline, f"{{{_MAIN_NS}}}t")
     text_node.set(f"{{{_XML_NS}}}space", "preserve")
     text_node.text = text
+    # Preserve extLst and any other extension child nodes in their original
+    # relative order by inserting the new inline string before extLst.
+    ext_index = next(
+        (index for index, item in enumerate(list(cell)) if _local(item.tag) == "extLst"),
+        len(cell),
+    )
+    cell.insert(ext_index, inline)
 
 
 def _remove_ole_nodes(sheet_root) -> tuple[set[str], set[str]]:
@@ -465,14 +490,15 @@ def _remove_content_type_overrides(raw: bytes, removed_parts: set[str]) -> bytes
 
 
 def _write_linked_workbook(
-    source_path: Path,
+    source: Path | bytes,
     destination_path: Path,
     manifest,
     attachments,
     records: list[dict[str, Any]],
 ) -> tuple[int, int]:
     """Remove OLE presentation nodes and add relative links, changing only needed parts."""
-    with zipfile.ZipFile(source_path, "r") as source_zip:
+    source_input = io.BytesIO(source) if isinstance(source, (bytes, bytearray, memoryview)) else source
+    with zipfile.ZipFile(source_input, "r") as source_zip:
         entries = {
             info.filename: source_zip.read(info)
             for info in source_zip.infolist()
@@ -681,9 +707,20 @@ def _validate_relative_path(value: str) -> Path:
     pure = PurePosixPath(value)
     if pure.is_absolute() or any(part in ("", ".", "..") for part in pure.parts):
         raise ValueError(f"unsafe attachment path in conversion map: {value!r}")
-    if "\\" in value or "\x00" in value:
+    if "\\" in value or "\x00" in value or any(":" in part for part in pure.parts):
+        raise ValueError(f"unsafe attachment path in conversion map: {value!r}")
+    if any(part.endswith((".", " ")) for part in pure.parts):
         raise ValueError(f"unsafe attachment path in conversion map: {value!r}")
     return Path(*pure.parts)
+
+
+def _resolve_output_path(output_dir: Path, relative_path: str) -> Path:
+    """Resolve a generated relative path and prevent traversal through symlinks."""
+    root = output_dir.resolve()
+    candidate = (root / _validate_relative_path(relative_path)).resolve()
+    if root not in candidate.parents:
+        raise ValueError(f"attachment output escapes output directory: {relative_path!r}")
+    return candidate
 
 
 def _build_records(output_dir: Path, manifest, attachments, *, signature_registry=None):
@@ -706,8 +743,11 @@ def _build_records(output_dir: Path, manifest, attachments, *, signature_registr
         grouped[(obj.sheet_index, obj.row, obj.column)] += 1
         rel_path = f"{subfolder}/{aid:04d}{extension}" if selected.data is not None else ""
         if selected.data is not None:
-            disk_path = output_dir / _validate_relative_path(rel_path)
+            disk_path = _resolve_output_path(output_dir, rel_path)
             disk_path.parent.mkdir(parents=True, exist_ok=True)
+            # Re-resolve after mkdir in case a pre-existing symlink was in
+            # the path hierarchy.
+            disk_path = _resolve_output_path(output_dir, rel_path)
             disk_path.write_bytes(selected.data)
             exported += 1
         if obj.is_external:
@@ -757,11 +797,25 @@ def _build_records(output_dir: Path, manifest, attachments, *, signature_registr
 
 
 def _write_csv(path: Path, records: list[dict[str, Any]]) -> None:
+    """Write the CSV atomically so interrupted runs do not leave a partial map."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("w", newline="", encoding="utf-8-sig") as handle:
-        writer = csv.DictWriter(handle, fieldnames=_CSV_FIELDS, extrasaction="ignore")
-        writer.writeheader()
-        writer.writerows(records)
+    fd, temporary_name = tempfile.mkstemp(
+        prefix=path.name + ".", suffix=".tmp", dir=path.parent
+    )
+    try:
+        with os.fdopen(fd, "w", newline="", encoding="utf-8-sig") as handle:
+            writer = csv.DictWriter(handle, fieldnames=_CSV_FIELDS, extrasaction="ignore")
+            writer.writeheader()
+            writer.writerows(records)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary_name, path)
+    except Exception:
+        try:
+            os.unlink(temporary_name)
+        except OSError:
+            pass
+        raise
 
 
 def _append_application_tables(db_path: Path, records: list[dict[str, Any]], manifest, fixed_path: Path, csv_path: Path):
@@ -868,11 +922,7 @@ def _verify_attachment_files(output_dir: Path, records: list[dict[str, Any]]) ->
             errors.append(f"{record['link_id']}: no exported payload path")
             continue
         try:
-            relative = _validate_relative_path(record["rel_path"])
-            path = (output_dir / relative).resolve()
-            if output_dir.resolve() not in path.parents:
-                errors.append(f"{record['link_id']}: attachment path escapes output directory")
-                continue
+            path = _resolve_output_path(output_dir, record["rel_path"])
             raw = path.read_bytes()
         except (OSError, ValueError) as exc:
             errors.append(f"{record['link_id']}: cannot read exported attachment: {exc}")
@@ -1043,6 +1093,14 @@ def _verify_duckdb(
     return errors
 
 
+class _NamedBytesIO(io.BytesIO):
+    """BytesIO carrying the original filename for the DuckDB source manifest."""
+
+    def __init__(self, data: bytes, name: str):
+        super().__init__(data)
+        self.name = name
+
+
 def run_conversion(
     source_xlsx: str | Path,
     output_directory: str | Path,
@@ -1054,6 +1112,7 @@ def run_conversion(
     max_total_uncompressed: int = 512 * 1024 * 1024,
     max_xml_size: int = 16 * 1024 * 1024,
     max_structure_elements: int = 2_000_000,
+    max_projection_cells: int = 5_000_000,
     max_stream_bytes: int | None = None,
     max_total_stream_bytes: int | None = None,
     max_directory_entries: int | None = 100_000,
@@ -1068,20 +1127,49 @@ def run_conversion(
         raise FileNotFoundError(source_path)
     if source_path.suffix.casefold() != ".xlsx":
         raise ValueError("input must be an .xlsx file")
+    if header_row is not None and (
+        not isinstance(header_row, int) or isinstance(header_row, bool) or header_row < 1
+    ):
+        raise ValueError("header_row must be a positive 1-based row number or None")
+    positive_limits = {
+        "max_blob_size": max_blob_size,
+        "max_entries": max_entries,
+        "max_total_uncompressed": max_total_uncompressed,
+        "max_xml_size": max_xml_size,
+        "max_structure_elements": max_structure_elements,
+        "max_projection_cells": max_projection_cells,
+    }
+    for limit_name, limit_value in positive_limits.items():
+        if not isinstance(limit_value, int) or isinstance(limit_value, bool) or limit_value < 1:
+            raise ValueError(f"{limit_name} must be a positive integer")
+    optional_limits = {
+        "max_part_size": max_part_size,
+        "max_stream_bytes": max_stream_bytes,
+        "max_total_stream_bytes": max_total_stream_bytes,
+        "max_directory_entries": max_directory_entries,
+    }
+    for limit_name, limit_value in optional_limits.items():
+        if limit_value is not None and (
+            not isinstance(limit_value, int) or isinstance(limit_value, bool) or limit_value < 1
+        ):
+            raise ValueError(f"{limit_name} must be a positive integer or None")
     output_dir = Path(output_directory).expanduser().resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
     if output_dir == source_path.parent and source_path.stem == output_dir.name:
         raise ValueError("output directory must not replace the source workbook directory")
 
+    source_blob = source_path.read_bytes()
+    source_input = io.BytesIO(source_blob)
     manifest = read_xlsx_manifest(
-        source_path,
+        source_input,
         max_blob_size=max_blob_size,
         max_entries=max_entries,
         max_total_uncompressed=max_total_uncompressed,
         max_xml_size=max_xml_size,
     )
+    source_input.seek(0)
     attachments = read_attachments(
-        source_path,
+        source_input,
         manifest.objects,
         registry=registry,
         signature_registry=signature_registry,
@@ -1094,8 +1182,10 @@ def run_conversion(
     )
 
     attachments_dir = output_dir / "attachments"
-    if attachments_dir.exists():
-        shutil.rmtree(attachments_dir)
+    if attachments_dir.is_symlink():
+        raise ValueError("attachments output directory must not be a symbolic link")
+    if attachments_dir.exists() and not attachments_dir.is_dir():
+        raise ValueError("attachments output path exists and is not a directory")
     attachments_dir.mkdir(parents=True, exist_ok=True)
     records, exported, external, unplaced = _build_records(
         output_dir, manifest, attachments, signature_registry=signature_registry
@@ -1104,7 +1194,7 @@ def run_conversion(
     _write_csv(csv_path, records)
     fixed_path = output_dir / f"{source_path.stem}_fixed.xlsx"
     rewritten_sheets, removed_parts = _write_linked_workbook(
-        source_path, fixed_path, manifest, attachments, records
+        source_blob, fixed_path, manifest, attachments, records
     )
     verification_errors = []
     verification_errors.extend(_verify_attachment_files(output_dir, records))
@@ -1118,7 +1208,7 @@ def run_conversion(
 
     try:
         db_report = convert_xlsx_to_duckdb(
-            source_path,
+            _NamedBytesIO(source_blob, source_path.name),
             temporary_db_path,
             header_row=header_row,
             registry=registry,
@@ -1131,6 +1221,7 @@ def run_conversion(
             max_total_uncompressed=max_total_uncompressed,
             max_xml_size=max_xml_size,
             max_structure_elements=max_structure_elements,
+            max_projection_cells=max_projection_cells,
             max_stream_bytes=max_stream_bytes,
             max_total_stream_bytes=max_total_stream_bytes,
             max_directory_entries=max_directory_entries,
@@ -1138,8 +1229,9 @@ def run_conversion(
             attachments=attachments,
         )
         _append_application_tables(temporary_db_path, records, manifest, fixed_path, csv_path)
+        source_sha256 = hashlib.sha256(source_blob).hexdigest()
         verification_errors.extend(
-            _verify_duckdb(temporary_db_path, records, hashlib.sha256(source_path.read_bytes()).hexdigest())
+            _verify_duckdb(temporary_db_path, records, source_sha256)
         )
         if verification_errors:
             diagnostic_connection = duckdb.connect(str(temporary_db_path))
@@ -1212,7 +1304,7 @@ def run_conversion(
     db_report_dict = asdict(db_report)
     db_report_dict["conversion_complete"] = conversion_complete
     db_report_dict["incomplete_reasons"] = tuple(dict.fromkeys(incomplete_reasons))
-    source_sha = hashlib.sha256(source_path.read_bytes()).hexdigest()
+    source_sha = hashlib.sha256(source_blob).hexdigest()
     return ApplicationReport(
         source_xlsx=str(source_path),
         output_directory=str(output_dir),

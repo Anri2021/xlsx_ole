@@ -38,6 +38,14 @@ From a source checkout:
 
 ```bash
 python -m pip install -e ".[duckdb]"
+xlsx-to-duckdb input.xlsx output_directory
+```
+
+The application is also packaged as an installable command entry point while
+remaining physically separate from the reusable `src/olecore` library.
+For a source checkout, direct invocation remains available:
+
+```bash
 python applications/xlsx_to_duckdb/convert.py input.xlsx output_directory
 ```
 
@@ -53,7 +61,8 @@ For large or unusually complex workbooks, ZIP/XML/structure limits can be raised
 ```bash
 python applications/xlsx_to_duckdb/convert.py input.xlsx output_directory \
   --max-entries 200000 --max-total-uncompressed 1073741824 \
-  --max-xml-size 67108864 --max-structure-elements 4000000
+  --max-xml-size 67108864 --max-structure-elements 4000000 \
+  --max-projection-cells 10000000
 ```
 
 For worksheets without a header row:
@@ -74,6 +83,8 @@ The library creates `_internal.source_workbook`,
 The application adds `_internal.ole_map`, `_internal.cell_links` and
 `_internal.v_cell_attachments`. These tables provide a SQL equivalent of the
 CSV and attachment-folder map.
+
+The analytical worksheet projection is bounded by `--max-projection-cells` (default 5 million cells across the workbook). If it is reached, the complete source BLOB and physical XLSX cell catalog are still retained, while the report marks the analytical projection as truncated and the conversion as incomplete.
 
 The library also exports `_internal.xlsx_structures` for worksheet/workbook metadata and `_internal.conversion_diagnostics` reports XML structure skips/truncations separately from raw source preservation. A caller embedding the app from Python can supply an `OleFormatRegistry` via `run_conversion(..., registry=my_registry)` and a `SignatureRegistry` via `signature_registry=...`; no library changes are needed for new vendor parsers.
 The package relationship graph is separately available in `_internal.xlsx_relationships`; broken or unread relationship targets are not reported as fully complete.

@@ -43,6 +43,10 @@ class ConversionReport:
     structure_catalog_incomplete_count: int = 0
     relationship_count: int = 0
     relationship_catalog_issue_count: int = 0
+    projection_cell_count: int = 0
+    projection_row_count: int = 0
+    projection_truncated_sheet_count: int = 0
+    max_projection_cells: int = 0
     cell_count: int = 0
     formula_cell_count: int = 0
     ole_stream_read_count: int = 0
@@ -151,6 +155,7 @@ def convert_xlsx_to_duckdb(
     max_blob_size: int = 64 * 1024 * 1024,
     max_part_size: int | None = None,
     max_structure_elements: int = 2_000_000,
+    max_projection_cells: int = 5_000_000,
     max_stream_bytes: int | None = None,
     max_total_stream_bytes: int | None = None,
     max_directory_entries: int | None = 100_000,
@@ -165,8 +170,12 @@ def convert_xlsx_to_duckdb(
     OLE relationships that cannot be placed at a cell are still retained in
     the internal attachment table, including their original package bytes.
     """
-    if header_row is not None and (not isinstance(header_row, int) or header_row < 1):
+    if header_row is not None and (
+        not isinstance(header_row, int) or isinstance(header_row, bool) or header_row < 1
+    ):
         raise ValueError("header_row must be a positive 1-based row number or None")
+    if not isinstance(max_projection_cells, int) or isinstance(max_projection_cells, bool) or max_projection_cells < 1:
+        raise ValueError("max_projection_cells must be a positive integer")
 
     import duckdb
     import openpyxl
@@ -192,6 +201,7 @@ def convert_xlsx_to_duckdb(
         max_entries=max_entries,
         max_total_uncompressed=max_total_uncompressed,
         max_part_size=max_part_size,
+        max_xml_size=max_xml_size,
     )
     cell_records = read_xlsx_cells(
         source_blob,
@@ -230,7 +240,48 @@ def convert_xlsx_to_duckdb(
         attachments = list(attachments)
     by_cell = {}
     by_sheet_column = {}
+    physical_max_rows: dict[int, int] = {}
+    physical_max_columns: dict[int, int] = {}
+    for cell in cell_records:
+        physical_max_rows[cell.sheet_index] = max(
+            physical_max_rows.get(cell.sheet_index, 0), cell.row
+        )
+        physical_max_columns[cell.sheet_index] = max(
+            physical_max_columns.get(cell.sheet_index, 0), cell.column
+        )
+    # Include physically serialized row and column formatting records, but
+    # deliberately ignore the worksheet <dimension> attribute: it is often
+    # stale or inflated and must not trigger an unbounded empty-cell scan.
+    for item in structure_records:
+        if item.sheet_index is None:
+            continue
+        if item.element_name == "row":
+            try:
+                physical_max_rows[item.sheet_index] = max(
+                    physical_max_rows.get(item.sheet_index, 0),
+                    int(item.attributes.get("r", "0")),
+                )
+            except ValueError:
+                pass
+        elif item.element_name == "col":
+            try:
+                physical_max_columns[item.sheet_index] = max(
+                    physical_max_columns.get(item.sheet_index, 0),
+                    int(item.attributes.get("max", item.attributes.get("min", "0"))),
+                )
+            except ValueError:
+                pass
     attachment_ids = {id(obj): index for index, (obj, _) in enumerate(attachments, 1)}
+    attachment_ids_by_sheet: dict[int, tuple[int, int]] = {}
+    for obj, _ in attachments:
+        if obj.row is not None:
+            physical_max_rows[obj.sheet_index] = max(
+                physical_max_rows.get(obj.sheet_index, 0), obj.row
+            )
+        if obj.column is not None:
+            physical_max_columns[obj.sheet_index] = max(
+                physical_max_columns.get(obj.sheet_index, 0), obj.column
+            )
     for obj, parsed in attachments:
         if obj.cell_address is not None:
             key = (obj.sheet_name, obj.row, obj.column)
@@ -281,18 +332,18 @@ def convert_xlsx_to_duckdb(
             """CREATE TABLE _internal.xlsx_cells(
                 id BIGINT, sheet_index INTEGER, sheet_name VARCHAR, sheet_part VARCHAR,
                 cell_ref VARCHAR, row_num INTEGER, column_num INTEGER,
-                cell_type VARCHAR, style_id INTEGER, formula VARCHAR,
+                cell_type VARCHAR, style_id INTEGER, formula VARCHAR, has_formula BOOLEAN,
                 formula_attributes_json VARCHAR, value_raw VARCHAR, value_text VARCHAR,
                 shared_string_index BIGINT, has_inline_string BOOLEAN
             )"""
         )
         for cell_id, cell in enumerate(cell_records, 1):
             connection.execute(
-                "INSERT INTO _internal.xlsx_cells VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "INSERT INTO _internal.xlsx_cells VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 [
                     cell_id, cell.sheet_index, cell.sheet_name, cell.sheet_part,
                     cell.cell_ref, cell.row, cell.column, cell.cell_type,
-                    cell.style_id, cell.formula,
+                    cell.style_id, cell.formula, cell.has_formula,
                     json.dumps(cell.formula_attributes, ensure_ascii=False, sort_keys=True),
                     cell.value_raw, cell.value_text, cell.shared_string_index,
                     cell.has_inline_string,
@@ -586,37 +637,58 @@ def convert_xlsx_to_duckdb(
                 ],
             )
 
+        projection_remaining = max_projection_cells
+        projection_cell_count = 0
+        projection_row_count = 0
+        projection_truncated_sheet_count = 0
         for sheet_index, worksheet in enumerate(workbook.worksheets, 1):
-            column_count = int(worksheet.max_column or 0)
+            column_count = max(1, physical_max_columns.get(sheet_index, 0))
+            physical_max_row = physical_max_rows.get(sheet_index, 0)
             header_values = None
-            if header_row is not None and worksheet.max_row and worksheet.max_row >= header_row:
+            if header_row is not None and physical_max_row >= header_row:
                 header_values = next(
                     worksheet.iter_rows(
                         min_row=header_row, max_row=header_row,
-                        max_col=column_count or None, values_only=True,
+                        max_col=column_count, values_only=True,
                     ),
                     None,
                 )
             if not column_count:
-                column_count = max(
-                    (obj.column or 0 for obj, _ in attachments if obj.sheet_name == worksheet.title),
-                    default=0,
-                )
-            if not column_count:
-                column_count = len(header_values or ())
+                column_count = max(1, len(header_values or ()))
             # DuckDB tables require a defined schema even for fully empty sheets.
             column_count = max(1, column_count)
+            first_data_row = (header_row + 1) if header_row else 1
+            requested_data_rows = max(0, physical_max_row - first_data_row + 1)
+            permitted_rows = projection_remaining // column_count
+            projected_rows = min(requested_data_rows, permitted_rows)
+            projection_truncated = projected_rows < requested_data_rows
+            if projection_truncated:
+                projection_truncated_sheet_count += 1
+            projection_max_row = (
+                first_data_row + projected_rows - 1
+                if projected_rows > 0 else first_data_row - 1
+            )
+            projected_cells = projected_rows * column_count
+            projection_remaining -= projected_cells
+            projection_cell_count += projected_cells
+            projection_row_count += projected_rows
             names = _unique_headers(header_values, column_count)
             type_sets = [set() for _ in range(column_count)]
-            first_data_row = (header_row + 1) if header_row else 1
 
             # First streaming pass infers stable DuckDB column types without
-            # retaining the entire worksheet in Python memory.
-            for row in worksheet.iter_rows(min_row=first_data_row, max_col=column_count, values_only=True):
-                _add_type(type_sets, row)
+            # retaining the entire worksheet in Python memory. Explicit
+            # max_row prevents inflated worksheet dimensions from scanning
+            # millions of implicit blank rows.
+            if projected_rows:
+                for row in worksheet.iter_rows(
+                    min_row=first_data_row, max_row=projection_max_row,
+                    max_col=column_count, values_only=True,
+                ):
+                    _add_type(type_sets, row)
             inferred = [_infer_sql_type(types) for types in type_sets]
 
             table_name = f"sheet_{sheet_index:04d}"
+            qualified_table_name = f"_internal.{_quote_identifier(table_name)}"
             definitions = ['"_excel_row" INTEGER']
             nested_object_type = (
                 "STRUCT(id BIGINT, type VARCHAR, name VARCHAR, text VARCHAR, "
@@ -632,15 +704,18 @@ def convert_xlsx_to_duckdb(
                     column_type = sql_type
                 definitions.append(f"{_quote_identifier(name)} {column_type}")
             connection.execute(
-                f"CREATE TABLE {_quote_identifier(table_name)} ({', '.join(definitions)})"
+                f"CREATE TABLE {qualified_table_name} ({', '.join(definitions)})"
             )
 
             placeholders = ",".join(["?"] * (column_count + 1))
-            insert_sql = f"INSERT INTO {_quote_identifier(table_name)} VALUES ({placeholders})"
+            insert_sql = f"INSERT INTO {qualified_table_name} VALUES ({placeholders})"
             batch = []
             batch_size = 500
             for excel_row, row in enumerate(
-                worksheet.iter_rows(min_row=first_data_row, max_col=column_count, values_only=True),
+                worksheet.iter_rows(
+                    min_row=first_data_row, max_row=projection_max_row,
+                    max_col=column_count, values_only=True,
+                ) if projected_rows else (),
                 first_data_row,
             ):
                 values = list(row) + [None] * max(0, column_count - len(row))
@@ -683,7 +758,7 @@ def convert_xlsx_to_duckdb(
 
             connection.execute(
                 f"CREATE OR REPLACE VIEW main.{_quote_identifier(worksheet.title)} "
-                f"AS SELECT * FROM {_quote_identifier(table_name)}"
+                f"AS SELECT * FROM {qualified_table_name}"
             )
 
         package_part_count = len(package_parts)
@@ -708,6 +783,8 @@ def convert_xlsx_to_duckdb(
             incomplete_reasons.append("one_or_more_xml_structures_not_fully_catalogued")
         if relationship_issue_count:
             incomplete_reasons.append("one_or_more_opc_relationships_invalid_or_unread")
+        if projection_truncated_sheet_count:
+            incomplete_reasons.append("one_or_more_worksheet_projections_truncated")
         if attachment_read_error_count:
             incomplete_reasons.append("one_or_more_attachments_have_read_errors")
         if control_read_error_count:
@@ -742,8 +819,12 @@ def convert_xlsx_to_duckdb(
             "structure_catalog_incomplete_count": str(structure_incomplete_count),
             "relationship_count": str(len(relationship_records)),
             "relationship_catalog_issue_count": str(relationship_issue_count),
+            "projection_cell_count": str(projection_cell_count),
+            "projection_row_count": str(projection_row_count),
+            "projection_truncated_sheet_count": str(projection_truncated_sheet_count),
+            "max_projection_cells": str(max_projection_cells),
             "cell_count": str(len(cell_records)),
-            "formula_cell_count": str(sum(1 for cell in cell_records if cell.formula is not None)),
+            "formula_cell_count": str(sum(1 for cell in cell_records if cell.has_formula)),
             "attachment_count": str(len(attachments)),
             "attachment_read_error_count": str(attachment_read_error_count),
             "control_read_error_count": str(control_read_error_count),
@@ -789,8 +870,12 @@ def convert_xlsx_to_duckdb(
             structure_catalog_incomplete_count=structure_incomplete_count,
             relationship_count=len(relationship_records),
             relationship_catalog_issue_count=relationship_issue_count,
+            projection_cell_count=projection_cell_count,
+            projection_row_count=projection_row_count,
+            projection_truncated_sheet_count=projection_truncated_sheet_count,
+            max_projection_cells=max_projection_cells,
             cell_count=len(cell_records),
-            formula_cell_count=sum(1 for cell in cell_records if cell.formula is not None),
+            formula_cell_count=sum(1 for cell in cell_records if cell.has_formula),
             ole_stream_read_count=stream_read_count,
             ole_stream_skipped_count=stream_skipped_count,
             attachment_read_error_count=attachment_read_error_count,

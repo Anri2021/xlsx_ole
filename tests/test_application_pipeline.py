@@ -18,7 +18,8 @@ def _xlsx_with_two_ole_objects(path: Path):
     sheet.title = "Data"
     sheet["A1"] = 10
     sheet["B1"] = 20
-    sheet["C2"] = "Attachment cell"
+    # An OLE anchor can coexist with a meaningful typed cell value.
+    sheet["C2"] = 123
     sheet["D2"] = "=A1+B1"
     sheet["D2"].number_format = "0.00"
     sheet["A1"].hyperlink = "https://example.test/original"
@@ -133,9 +134,11 @@ def test_unified_application_extracts_links_csv_and_duckdb(tmp_path):
     fixed = openpyxl.load_workbook(report.fixed_xlsx, data_only=False)
     try:
         sheet = fixed["Data"]
-        assert "OLE_0001" in sheet["C2"].value
-        assert "OLE_0002" in sheet["C2"].value
+        assert sheet["C2"].value == 123
         assert sheet["C2"].hyperlink is not None
+        assert "OLE_0001" in sheet["C2"].hyperlink.tooltip
+        assert "OLE_0002" in sheet["C2"].hyperlink.tooltip
+        assert sheet["C2"].hyperlink.display == "OLE_0001 (+1)"
         assert sheet["C2"].hyperlink.target.startswith("../../attachments/")
         assert "/c03" in sheet["C2"].hyperlink.target
         assert not sheet["C2"].hyperlink.target.lower().endswith(".pdf")
@@ -203,3 +206,102 @@ def test_unified_application_extracts_links_csv_and_duckdb(tmp_path):
 
 def report_path(value):
     return Path(value)
+
+
+def test_inline_tokens_preserve_typed_cell_values_and_extensions():
+    from applications.xlsx_to_duckdb.pipeline import _add_inline_tokens
+
+    main_ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+
+    numeric = ET.Element(f"{{{main_ns}}}c", {"r": "A1"})
+    ET.SubElement(numeric, f"{{{main_ns}}}v").text = "123"
+    ET.SubElement(numeric, f"{{{main_ns}}}extLst")
+    original_numeric = ET.tostring(numeric)
+    _add_inline_tokens(numeric, ["OLE_0001"], [])
+    assert ET.tostring(numeric) == original_numeric
+
+    boolean = ET.Element(f"{{{main_ns}}}c", {"r": "B1", "t": "b"})
+    ET.SubElement(boolean, f"{{{main_ns}}}v").text = "1"
+    original_boolean = ET.tostring(boolean)
+    _add_inline_tokens(boolean, ["OLE_0002"], [])
+    assert ET.tostring(boolean) == original_boolean
+
+    text = ET.Element(f"{{{main_ns}}}c", {"r": "C1", "t": "inlineStr"})
+    inline = ET.SubElement(text, f"{{{main_ns}}}is")
+    ET.SubElement(inline, f"{{{main_ns}}}t").text = "keep me"
+    ET.SubElement(text, f"{{{main_ns}}}extLst")
+    _add_inline_tokens(text, ["OLE_0003"], [])
+    assert text.get("t") == "inlineStr"
+    assert [item.text for item in text.iter() if item.tag.endswith("}t")] == [
+        "keep me\nOLE_0003"
+    ]
+    assert any(item.tag.endswith("}extLst") for item in text)
+
+
+def test_application_uses_one_immutable_source_snapshot(tmp_path, monkeypatch):
+    pytest.importorskip("duckdb")
+    import applications.xlsx_to_duckdb.pipeline as pipeline_module
+
+    source = tmp_path / "snapshot.xlsx"
+    output = tmp_path / "snapshot-output"
+    _xlsx_with_two_ole_objects(source)
+    original = source.read_bytes()
+    original_sha = hashlib.sha256(original).hexdigest()
+    real_read_manifest = pipeline_module.read_xlsx_manifest
+    mutated = False
+
+    def mutate_source_after_manifest(snapshot, *args, **kwargs):
+        nonlocal mutated
+        result = real_read_manifest(snapshot, *args, **kwargs)
+        if not mutated:
+            source.write_bytes(b"external concurrent modification")
+            mutated = True
+        return result
+
+    monkeypatch.setattr(
+        pipeline_module, "read_xlsx_manifest", mutate_source_after_manifest
+    )
+    report = run_conversion(source, output)
+
+    assert mutated is True
+    assert report.source_sha256 == original_sha
+    import duckdb
+
+    connection = duckdb.connect(report.duckdb_file, read_only=True)
+    try:
+        source_blob = connection.execute(
+            "SELECT raw_blob FROM _internal.source_workbook WHERE id=1"
+        ).fetchone()[0]
+        assert source_blob == original
+        assert hashlib.sha256(source_blob).hexdigest() == original_sha
+    finally:
+        connection.close()
+
+
+def test_attachment_output_paths_cannot_escape_through_symlinks(tmp_path):
+    from applications.xlsx_to_duckdb.pipeline import _resolve_output_path
+
+    output = tmp_path / "output"
+    outside = tmp_path / "outside"
+    (output / "attachments").mkdir(parents=True)
+    outside.mkdir()
+    try:
+        (output / "attachments" / "s01").symlink_to(outside, target_is_directory=True)
+    except OSError:
+        pytest.skip("symlink creation is not available on this platform")
+
+    with pytest.raises(ValueError, match="escapes output directory"):
+        _resolve_output_path(
+            output, "attachments/s01/r0001/c01/0001.bin"
+        )
+
+
+def test_application_rejects_boolean_resource_limits_before_creating_output(tmp_path):
+    source = tmp_path / "input.xlsx"
+    output = tmp_path / "not-created"
+    _xlsx_with_two_ole_objects(source)
+
+    with pytest.raises(ValueError, match="max_projection_cells"):
+        run_conversion(source, output, max_projection_cells=True)
+
+    assert not output.exists()

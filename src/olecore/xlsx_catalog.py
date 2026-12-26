@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import io
 import posixpath
+import re
 import zipfile
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
@@ -47,6 +48,7 @@ class XlsxCellRecord:
     style_id: int | None
     formula: str | None
     formula_attributes: dict[str, str] = field(default_factory=dict)
+    has_formula: bool = False
     value_raw: str | None = None
     value_text: str | None = None
     shared_string_index: int | None = None
@@ -84,12 +86,17 @@ def _open_zip(source):
 
 
 def _validate_package(package: zipfile.ZipFile, max_entries: int, max_total_uncompressed: int):
+    if not isinstance(max_entries, int) or isinstance(max_entries, bool) or max_entries < 1:
+        raise ValueError("max_entries must be a positive integer")
+    if not isinstance(max_total_uncompressed, int) or isinstance(max_total_uncompressed, bool) or max_total_uncompressed < 1:
+        raise ValueError("max_total_uncompressed must be a positive integer")
     infos = package.infolist()
     if len(infos) > max_entries:
         raise XlsxCatalogError(
             f"ZIP member count exceeds configured limit ({len(infos)} > {max_entries})"
         )
     names = set()
+    normalized_names = set()
     total = 0
     for info in infos:
         name = info.filename
@@ -100,11 +107,13 @@ def _validate_package(package: zipfile.ZipFile, max_entries: int, max_total_unco
         if (
             any(part in ("", ".", "..") for part in parts)
             or posixpath.normpath(normalized) != normalized
+            or name.endswith("//")
         ):
             raise XlsxCatalogError(f"non-canonical OPC ZIP member name: {name!r}")
-        if name in names:
-            raise XlsxCatalogError(f"duplicate OPC ZIP member name: {name!r}")
+        if name in names or normalized in normalized_names:
+            raise XlsxCatalogError(f"duplicate or colliding OPC ZIP member name: {name!r}")
         names.add(name)
+        normalized_names.add(normalized)
         total += info.file_size
         if total > max_total_uncompressed:
             raise XlsxCatalogError(
@@ -114,10 +123,16 @@ def _validate_package(package: zipfile.ZipFile, max_entries: int, max_total_unco
     return infos, names, total
 
 
-def _content_type_lookup(package: zipfile.ZipFile, names: set[str]) -> dict[str, str]:
+def _content_type_lookup(
+    package: zipfile.ZipFile, names: set[str], *, max_xml_size: int
+) -> dict[str, str]:
     part = "[Content_Types].xml"
     if part not in names:
         return {}
+    if package.getinfo(part).file_size > max_xml_size:
+        raise XlsxCatalogError(
+            f"[Content_Types].xml exceeds max_xml_size ({package.getinfo(part).file_size} > {max_xml_size})"
+        )
     try:
         root = ET.fromstring(package.read(part))
     except (ET.ParseError, KeyError, OSError, RuntimeError) as exc:
@@ -147,6 +162,7 @@ def read_xlsx_package_parts(
     max_entries: int = 100_000,
     max_total_uncompressed: int = 512 * 1024 * 1024,
     max_part_size: int | None = None,
+    max_xml_size: int = 16 * 1024 * 1024,
 ) -> tuple[XlsxPackagePart, ...]:
     """Return a complete inventory of ZIP parts and their bytes/hashes.
 
@@ -154,18 +170,20 @@ def read_xlsx_package_parts(
     status. The complete original ZIP bytes should also be retained separately
     for byte-for-byte workbook reconstruction.
     """
-    if not isinstance(max_entries, int) or max_entries < 1:
+    if not isinstance(max_entries, int) or isinstance(max_entries, bool) or max_entries < 1:
         raise ValueError("max_entries must be a positive integer")
-    if not isinstance(max_total_uncompressed, int) or max_total_uncompressed < 1:
+    if not isinstance(max_total_uncompressed, int) or isinstance(max_total_uncompressed, bool) or max_total_uncompressed < 1:
         raise ValueError("max_total_uncompressed must be a positive integer")
     if max_part_size is not None and (
-        not isinstance(max_part_size, int) or max_part_size < 1
+        not isinstance(max_part_size, int) or isinstance(max_part_size, bool) or max_part_size < 1
     ):
         raise ValueError("max_part_size must be a positive integer or None")
+    if not isinstance(max_xml_size, int) or isinstance(max_xml_size, bool) or max_xml_size < 1:
+        raise ValueError("max_xml_size must be a positive integer")
 
     with _open_zip(source) as package:
         infos, names, _ = _validate_package(package, max_entries, max_total_uncompressed)
-        content_types = _content_type_lookup(package, names)
+        content_types = _content_type_lookup(package, names, max_xml_size=max_xml_size)
         records = []
         for info in infos:
             if info.is_dir():
@@ -231,12 +249,14 @@ def _relationship_target(source_part: str, target: str) -> str | None:
 
 
 def _workbook_and_shared_strings_parts(
-    package: zipfile.ZipFile, names: set[str]
+    package: zipfile.ZipFile, names: set[str], *, max_xml_size: int
 ) -> tuple[str, str | None]:
     workbook_part = "xl/workbook.xml"
     shared_part = None
     root_rels = "_rels/.rels"
     if root_rels in names:
+        if package.getinfo(root_rels).file_size > max_xml_size:
+            raise XlsxCatalogError("package root relationships part exceeds max_xml_size")
         try:
             root = ET.fromstring(package.read(root_rels))
             for node in root:
@@ -254,6 +274,8 @@ def _workbook_and_shared_strings_parts(
         posixpath.basename(workbook_part) + ".rels",
     )
     if workbook_rels in names:
+        if package.getinfo(workbook_rels).file_size > max_xml_size:
+            raise XlsxCatalogError("workbook relationships part exceeds max_xml_size")
         try:
             root = ET.fromstring(package.read(workbook_rels))
             for node in root:
@@ -272,10 +294,14 @@ def _workbook_and_shared_strings_parts(
 
 
 def _shared_strings(
-    package: zipfile.ZipFile, names: set[str], part: str | None
+    package: zipfile.ZipFile, names: set[str], part: str | None, *, max_xml_size: int
 ) -> list[str]:
     if not part or part not in names:
         return []
+    if package.getinfo(part).file_size > max_xml_size:
+        raise XlsxCatalogError(
+            f"shared strings part exceeds max_xml_size ({package.getinfo(part).file_size} > {max_xml_size})"
+        )
     try:
         root = ET.fromstring(package.read(part))
     except (ET.ParseError, KeyError, OSError, RuntimeError) as exc:
@@ -291,22 +317,20 @@ def _shared_strings(
     return values
 
 
+_CELL_REFERENCE_RE = re.compile(r"^([A-Za-z]{1,3})([1-9][0-9]*)$")
+
+
 def _cell_coordinates(reference: str) -> tuple[int, int]:
-    letters = []
-    digits = []
-    for char in reference:
-        if char.isalpha():
-            letters.append(char.upper())
-        elif char.isdigit():
-            digits.append(char)
-    if not letters or not digits:
+    match = _CELL_REFERENCE_RE.fullmatch(reference)
+    if match is None:
         raise XlsxCatalogError(f"invalid cell reference: {reference!r}")
+    letters, row_text = match.groups()
     column = 0
-    for char in letters:
+    for char in letters.upper():
         column = column * 26 + ord(char) - 64
-    row = int("".join(digits))
-    if row < 1 or column < 1:
-        raise XlsxCatalogError(f"invalid cell reference: {reference!r}")
+    row = int(row_text)
+    if row > 1_048_576 or column > 16_384:
+        raise XlsxCatalogError(f"cell reference exceeds XLSX grid limits: {reference!r}")
     return row, column
 
 
@@ -326,19 +350,26 @@ def read_xlsx_cells(
     """
     from .xlsx import read_xlsx_manifest
 
+    if not isinstance(max_xml_size, int) or isinstance(max_xml_size, bool) or max_xml_size < 1:
+        raise ValueError("max_xml_size must be a positive integer")
+    source_blob = _read_source(source)
     if sheets is None:
         sheets = read_xlsx_manifest(
-            source,
+            io.BytesIO(source_blob),
             max_entries=max_entries,
             max_total_uncompressed=max_total_uncompressed,
             max_xml_size=max_xml_size,
         ).sheets
 
-    with _open_zip(source) as package:
+    with _open_zip(source_blob) as package:
         infos, names, _ = _validate_package(package, max_entries, max_total_uncompressed)
         info_by_name = {item.filename: item for item in infos}
-        _, shared_strings_part = _workbook_and_shared_strings_parts(package, names)
-        strings = _shared_strings(package, names, shared_strings_part)
+        _, shared_strings_part = _workbook_and_shared_strings_parts(
+            package, names, max_xml_size=max_xml_size
+        )
+        strings = _shared_strings(
+            package, names, shared_strings_part, max_xml_size=max_xml_size
+        )
         records = []
         for sheet in sheets:
             info = info_by_name.get(sheet.part_name)
@@ -407,6 +438,7 @@ def read_xlsx_cells(
                     style_id=style_id,
                     formula=formula_node.text if formula_node is not None else None,
                     formula_attributes=dict(formula_node.attrib) if formula_node is not None else {},
+                    has_formula=formula_node is not None,
                     value_raw=value_raw,
                     value_text=value_text,
                     shared_string_index=shared_index,
@@ -452,27 +484,28 @@ def read_xlsx_structures(
     """
     from .xlsx import read_xlsx_manifest
 
-    if not isinstance(max_xml_size, int) or max_xml_size < 1:
+    if not isinstance(max_xml_size, int) or isinstance(max_xml_size, bool) or max_xml_size < 1:
         raise ValueError("max_xml_size must be a positive integer")
-    if not isinstance(max_elements, int) or max_elements < 1:
+    if not isinstance(max_elements, int) or isinstance(max_elements, bool) or max_elements < 1:
         raise ValueError("max_elements must be a positive integer")
-    if not isinstance(max_total_elements, int) or max_total_elements < 1:
+    if not isinstance(max_total_elements, int) or isinstance(max_total_elements, bool) or max_total_elements < 1:
         raise ValueError("max_total_elements must be a positive integer")
 
+    source_blob = _read_source(source)
     manifest = read_xlsx_manifest(
-        io.BytesIO(_read_source(source)),
+        io.BytesIO(source_blob),
         max_entries=max_entries,
         max_total_uncompressed=max_total_uncompressed,
         max_xml_size=max_xml_size,
     )
     sheet_by_part = {sheet.part_name: sheet for sheet in manifest.sheets}
 
-    with _open_zip(source) as package:
+    with _open_zip(source_blob) as package:
         infos, names, _ = _validate_package(package, max_entries, max_total_uncompressed)
         xml_parts = [
             info for info in infos
             if not info.is_dir()
-            and info.filename.lower().endswith(".xml")
+            and info.filename.lower().endswith((".xml", ".vml"))
             and "/_rels/" not in info.filename
         ]
         records: list[XlsxStructureRecord] = []
@@ -524,7 +557,7 @@ def read_xlsx_structures(
                 posixpath.basename(info.filename) + ".rels",
             )
             relationships: dict[str, tuple[str | None, bool]] = {}
-            if rels_name in names:
+            if rels_name in names and package.getinfo(rels_name).file_size <= max_xml_size:
                 try:
                     rel_root = ET.fromstring(package.read(rels_name))
                     for relationship in rel_root:
@@ -549,6 +582,22 @@ def read_xlsx_structures(
                 node, parent_path, sibling_index = stack.pop()
                 element_name = node.tag.rsplit("}", 1)[-1]
                 if element_name == "c":
+                    # Keep rich-text runs, phonetic metadata and cell extLst
+                    # records visible to the structure catalog, while leaving
+                    # formula/value payloads to XlsxCellRecord.
+                    children = []
+                    sibling_counts: dict[str, int] = {}
+                    cell_path = (
+                        f"{parent_path}/c[@r={node.get('r', '')}]"
+                        if parent_path else f"c[@r={node.get('r', '')}]"
+                    )
+                    for child_node in list(node):
+                        child_name = child_node.tag.rsplit("}", 1)[-1]
+                        if child_name in {"f", "v"}:
+                            continue
+                        sibling_counts[child_name] = sibling_counts.get(child_name, 0) + 1
+                        children.append((child_node, cell_path, sibling_counts[child_name]))
+                    stack.extend(reversed(children))
                     continue
                 visited += 1
                 ordinal += 1
@@ -630,8 +679,10 @@ def read_xlsx_relationships(
     max_xml_size: int = 16 * 1024 * 1024,
 ) -> tuple[XlsxRelationshipRecord, ...]:
     """Catalog all OPC Relationships parts, including external and orphan links."""
+    if not isinstance(max_xml_size, int) or isinstance(max_xml_size, bool) or max_xml_size < 1:
+        raise ValueError("max_xml_size must be a positive integer")
     with _open_zip(source) as package:
-        infos, _, _ = _validate_package(package, max_entries, max_total_uncompressed)
+        infos, names, _ = _validate_package(package, max_entries, max_total_uncompressed)
         records = []
         for info in infos:
             if info.is_dir() or not info.filename.endswith(".rels"):
@@ -660,25 +711,57 @@ def read_xlsx_relationships(
                     read_status="parse_error", read_error=str(exc)[:2048],
                 ))
                 continue
+            seen_ids: set[str] = set()
             for node in root:
                 if node.tag.rsplit("}", 1)[-1] != "Relationship":
                     continue
                 relationship_id = node.get("Id")
                 target = node.get("Target")
                 relationship_type = node.get("Type")
+                target_mode = node.get("TargetMode")
                 if not relationship_id or target is None or not relationship_type:
                     records.append(XlsxRelationshipRecord(
                         relationship_part, source_part,
                         relationship_id or "", relationship_type or "", target or "",
-                        node.get("TargetMode"), False, None,
+                        target_mode, False, None,
                         read_status="malformed_relationship",
                         read_error="Relationship is missing Id, Type, or Target",
                     ))
                     continue
-                target_mode = node.get("TargetMode")
-                external = (target_mode or "").casefold() == "external"
+                if relationship_id in seen_ids:
+                    records.append(XlsxRelationshipRecord(
+                        relationship_part, source_part, relationship_id,
+                        relationship_type, target, target_mode,
+                        (target_mode or "").casefold() == "external",
+                        None,
+                        read_status="duplicate_relationship_id",
+                        read_error=f"duplicate Relationship Id {relationship_id!r} in {relationship_part}",
+                    ))
+                    continue
+                seen_ids.add(relationship_id)
+                mode = (target_mode or "internal").casefold()
+                external = mode == "external"
+                if mode not in {"internal", "external"}:
+                    records.append(XlsxRelationshipRecord(
+                        relationship_part, source_part, relationship_id,
+                        relationship_type, target, target_mode, False, None,
+                        read_status="invalid_target_mode",
+                        read_error=f"unsupported TargetMode {target_mode!r}",
+                    ))
+                    continue
                 resolved = target if external else _relationship_target(source_part, target)
-                status = "read" if external or resolved is not None else "invalid_target"
+                if external:
+                    status = "read"
+                    error = None
+                elif resolved is None:
+                    status = "invalid_target"
+                    error = "internal relationship target escapes or is invalid for its source part"
+                elif resolved not in names:
+                    status = "missing_target"
+                    error = f"internal relationship target part does not exist: {resolved}"
+                else:
+                    status = "read"
+                    error = None
                 records.append(XlsxRelationshipRecord(
                     relationship_part=relationship_part,
                     source_part=source_part,
@@ -689,6 +772,6 @@ def read_xlsx_relationships(
                     is_external=external,
                     resolved_target=resolved,
                     read_status=status,
-                    read_error=None if status == "read" else "internal relationship target escapes or is invalid for its source part",
+                    read_error=error,
                 ))
         return tuple(records)
