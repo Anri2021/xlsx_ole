@@ -1,6 +1,12 @@
-# xlsx_ole — olecore
+# xlsx_ole — XLSX/OPC, DuckDB ו־OLE/CFB
 
-olecore היא ספריית עזר מודולרית ל־CFB/OLE ול־XLSX. הליבה קוראת את מעטפת CFB ומקטלגת את כל ה־Storages וה־Streams באופן כללי, ללא תלות בפענוח תוכנם. מפענחי MS-OLEDS ומפענחים ייעודיים לפורמטים פרטיים הם שכבות העשרה אופציונליות.
+הפרויקט מחולק כעת לשלוש חבילות עצמאיות:
+
+- `xlsxopc` — קוראת XLSX/ZIP ו־OPC, מזהה סוגי אובייקטים תקניים, מקטלגת גיליונות וקשרים ושומרת גישה לבתים המקוריים. אינה מפענחת את תוכן האובייקטים.
+- `xlsxduckdb` — מתאם ייצוא של XLSX ל־DuckDB, ללא תלות במפענחי OLE/CFB.
+- `olecore` — כלי בדיקה נפרד ל־CFB/OLE ולפורמטים ייעודיים, למי שזקוק לניתוח פנימי של BLOB שכבר חולץ.
+
+מסלול ההמרה הרגיל XLSX→DuckDB משתמש רק ב־`xlsxopc` וב־`xlsxduckdb`. מפענחי OLE אינם מופעלים בו ואינם נדרשים להתקנת `.[duckdb]`.
 
 ## עקרונות
 
@@ -9,9 +15,33 @@ olecore היא ספריית עזר מודולרית ל־CFB/OLE ול־XLSX. הל
 - **Opaque is valid** — כל Stream/Storage מקוטלג לפי הנתיב המקורי. Stream לא מוכר נשאר BLOB גולמי עם גודל, CLSID, זמני יצירה/עדכון ו־SHA-256; כשל או דילוג בגלל מגבלת משאבים מסומנים במפורש.
 - **Generic CFB first** — אפשר לקרוא CFB בלי להריץ אף מפענח OLE/Office, באמצעות `read_cfb_catalog()`.
 - **Parsers are additive** — מפענח רשום מוסיף ExtractedContent/metadata/Object ואינו מחליף, צורך או משנה את הבתים המקוריים. גם תוצאת parser ללא payload נשמרת.
-- **Use existing engines** — olefile מטפלת בקריאת CFB; oletools משמשת למבני OLE1/RTF ולתאימות ל־OleNativeStream; openpyxl ו־DuckDB משמשות במתאם הייצוא.
+- **Separated responsibilities** — קריאת XLSX/OPC והייצוא ל־DuckDB אינם תלויים ב־olefile או oletools; כלי OLE/CFB נשארים חבילה נפרדת.
 - **Small glue code** — API חד־קריאתי למשימות הנפוצות, ו־Registry דקלרטיבי להרחבות.
 - **No execution** — הספרייה קוראת ומחלצת bytes; אינה מפעילה קבצים מוטמעים, פקודות, מאקרואים או יישומי Office.
+
+
+
+## שימוש — קטלוג XLSX/OPC ללא פענוח OLE
+
+~~~python
+from xlsxopc import read_xlsx_sheets, read_xlsx_objects, read_xlsx_object_blobs
+
+sheets = read_xlsx_sheets("book.xlsx")
+objects = read_xlsx_objects("book.xlsx")
+original_object_parts = read_xlsx_object_blobs("book.xlsx")
+~~~
+
+`read_xlsx_objects()` מחזירה Relationship Type מלא, Content Type, סוג אובייקט,
+מיקום/Shape ID כאשר זוהו, יעד חיצוני או קישור ל־package part. סוג לא מוכר נשמר
+כ־`unknown`. `read_xlsx_object_blobs()` מחזירה את הבתים המקוריים של היעדים
+הפנימיים בלבד; היא אינה קוראת Streams מתוך CFB ואינה בוחרת Payload חלופי.
+
+ב־DuckDB, `_internal.embedded_objects.target_part` מקשר אל
+`_internal.xlsx_package_parts.raw_blob`. כך ה־BLOB אינו משוכפל בטבלה נוספת.
+הטבלאות `_internal.xlsx_sheets` ו־`_internal.embedded_objects` מציגות את
+קטלוג הגיליונות והאובייקטים התקניים.
+
+תיעוד נוסף: [XLSXOPC](docs/XLSXOPC.md) ו־[יישום XLSX to DuckDB](applications/xlsx_to_duckdb/README.md).
 
 ## התקנה
 

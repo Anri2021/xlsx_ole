@@ -45,7 +45,9 @@ def map_attachment(obj, parsed, object_id: int) -> TabularObject:
         blob=obj.raw_blob,
         payload_blob=parsed.payload_blob if parsed is not None else None,
         format=parsed.format_id if parsed is not None else None,
-        parse_status=parsed.status if parsed is not None else "missing_embedding",
+        parse_status=parsed.status if parsed is not None else (
+            "raw_preserved" if obj.raw_blob is not None else "missing_embedding"
+        ),
         program_id=obj.program_id,
         relationship_type=obj.relationship_type,
         sheet_name=obj.sheet_name,

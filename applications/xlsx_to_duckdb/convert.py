@@ -22,8 +22,8 @@ from applications.xlsx_to_duckdb.pipeline import run_conversion
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
-            "Extract embedded OLE payloads, create a linked XLSX and CSV map, "
-            "and convert the original workbook to DuckDB."
+            "Catalog XLSX/OPC objects, preserve original embedded bytes, "
+            "create a linked workbook and CSV map, and convert to DuckDB."
         )
     )
     parser.add_argument("input_xlsx", type=Path, help="Original source .xlsx (never modified)")
@@ -38,10 +38,6 @@ def build_parser() -> argparse.ArgumentParser:
         "--no-header",
         action="store_true",
         help="Treat all worksheet rows as data when creating DuckDB projections",
-    )
-    parser.add_argument(
-        "--ansi-encoding",
-        help="Explicit legacy ANSI codec for OLE metadata; encoding is never guessed",
     )
     parser.add_argument(
         "--max-blob-size",
@@ -85,29 +81,6 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Optional maximum size of an individual XLSX ZIP part catalogued as a BLOB",
     )
-    parser.add_argument(
-        "--max-stream-bytes",
-        type=int,
-        default=None,
-        help="Optional maximum size of an individual CFB stream",
-    )
-    parser.add_argument(
-        "--max-total-stream-bytes",
-        type=int,
-        default=None,
-        help="Optional aggregate CFB stream read limit per embedded object",
-    )
-    parser.add_argument(
-        "--max-directory-entries",
-        type=int,
-        default=100_000,
-        help="Maximum physical CFB Directory entries per object (default: 100000)",
-    )
-    parser.add_argument(
-        "--no-stream-blobs",
-        action="store_true",
-        help="Keep CFB stream metadata but do not duplicate stream BLOBs in DuckDB",
-    )
     return parser
 
 
@@ -121,7 +94,6 @@ def main(argv: list[str] | None = None) -> int:
             args.input_xlsx,
             args.output_directory,
             header_row=None if args.no_header else args.header_row,
-            ansi_encoding=args.ansi_encoding,
             max_blob_size=args.max_blob_size,
             max_entries=args.max_entries,
             max_total_uncompressed=args.max_total_uncompressed,
@@ -129,10 +101,6 @@ def main(argv: list[str] | None = None) -> int:
             max_structure_elements=args.max_structure_elements,
             max_projection_cells=args.max_projection_cells,
             max_part_size=args.max_part_size,
-            max_stream_bytes=args.max_stream_bytes,
-            max_total_stream_bytes=args.max_total_stream_bytes,
-            max_directory_entries=args.max_directory_entries,
-            include_stream_blobs=not args.no_stream_blobs,
         )
     except Exception as exc:
         print(f"ERROR: {type(exc).__name__}: {exc}", file=sys.stderr)

@@ -1,0 +1,110 @@
+from __future__ import annotations
+
+import hashlib
+import zipfile
+
+from xlsxopc import (
+    read_xlsx_manifest, read_xlsx_object_blobs, read_xlsx_objects, read_xlsx_sheets,
+)
+
+
+REL_NS = "http://schemas.openxmlformats.org/package/2006/relationships"
+R_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+MAIN_NS = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+
+
+def _workbook(path):
+    entries = {
+        "[Content_Types].xml": f"""<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+          <Default Extension="bin" ContentType="application/octet-stream"/>
+          <Default Extension="png" ContentType="image/png"/>
+          <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
+          <Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
+          <Override PartName="/xl/charts/chart1.xml" ContentType="application/vnd.openxmlformats-officedocument.drawingml.chart+xml"/>
+        </Types>""".encode(),
+        "_rels/.rels": f"""<Relationships xmlns="{REL_NS}">
+          <Relationship Id="rRoot" Type="{R_NS}/officeDocument" Target="xl/workbook.xml"/>
+        </Relationships>""".encode(),
+        "xl/workbook.xml": f"""<workbook xmlns="{MAIN_NS}" xmlns:r="{R_NS}">
+          <sheets>
+            <sheet name="Visible" sheetId="7" r:id="rSheet"/>
+            <sheet name="Hidden" sheetId="8" state="veryHidden" r:id="rChart"/>
+          </sheets>
+        </workbook>""".encode(),
+        "xl/_rels/workbook.xml.rels": f"""<Relationships xmlns="{REL_NS}">
+          <Relationship Id="rSheet" Type="{R_NS}/worksheet" Target="worksheets/sheet1.xml"/>
+          <Relationship Id="rChart" Type="{R_NS}/chartsheet" Target="chartsheets/sheet2.xml"/>
+        </Relationships>""".encode(),
+        "xl/worksheets/sheet1.xml": f"""<worksheet xmlns="{MAIN_NS}" xmlns:r="{R_NS}">
+          <oleObjects><oleObject progId="Package" shapeId="1025" r:id="rOle"/></oleObjects>
+        </worksheet>""".encode(),
+        "xl/worksheets/_rels/sheet1.xml.rels": f"""<Relationships xmlns="{REL_NS}">
+          <Relationship Id="rOle" Type="{R_NS}/oleObject" Target="../embeddings/object.bin"/>
+          <Relationship Id="rImage" Type="{R_NS}/image" Target="../media/image.png"/>
+          <Relationship Id="rChart" Type="{R_NS}/chart" Target="../charts/chart1.xml"/>
+          <Relationship Id="rExternal" Type="{R_NS}/oleObject" Target="https://example.invalid/object" TargetMode="External"/>
+          <Relationship Id="rUnknown" Type="https://vendor.example/relationships/customThing" Target="../custom/vendor.bin"/>
+        </Relationships>""".encode(),
+        "xl/embeddings/object.bin": b"opaque-original-object\x00\xff",
+        "xl/media/image.png": b"image-bytes",
+        "xl/charts/chart1.xml": b"<chart/>",
+        "xl/custom/vendor.bin": b"unknown-package-part",
+        "xl/chartsheets/sheet2.xml": b"<chartsheet/>",
+    }
+    with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as package:
+        for name, data in entries.items():
+            package.writestr(name, data)
+    return entries
+
+
+def test_sheet_catalog_includes_chart_and_visibility_metadata(tmp_path):
+    path = tmp_path / "catalog.xlsx"
+    _workbook(path)
+    sheets = read_xlsx_sheets(path)
+    assert len(sheets) == 2
+    assert (sheets[0].name, sheets[0].sheet_id, sheets[0].state) == ("Visible", "7", "visible")
+    assert sheets[1].relationship_type.endswith("/chartsheet")
+    assert sheets[1].state == "veryHidden"
+    assert sheets[1].part_name == "xl/chartsheets/sheet2.xml"
+
+
+def test_object_catalog_uses_full_relationship_uri_and_content_type(tmp_path):
+    path = tmp_path / "objects.xlsx"
+    _workbook(path)
+    objects = read_xlsx_objects(path)
+    by_id = {item.relationship_id: item for item in objects}
+    assert by_id["rOle"].relationship_type.endswith("/oleObject")
+    assert by_id["rOle"].object_kind == "ole_object"
+    assert by_id["rOle"].target_part == "xl/embeddings/object.bin"
+    assert by_id["rOle"].content_type == "application/octet-stream"
+    assert by_id["rOle"].program_id == "Package"
+    assert by_id["rImage"].object_kind == "image"
+    assert by_id["rChart"].object_kind == "chart"
+    assert by_id["rUnknown"].object_kind == "unknown"
+    assert by_id["rExternal"].is_external is True
+    assert by_id["rExternal"].object_kind == "external_reference"
+    assert by_id["rExternal"].external_target == "https://example.invalid/object"
+
+
+def test_object_blob_is_original_and_hash_matches(tmp_path):
+    path = tmp_path / "objects.xlsx"
+    entries = _workbook(path)
+    blobs = read_xlsx_object_blobs(path)
+    blob = next(item for item in blobs if item.target_part == "xl/embeddings/object.bin")
+    assert blob.raw_blob == entries["xl/embeddings/object.bin"]
+    assert all(item.target_part != "xl/worksheets/sheet1.xml" for item in blobs)
+    assert blob.sha256 == hashlib.sha256(blob.raw_blob).hexdigest()
+    assert blob.size_bytes == len(blob.raw_blob)
+    assert all(item.target_part != "xl/worksheets/sheet1.xml" for item in blobs)
+    assert all(item.target_part != "https://example.invalid/object" for item in blobs)
+    assert read_xlsx_object_blobs(path, max_object_size=1) == ()
+
+
+
+def test_manifest_classification_uses_relationship_not_prog_id(tmp_path):
+    path = tmp_path / "manifest.xlsx"
+    _workbook(path)
+    manifest = read_xlsx_manifest(path)
+    item = manifest.objects[0]
+    assert item.program_id == "Package"
+    assert item.object_kind == "ole_object"

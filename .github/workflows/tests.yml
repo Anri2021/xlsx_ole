@@ -37,7 +37,9 @@ jobs:
         run: |
           python -m pip install --no-deps --force-reinstall dist/*.whl
           cd /tmp
-          python -c "import olecore; assert callable(olecore.read_cfb_catalog); assert callable(olecore.parse_ole); assert callable(olecore.read_xlsx_package_parts); assert callable(olecore.read_xlsx_relationships)"
+          python -c "import olecore; assert callable(olecore.read_cfb_catalog); assert callable(olecore.parse_ole)"
+          python -c "import xlsxopc; assert callable(xlsxopc.read_xlsx_objects); assert callable(xlsxopc.read_xlsx_package_parts); assert callable(xlsxopc.read_xlsx_manifest)"
+          python -c "import xlsxduckdb; assert callable(xlsxduckdb.convert_xlsx_to_duckdb)"
           python -c "from applications.xlsx_to_duckdb import run_conversion; assert callable(run_conversion)"
           xlsx-to-duckdb --help > /dev/null
 

@@ -164,6 +164,7 @@ def convert_xlsx_to_duckdb(
     signature_registry=None,
     manifest=None,
     attachments=None,
+    inspect_ole: bool = False,
 ):
     """Convert a workbook to DuckDB; each OLE-bearing cell is a typed struct.
 
@@ -180,13 +181,13 @@ def convert_xlsx_to_duckdb(
     import duckdb
     import openpyxl
 
-    from .attachments import read_attachments
     from .table_mapping import map_attachment
     from .xlsx import read_xlsx_manifest
     from .xlsx_catalog import (
         read_xlsx_cells, read_xlsx_package_parts, read_xlsx_structures,
         read_xlsx_relationships,
     )
+    from xlsxopc import read_xlsx_objects, read_xlsx_sheets
 
     source_blob, source_name = _snapshot_source(source)
     source_sha256 = hashlib.sha256(source_blob).hexdigest()
@@ -223,19 +224,29 @@ def convert_xlsx_to_duckdb(
         max_total_uncompressed=max_total_uncompressed,
         max_xml_size=max_xml_size,
     )
-    if attachments is None:
+    sheet_catalog_records = read_xlsx_sheets(
+        source_blob, max_entries=max_entries,
+        max_total_uncompressed=max_total_uncompressed, max_xml_size=max_xml_size,
+    )
+    embedded_object_records = read_xlsx_objects(
+        source_blob, max_entries=max_entries,
+        max_total_uncompressed=max_total_uncompressed, max_xml_size=max_xml_size,
+    )
+    if attachments is None and inspect_ole:
+        # Explicit opt-in for legacy OLE/CFB inspection. The normal XLSX
+        # conversion path below is parser-free.
+        from .attachments import read_attachments
         attachments = read_attachments(
             io.BytesIO(source_blob), manifest.objects, registry=registry,
-            ansi_encoding=ansi_encoding,
-            include_stream_blobs=include_stream_blobs,
-            max_blob_size=max_blob_size,
-            signature_registry=signature_registry,
+            ansi_encoding=ansi_encoding, include_stream_blobs=include_stream_blobs,
+            max_blob_size=max_blob_size, signature_registry=signature_registry,
             max_stream_bytes=max_stream_bytes,
             max_total_stream_bytes=max_total_stream_bytes,
             max_directory_entries=max_directory_entries,
-            max_nesting_depth=max_nesting_depth,
-            max_nested_bytes=max_nested_bytes,
+            max_nesting_depth=max_nesting_depth, max_nested_bytes=max_nested_bytes,
         )
+    elif attachments is None:
+        attachments = [(obj, None) for obj in manifest.objects]
     else:
         attachments = list(attachments)
     by_cell = {}
@@ -385,6 +396,63 @@ def convert_xlsx_to_duckdb(
                     item.target_mode, item.is_external, item.resolved_target,
                     item.read_status, item.read_error,
                 ],
+            )
+        connection.execute(
+            """CREATE TABLE _internal.xlsx_sheets(
+                sheet_index INTEGER, sheet_name VARCHAR, sheet_id VARCHAR,
+                state VARCHAR, relationship_id VARCHAR, relationship_type VARCHAR,
+                part_name VARCHAR
+            )"""
+        )
+        for item in sheet_catalog_records:
+            connection.execute(
+                "INSERT INTO _internal.xlsx_sheets VALUES (?,?,?,?,?,?,?)",
+                [item.index, item.name, item.sheet_id, item.state,
+                 item.relationship_id, item.relationship_type, item.part_name],
+            )
+        connection.execute(
+            """CREATE TABLE _internal.embedded_objects(
+                object_id VARCHAR, source_part VARCHAR, relationship_id VARCHAR,
+                relationship_type VARCHAR, target_part VARCHAR, content_type VARCHAR,
+                object_kind VARCHAR, sheet_name VARCHAR, cell_reference VARCHAR,
+                shape_id VARCHAR, program_id VARCHAR, is_external BOOLEAN,
+                external_target VARCHAR, size_bytes BIGINT, sha256 VARCHAR,
+                read_status VARCHAR, read_error VARCHAR
+            )"""
+        )
+        sheet_parts_by_index = {
+            sheet.index: sheet.part_name for sheet in manifest.sheets
+        }
+        manifest_objects_by_relationship = {}
+        for obj in manifest.objects:
+            source_part = sheet_parts_by_index.get(obj.sheet_index)
+            if source_part and obj.relationship_id:
+                manifest_objects_by_relationship[(source_part, obj.relationship_id)] = obj
+        for item in embedded_object_records:
+            placement = manifest_objects_by_relationship.get(
+                (item.source_part, item.relationship_id)
+            )
+            cell_reference = item.cell_reference
+            shape_id = item.shape_id
+            program_id = item.program_id
+            sheet_name = item.sheet_name
+            if placement is not None:
+                sheet_name = sheet_name or placement.sheet_name
+                shape_id = shape_id or placement.shape_id
+                program_id = program_id or placement.program_id
+                if cell_reference is None and placement.row and placement.column:
+                    cell_reference = (
+                        f"{openpyxl.utils.get_column_letter(placement.column)}"
+                        f"{placement.row}"
+                    )
+            connection.execute(
+                "INSERT INTO _internal.embedded_objects VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                [item.object_id, item.source_part, item.relationship_id,
+                 item.relationship_type, item.target_part, item.content_type,
+                 item.object_kind, sheet_name, cell_reference,
+                 shape_id, program_id, item.is_external,
+                 item.external_target, item.size_bytes, item.sha256,
+                 item.read_status, item.read_error],
             )
         connection.execute(
             """CREATE TABLE _internal.controls(
@@ -818,6 +886,8 @@ def convert_xlsx_to_duckdb(
             "structure_record_count": str(len(structure_records)),
             "structure_catalog_incomplete_count": str(structure_incomplete_count),
             "relationship_count": str(len(relationship_records)),
+            "embedded_object_count": str(len(embedded_object_records)),
+            "sheet_catalog_count": str(len(sheet_catalog_records)),
             "relationship_catalog_issue_count": str(relationship_issue_count),
             "projection_cell_count": str(projection_cell_count),
             "projection_row_count": str(projection_row_count),

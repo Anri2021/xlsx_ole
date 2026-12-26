@@ -1,8 +1,7 @@
-"""Application pipeline: extract XLSX OLE objects, make a linked workbook, and build DuckDB.
+"""Parser-free application pipeline for XLSX/OPC inventory and DuckDB export.
 
-This layer is intentionally separate from the reusable olecore library. It
-orchestrates the library API and implements the concrete OLE_XXXX + CSV +
-attachments-folder workflow used by the command-line application.
+The application orchestrates the standalone xlsxopc and xlsxduckdb packages.
+Embedded payloads are copied as original package-part bytes, never parsed.
 """
 from __future__ import annotations
 
@@ -21,13 +20,10 @@ from dataclasses import asdict, dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any
 from urllib.parse import quote
+from types import SimpleNamespace
 
-from olecore import (
-    convert_xlsx_to_duckdb,
-    read_attachments,
-    read_xlsx_manifest,
-    select_xlsx_attachment_payload,
-)
+from xlsxduckdb import convert_xlsx_to_duckdb
+from xlsxopc import read_xlsx_manifest
 
 
 _PACKAGE_REL_NS = "http://schemas.openxmlformats.org/package/2006/relationships"
@@ -723,16 +719,39 @@ def _resolve_output_path(output_dir: Path, relative_path: str) -> Path:
     return candidate
 
 
-def _build_records(output_dir: Path, manifest, attachments, *, signature_registry=None):
+def _raw_attachment_payload(obj):
+    """Expose only the original OPC target bytes; never inspect embedded formats."""
+    if obj.is_external:
+        return SimpleNamespace(
+            data=None, display_name=None, format_id=None, extension=".url",
+            extractor="external_relationship", status="external_reference",
+            source_stream_path=None, emf_name=None, text_name=None,
+            declared_extension=None, magic_extension=None,
+        )
+    raw = obj.raw_blob if isinstance(obj.raw_blob, (bytes, bytearray, memoryview)) else None
+    part_name = str(obj.embedding_part or "")
+    suffix = PurePosixPath(part_name).suffix.lower()
+    if not (1 <= len(suffix) <= 16 and suffix[1:].isalnum()):
+        suffix = ".bin"
+    return SimpleNamespace(
+        data=bytes(raw) if raw is not None else None,
+        display_name=PurePosixPath(part_name).name or None,
+        format_id=None, extension=suffix, extractor="raw_opc_part",
+        status="raw_preserved" if raw is not None else "missing_embedding",
+        source_stream_path=None, emf_name=None, text_name=None,
+        declared_extension=suffix if raw is not None else None,
+        magic_extension=None,
+    )
+
+
+def _build_records(output_dir: Path, manifest, attachments):
     records = []
     grouped = defaultdict(int)
     exported = 0
     external = 0
     unplaced = 0
     for aid, (obj, parsed) in enumerate(attachments, 1):
-        selected = select_xlsx_attachment_payload(
-            obj, parsed, signature_registry=signature_registry
-        )
+        selected = _raw_attachment_payload(obj)
         extension = _safe_extension(selected.extension)
         link_id = f"OLE_{aid:04d}"
         if obj.row is None or obj.column is None:
@@ -1167,19 +1186,9 @@ def run_conversion(
         max_total_uncompressed=max_total_uncompressed,
         max_xml_size=max_xml_size,
     )
-    source_input.seek(0)
-    attachments = read_attachments(
-        source_input,
-        manifest.objects,
-        registry=registry,
-        signature_registry=signature_registry,
-        ansi_encoding=ansi_encoding,
-        include_stream_blobs=include_stream_blobs,
-        max_blob_size=max_blob_size,
-        max_stream_bytes=max_stream_bytes,
-        max_total_stream_bytes=max_total_stream_bytes,
-        max_directory_entries=max_directory_entries,
-    )
+    # XLSX conversion preserves the exact embedded OPC part bytes. OLE/CFB
+    # inspection is an independent operation and is deliberately not invoked.
+    attachments = [(obj, None) for obj in manifest.objects]
 
     attachments_dir = output_dir / "attachments"
     if attachments_dir.is_symlink():
@@ -1188,7 +1197,7 @@ def run_conversion(
         raise ValueError("attachments output path exists and is not a directory")
     attachments_dir.mkdir(parents=True, exist_ok=True)
     records, exported, external, unplaced = _build_records(
-        output_dir, manifest, attachments, signature_registry=signature_registry
+        output_dir, manifest, attachments
     )
     csv_path = output_dir / "ole_map.csv"
     _write_csv(csv_path, records)

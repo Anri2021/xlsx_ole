@@ -107,8 +107,25 @@ def test_xlsx_to_duckdb_keeps_typed_values_and_ole_list(tmp_path):
         assert row[0] == 7
         assert row[1] == "embedded here"
         assert row[2] == 1
-        assert row[3] == "pdf"
+        assert row[3] is None
         assert row[4] == b"%PDF-1.7 test attachment"
+        assert connection.execute(
+            "SELECT parse_status FROM _internal.attachments"
+        ).fetchone()[0] == "raw_preserved"
+        assert connection.execute(
+            "SELECT object_kind, relationship_type, target_part, sha256, "
+            "sheet_name, cell_reference, shape_id, program_id "
+            "FROM _internal.embedded_objects"
+        ).fetchone() == (
+            "ole_object",
+            "http://schemas.openxmlformats.org/officeDocument/2006/relationships/oleObject",
+            "xl/embeddings/oleObject1.bin",
+            hashlib.sha256(b"%PDF-1.7 test attachment").hexdigest(),
+            "Data", "C2", "1025", "Package",
+        )
+        assert connection.execute(
+            "SELECT sheet_id, state FROM _internal.xlsx_sheets WHERE sheet_name='Data'"
+        ).fetchone() == ("1", "visible")
         assert connection.execute(
             "SELECT count(*) FROM _internal.attachments"
         ).fetchone()[0] == 1
@@ -245,7 +262,7 @@ def test_duckdb_export_persists_orphan_fat_allocation_anomaly(tmp_path):
     source = tmp_path / "orphan-sector.xlsx"
     destination = tmp_path / "orphan-sector.duckdb"
     _workbook_with_ole(source, embedded)
-    report = convert_xlsx_to_duckdb(source, destination)
+    report = convert_xlsx_to_duckdb(source, destination, inspect_ole=True)
 
     assert report.sector_chain_orphan_allocated_fat_sector_count == 1
     assert report.sector_chain_orphan_allocated_mini_sector_count == 0
@@ -280,7 +297,7 @@ def test_xlsx_to_duckdb_persists_physical_cfb_directory_and_sector_chains(tmp_pa
     source = tmp_path / "cfb-attachment.xlsx"
     destination = tmp_path / "cfb-attachment.duckdb"
     _workbook_with_ole(source, embedded)
-    report = convert_xlsx_to_duckdb(source, destination)
+    report = convert_xlsx_to_duckdb(source, destination, inspect_ole=True)
 
     assert report.attachment_count == 1
     assert report.directory_entry_count >= 4
