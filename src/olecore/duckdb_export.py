@@ -2,9 +2,12 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import hashlib
+import io
 import json
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
+from pathlib import Path
 
 
 @dataclass(frozen=True)
@@ -30,6 +33,9 @@ class ConversionReport:
     sector_chain_orphan_allocated_fat_sector_count: int = 0
     sector_chain_orphan_allocated_mini_sector_count: int = 0
     allocation_anomaly_count: int = 0
+    source_size_bytes: int = 0
+    source_sha256: str | None = None
+    source_preserved: bool = True
 
 
 def _quote_identifier(value: str) -> str:
@@ -88,6 +94,33 @@ def _add_type(type_sets, row):
             type_sets[index].add(type(value))
 
 
+def _snapshot_source(source):
+    """Read the exact input workbook bytes once so every reader sees the same package."""
+    if isinstance(source, (bytes, bytearray, memoryview)):
+        return bytes(source), None
+    if isinstance(source, (str, Path)):
+        path = Path(source)
+        return path.read_bytes(), path.name
+    if hasattr(source, "read"):
+        position = None
+        try:
+            position = source.tell()
+        except (AttributeError, OSError):
+            pass
+        raw = source.read()
+        if position is not None:
+            try:
+                source.seek(position)
+            except (AttributeError, OSError):
+                pass
+        if not isinstance(raw, (bytes, bytearray, memoryview)):
+            raise TypeError("source file object must return bytes")
+        name = getattr(source, "name", None)
+        file_name = Path(str(name)).name if isinstance(name, (str, Path)) else None
+        return bytes(raw), file_name
+    raise TypeError("source must be bytes-like, a filesystem path, or a binary file object")
+
+
 def convert_xlsx_to_duckdb(
     source,
     destination,
@@ -122,13 +155,15 @@ def convert_xlsx_to_duckdb(
     from .table_mapping import map_attachment
     from .xlsx import read_xlsx_manifest
 
+    source_blob, source_name = _snapshot_source(source)
+    source_sha256 = hashlib.sha256(source_blob).hexdigest()
     manifest = read_xlsx_manifest(
-        source, max_entries=max_entries,
+        io.BytesIO(source_blob), max_entries=max_entries,
         max_total_uncompressed=max_total_uncompressed,
         max_xml_size=max_xml_size, max_blob_size=max_blob_size,
     )
     attachments = read_attachments(
-        source, manifest.objects, registry=registry,
+        io.BytesIO(source_blob), manifest.objects, registry=registry,
         ansi_encoding=ansi_encoding,
         include_stream_blobs=include_stream_blobs,
         max_blob_size=max_blob_size,
@@ -148,11 +183,23 @@ def convert_xlsx_to_duckdb(
             by_cell.setdefault(key, []).append((obj, parsed))
             by_sheet_column[(obj.sheet_name, obj.column)] = True
 
-    workbook = openpyxl.load_workbook(source, data_only=False, read_only=True)
+    workbook = openpyxl.load_workbook(io.BytesIO(source_blob), data_only=False, read_only=True)
     connection = duckdb.connect(str(destination))
     placed_count = sum(1 for obj, _ in attachments if obj.cell_address is not None)
     try:
         connection.execute("CREATE SCHEMA IF NOT EXISTS _internal")
+        # The raw workbook is the canonical lossless record. The sheet tables
+        # below are searchable projections and intentionally do not replace it.
+        connection.execute(
+            """CREATE TABLE _internal.source_workbook(
+                id INTEGER PRIMARY KEY, file_name VARCHAR, byte_size UBIGINT,
+                sha256 VARCHAR, raw_blob BLOB
+            )"""
+        )
+        connection.execute(
+            "INSERT INTO _internal.source_workbook VALUES (1, ?, ?, ?, ?)",
+            [source_name, len(source_blob), source_sha256, source_blob],
+        )
         connection.execute(
             """CREATE TABLE _internal.controls(
                 id BIGINT, sheet_name VARCHAR, sheet_index INTEGER, name VARCHAR,
@@ -521,6 +568,9 @@ def convert_xlsx_to_duckdb(
             sector_chain_orphan_allocated_fat_sector_count=sector_chain_orphan_allocated_fat_sector_count,
             sector_chain_orphan_allocated_mini_sector_count=sector_chain_orphan_allocated_mini_sector_count,
             allocation_anomaly_count=allocation_anomaly_count,
+            source_size_bytes=len(source_blob),
+            source_sha256=source_sha256,
+            source_preserved=True,
         )
     finally:
         connection.close()
