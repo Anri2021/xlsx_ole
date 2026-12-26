@@ -113,13 +113,15 @@ def test_xlsx_to_duckdb_keeps_typed_values_and_ole_list(tmp_path):
             "SELECT parse_status FROM _internal.attachments"
         ).fetchone()[0] == "raw_preserved"
         assert connection.execute(
-            "SELECT object_kind, relationship_type, target_part, sha256 "
+            "SELECT object_kind, relationship_type, target_part, sha256, "
+            "sheet_name, cell_reference, shape_id, program_id "
             "FROM _internal.embedded_objects"
         ).fetchone() == (
             "ole_object",
             "http://schemas.openxmlformats.org/officeDocument/2006/relationships/oleObject",
             "xl/embeddings/oleObject1.bin",
             hashlib.sha256(b"%PDF-1.7 test attachment").hexdigest(),
+            "Data", "C2", "1025", "Package",
         )
         assert connection.execute(
             "SELECT sheet_id, state FROM _internal.xlsx_sheets WHERE sheet_name='Data'"
