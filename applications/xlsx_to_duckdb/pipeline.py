@@ -676,14 +676,16 @@ def _validate_relative_path(value: str) -> Path:
     return Path(*pure.parts)
 
 
-def _build_records(output_dir: Path, manifest, attachments):
+def _build_records(output_dir: Path, manifest, attachments, *, signature_registry=None):
     records = []
     grouped = defaultdict(int)
     exported = 0
     external = 0
     unplaced = 0
     for aid, (obj, parsed) in enumerate(attachments, 1):
-        selected = select_xlsx_attachment_payload(obj, parsed)
+        selected = select_xlsx_attachment_payload(
+            obj, parsed, signature_registry=signature_registry
+        )
         extension = _safe_extension(selected.extension)
         link_id = f"OLE_{aid:04d}"
         if obj.row is None or obj.column is None:
@@ -851,6 +853,8 @@ def run_conversion(
     max_directory_entries: int | None = 100_000,
     max_part_size: int | None = None,
     include_stream_blobs: bool = True,
+    registry=None,
+    signature_registry=None,
 ) -> ApplicationReport:
     """Run extraction, link-workbook creation, CSV generation and DuckDB export."""
     source_path = Path(source_xlsx).expanduser().resolve()
@@ -870,6 +874,8 @@ def run_conversion(
     attachments = read_attachments(
         source_path,
         manifest.objects,
+        registry=registry,
+        signature_registry=signature_registry,
         ansi_encoding=ansi_encoding,
         include_stream_blobs=include_stream_blobs,
         max_blob_size=max_blob_size,
@@ -879,8 +885,12 @@ def run_conversion(
     )
 
     attachments_dir = output_dir / "attachments"
+    if attachments_dir.exists():
+        shutil.rmtree(attachments_dir)
     attachments_dir.mkdir(parents=True, exist_ok=True)
-    records, exported, external, unplaced = _build_records(output_dir, manifest, attachments)
+    records, exported, external, unplaced = _build_records(
+        output_dir, manifest, attachments, signature_registry=signature_registry
+    )
     csv_path = output_dir / "ole_map.csv"
     _write_csv(csv_path, records)
     fixed_path = output_dir / f"{source_path.stem}_fixed.xlsx"
@@ -888,32 +898,69 @@ def run_conversion(
         source_path, fixed_path, manifest, attachments, records
     )
     db_path = output_dir / f"{source_path.stem}.duckdb"
-    if db_path.exists():
-        db_path.unlink()
+    temporary_db_path = output_dir / f".{source_path.stem}.building.duckdb"
+    if temporary_db_path.exists():
+        temporary_db_path.unlink()
 
-    db_report = convert_xlsx_to_duckdb(
-        source_path,
-        db_path,
-        header_row=header_row,
-        ansi_encoding=ansi_encoding,
+    try:
+        db_report = convert_xlsx_to_duckdb(
+            source_path,
+            temporary_db_path,
+            header_row=header_row,
+            registry=registry,
+            signature_registry=signature_registry,
+            ansi_encoding=ansi_encoding,
         include_stream_blobs=include_stream_blobs,
-        max_blob_size=max_blob_size,
-        max_part_size=max_part_size,
-        max_stream_bytes=max_stream_bytes,
-        max_total_stream_bytes=max_total_stream_bytes,
-        max_directory_entries=max_directory_entries,
-        manifest=manifest,
-        attachments=attachments,
-    )
-    _append_application_tables(db_path, records, manifest, fixed_path, csv_path)
+            max_blob_size=max_blob_size,
+            max_part_size=max_part_size,
+            max_stream_bytes=max_stream_bytes,
+            max_total_stream_bytes=max_total_stream_bytes,
+            max_directory_entries=max_directory_entries,
+            manifest=manifest,
+            attachments=attachments,
+        )
+        _append_application_tables(temporary_db_path, records, manifest, fixed_path, csv_path)
+        os.replace(temporary_db_path, db_path)
+    except Exception:
+        try:
+            temporary_db_path.unlink()
+        except OSError:
+            pass
+        raise
 
     cell_link_count = sum(1 for record in records if record["r"] and record["c"])
     incomplete_reasons = list(db_report.incomplete_reasons)
     if any(record["read_error"] for record in records):
         incomplete_reasons.append("one_or_more_attachment_extraction_warnings")
-    if any(record["data_size"] == 0 and not record["is_external"] for record in records):
+    if any(not record["rel_path"] and not record["is_external"] for record in records):
         incomplete_reasons.append("one_or_more_attachments_have_no_exportable_payload")
     conversion_complete = db_report.conversion_complete and not incomplete_reasons
+    # Reflect application-layer extraction results in the database diagnostics
+    # as well as in the CLI report.
+    import duckdb
+    diagnostic_connection = duckdb.connect(str(db_path))
+    try:
+        diagnostic_connection.execute(
+            "UPDATE _internal.conversion_diagnostics SET value=? WHERE metric='conversion_complete'",
+            [str(conversion_complete).lower()],
+        )
+        diagnostic_connection.execute(
+            "UPDATE _internal.conversion_diagnostics SET value=? WHERE metric='incomplete_reasons'",
+            [json.dumps(list(dict.fromkeys(incomplete_reasons)), ensure_ascii=False)],
+        )
+        diagnostic_connection.execute(
+            "INSERT OR REPLACE INTO _internal.conversion_diagnostics VALUES ('application_exported_payload_count', ?)",
+            [str(exported)],
+        )
+        diagnostic_connection.execute(
+            "INSERT OR REPLACE INTO _internal.conversion_diagnostics VALUES ('application_external_reference_count', ?)",
+            [str(external)],
+        )
+    finally:
+        diagnostic_connection.close()
+    db_report_dict = asdict(db_report)
+    db_report_dict["conversion_complete"] = conversion_complete
+    db_report_dict["incomplete_reasons"] = tuple(dict.fromkeys(incomplete_reasons))
     source_sha = hashlib.sha256(source_path.read_bytes()).hexdigest()
     return ApplicationReport(
         source_xlsx=str(source_path),
@@ -932,5 +979,5 @@ def run_conversion(
         source_sha256=source_sha,
         conversion_complete=conversion_complete,
         incomplete_reasons=tuple(dict.fromkeys(incomplete_reasons)),
-        duckdb_report=asdict(db_report),
+        duckdb_report=db_report_dict,
     )
