@@ -170,7 +170,9 @@ def convert_xlsx_to_duckdb(
     OLE relationships that cannot be placed at a cell are still retained in
     the internal attachment table, including their original package bytes.
     """
-    if header_row is not None and (not isinstance(header_row, int) or header_row < 1):
+    if header_row is not None and (
+        not isinstance(header_row, int) or isinstance(header_row, bool) or header_row < 1
+    ):
         raise ValueError("header_row must be a positive 1-based row number or None")
     if not isinstance(max_projection_cells, int) or isinstance(max_projection_cells, bool) or max_projection_cells < 1:
         raise ValueError("max_projection_cells must be a positive integer")
