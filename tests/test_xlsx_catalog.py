@@ -193,3 +193,12 @@ def test_structure_catalog_rejects_boolean_resource_limits(tmp_path):
     for option in ("max_xml_size", "max_elements", "max_total_elements"):
         with pytest.raises(ValueError, match="positive integer"):
             read_xlsx_structures(path, **{option: True})
+
+
+def test_cell_catalog_rejects_boolean_xml_limit_even_with_supplied_sheets(tmp_path):
+    import pytest
+
+    path = tmp_path / "cell-limits.xlsx"
+    _workbook(path)
+    with pytest.raises(ValueError, match="max_xml_size must be a positive integer"):
+        read_xlsx_cells(path, sheets=(), max_xml_size=True)
