@@ -330,7 +330,9 @@ def read_xlsx_objects(source, *, max_entries=100_000,
                     status, error, size = "read", None, target_info.file_size
                     digest = hashlib.sha256(package.read(target_info)).hexdigest()
                 records.append(XlsxObjectRecord(
-                    object_id=f"opc-{len(records)+1:06d}",
+                    object_id="opc-" + hashlib.sha256(
+                        f"{source_part}\\0{rid}".encode("utf-8")
+                    ).hexdigest()[:16],
                     source_part=source_part, relationship_id=rid,
                     relationship_type=rel_type, target_part=resolved if not external else None,
                     content_type=target_content_type,
