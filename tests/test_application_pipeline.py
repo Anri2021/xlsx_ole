@@ -131,6 +131,8 @@ def test_unified_application_extracts_links_csv_and_duckdb(tmp_path):
         assert "OLE_0002" in sheet["C2"].value
         assert sheet["C2"].hyperlink is not None
         assert sheet["C2"].hyperlink.target.startswith("../../attachments/")
+        assert "/c0003" in sheet["C2"].hyperlink.target
+        assert not sheet["C2"].hyperlink.target.lower().endswith(".pdf")
         assert sheet["D2"].value == "=A1+B1"
     finally:
         fixed.close()
