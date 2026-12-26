@@ -240,6 +240,21 @@ def read_xlsx_objects(source, *, max_entries=100_000,
                     "image": "image", "drawing": "drawing", "chart": "chart",
                     "vmldrawing": "vml_drawing",
                 }.get(suffix, "external_reference" if external else "unknown")
+                target_content_type = content_types.get(resolved) if resolved else None
+                if kind == "unknown" and target_content_type:
+                    content_type_key = target_content_type.casefold()
+                    if "oleobject" in content_type_key:
+                        kind = "ole_object"
+                    elif "activex" in content_type_key:
+                        kind = "activex_control"
+                    elif content_type_key.startswith("image/"):
+                        kind = "image"
+                    elif "chart+xml" in content_type_key:
+                        kind = "chart"
+                    elif "drawing+xml" in content_type_key:
+                        kind = "drawing"
+                    elif content_type_key.startswith("application/vnd.openxmlformats-officedocument.") or content_type_key.startswith("application/vnd.ms-"):
+                        kind = "embedded_package"
                 if kind == "vml_drawing" and resolved in names:
                     try:
                         vml_root = _read_xml(package, resolved, max_xml_size)
@@ -291,7 +306,7 @@ def read_xlsx_objects(source, *, max_entries=100_000,
                     object_id=f"opc-{len(records)+1:06d}",
                     source_part=source_part, relationship_id=rid,
                     relationship_type=rel_type, target_part=resolved if not external else None,
-                    content_type=content_types.get(resolved) if resolved else None,
+                    content_type=target_content_type,
                     object_kind=kind, sheet_name=sheet.name if sheet else None,
                     cell_reference=cell_ref, shape_id=shape_id, program_id=prog_id,
                     is_external=external, external_target=target if external else None,
