@@ -414,3 +414,156 @@ def read_xlsx_cells(
                 ))
         records.sort(key=lambda item: (item.sheet_index, item.row, item.column))
         return tuple(records)
+
+
+
+@dataclass(frozen=True)
+class XlsxStructureRecord:
+    """Queryable worksheet/workbook XML structure outside individual cells."""
+
+    source_part: str
+    sheet_index: int | None
+    sheet_name: str | None
+    ordinal: int
+    element_path: str
+    element_name: str
+    attributes: dict[str, str] = field(default_factory=dict)
+    text: str | None = None
+    relationship_id: str | None = None
+    relationship_target: str | None = None
+    relationship_external: bool | None = None
+
+
+def read_xlsx_structures(
+    source,
+    *,
+    max_entries: int = 100_000,
+    max_total_uncompressed: int = 512 * 1024 * 1024,
+    max_xml_size: int = 16 * 1024 * 1024,
+    max_elements: int = 1_000_000,
+) -> tuple[XlsxStructureRecord, ...]:
+    """Catalog workbook, worksheet, style, drawing, table and comment XML metadata.
+
+    Cell value/formula nodes are deliberately excluded because they are
+    represented in XlsxCellRecord. Row metadata and all non-cell sheet
+    structures (merges, links, dimensions, views, protection, page setup,
+    validations, conditional formatting, table/drawing references, etc.) are
+    retained as queryable element/attribute records. Original XML bytes remain
+    in the package-part catalog and source-workbook BLOB.
+    """
+    from .xlsx import read_xlsx_manifest
+
+    if not isinstance(max_xml_size, int) or max_xml_size < 1:
+        raise ValueError("max_xml_size must be a positive integer")
+    if not isinstance(max_elements, int) or max_elements < 1:
+        raise ValueError("max_elements must be a positive integer")
+
+    manifest = read_xlsx_manifest(
+        source,
+        max_entries=max_entries,
+        max_total_uncompressed=max_total_uncompressed,
+        max_xml_size=max_xml_size,
+    )
+    sheet_by_part = {sheet.part_name: sheet for sheet in manifest.sheets}
+
+    with _open_zip(source) as package:
+        infos, names, _ = _validate_package(package, max_entries, max_total_uncompressed)
+        xml_parts = [
+            info for info in infos
+            if not info.is_dir()
+            and info.filename.lower().endswith(".xml")
+            and not "/_rels/" in info.filename
+            and not info.filename.endswith(".rels")
+        ]
+        records = []
+        for info in xml_parts:
+            if info.file_size > max_xml_size:
+                continue
+            try:
+                root = ET.fromstring(package.read(info))
+            except (ET.ParseError, KeyError, OSError, RuntimeError):
+                # The exact bytes remain queryable from xlsx_package_parts.
+                continue
+            sheet = sheet_by_part.get(info.filename)
+            ordinal = 0
+            visited = 0
+
+            def walk(node, parent_path: str, sibling_index: int):
+                nonlocal ordinal, visited
+                if visited >= max_elements:
+                    return
+                element_name = node.tag.rsplit("}", 1)[-1]
+                if element_name == "c":
+                    return
+                visited += 1
+                ordinal += 1
+                segment = element_name
+                if sibling_index > 1:
+                    segment = f"{segment}[{sibling_index}]"
+                element_path = f"{parent_path}/{segment}" if parent_path else segment
+                attributes = dict(node.attrib)
+                relation_id = next(
+                    (value for key, value in attributes.items() if key.rsplit("}", 1)[-1] == "id"),
+                    None,
+                )
+                relation_target = None
+                relation_external = None
+                # Resolve relationship identifiers for each worksheet and for
+                # workbook XML. Non-relationship identifiers are left alone.
+                rels_name = posixpath.join(
+                    posixpath.dirname(info.filename), "_rels",
+                    posixpath.basename(info.filename) + ".rels",
+                )
+                if relation_id and rels_name in names:
+                    try:
+                        rel_root = ET.fromstring(package.read(rels_name))
+                        match = next(
+                            (
+                                item for item in rel_root
+                                if item.tag.rsplit("}", 1)[-1] == "Relationship"
+                                and item.get("Id") == relation_id
+                            ),
+                            None,
+                        )
+                        if match is not None:
+                            relation_external = match.get("TargetMode", "").casefold() == "external"
+                            target = match.get("Target", "")
+                            if relation_external:
+                                relation_target = target
+                            else:
+                                relation_target = _relationship_target(info.filename, target)
+                    except (ET.ParseError, KeyError, OSError, RuntimeError):
+                        pass
+                text_value = node.text if node.text and node.text.strip() else None
+                records.append(XlsxStructureRecord(
+                    source_part=info.filename,
+                    sheet_index=sheet.index if sheet else None,
+                    sheet_name=sheet.name if sheet else None,
+                    ordinal=ordinal,
+                    element_path=element_path,
+                    element_name=element_name,
+                    attributes=attributes,
+                    text=text_value,
+                    relationship_id=relation_id,
+                    relationship_target=relation_target,
+                    relationship_external=relation_external,
+                ))
+                siblings = {}
+                for child_node in list(node):
+                    child_name = child_node.tag.rsplit("}", 1)[-1]
+                    siblings[child_name] = siblings.get(child_name, 0) + 1
+                    walk(child_node, element_path, siblings[child_name])
+
+            walk(root, "", 1)
+            if visited >= max_elements:
+                records.append(XlsxStructureRecord(
+                    source_part=info.filename,
+                    sheet_index=sheet.index if sheet else None,
+                    sheet_name=sheet.name if sheet else None,
+                    ordinal=ordinal + 1,
+                    element_path="__catalog__",
+                    element_name="catalog_truncated",
+                    attributes={"max_elements": str(max_elements)},
+                    text="XML structure catalog reached max_elements",
+                ))
+        return tuple(records)
