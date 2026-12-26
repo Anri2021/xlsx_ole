@@ -23,6 +23,7 @@ class XlsxOpcError(ValueError):
 _NON_OBJECT_RELATIONSHIPS = {
     "officedocument", "worksheet", "chartsheet", "styles", "sharedstrings",
     "theme", "calcchain", "extendedproperties", "coreproperties",
+    "extended-properties", "core-properties",
     "customxml", "metadata", "sheetmetadata", "person",
 }
 
