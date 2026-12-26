@@ -21,6 +21,12 @@ def _xlsx_with_two_ole_objects(path: Path):
     sheet["C2"] = "Attachment cell"
     sheet["D2"] = "=A1+B1"
     sheet["D2"].number_format = "0.00"
+    sheet["A1"].hyperlink = "https://example.test/original"
+    sheet.merge_cells("E1:F1")
+    sheet["E1"] = "merged"
+    sheet.row_dimensions[1].height = 25
+    sheet.column_dimensions["A"].width = 21
+    sheet.freeze_panes = "B2"
     workbook.save(path)
 
     main_ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
@@ -151,6 +157,18 @@ def test_unified_application_extracts_links_csv_and_duckdb(tmp_path):
             "WHERE sheet_name='Data' AND cell_ref='D2'"
         ).fetchone()[0]
         assert formula == "A1+B1"
+
+        structures = connection.execute(
+            "SELECT element_name, attributes_json, relationship_target "
+            "FROM _internal.xlsx_structures"
+        ).fetchall()
+        assert any(name == "mergeCell" and '"ref": "E1:F1"' in attrs for name, attrs, _ in structures)
+        assert any(name == "col" and '"width": "21"' in attrs for name, attrs, _ in structures)
+        assert any(target == "https://example.test/original" for _, _, target in structures)
+        assert connection.execute(
+            "SELECT value FROM _internal.conversion_diagnostics "
+            "WHERE metric='structure_record_count'"
+        ).fetchone()[0].isdigit()
 
         links = connection.execute(
             "SELECT count(*) FROM _internal.cell_links WHERE sheet_name='Data' AND row_num=2 AND column_num=3"
