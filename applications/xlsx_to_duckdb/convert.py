@@ -74,6 +74,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Maximum aggregate XML structure records (default: 2000000)",
     )
     parser.add_argument(
+        "--max-projection-cells",
+        type=int,
+        default=5_000_000,
+        help="Maximum aggregate worksheet cells materialized in analytical tables (default: 5000000)",
+    )
+    parser.add_argument(
         "--max-part-size",
         type=int,
         default=None,
@@ -121,6 +127,7 @@ def main(argv: list[str] | None = None) -> int:
             max_total_uncompressed=args.max_total_uncompressed,
             max_xml_size=args.max_xml_size,
             max_structure_elements=args.max_structure_elements,
+            max_projection_cells=args.max_projection_cells,
             max_part_size=args.max_part_size,
             max_stream_bytes=args.max_stream_bytes,
             max_total_stream_bytes=args.max_total_stream_bytes,
