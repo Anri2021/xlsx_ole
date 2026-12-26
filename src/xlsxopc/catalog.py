@@ -122,10 +122,14 @@ def _content_types(package: zipfile.ZipFile, names: set[str], max_xml_size: int)
 
 
 def _validate_names(package: zipfile.ZipFile, max_entries: int, max_total_uncompressed: int):
+    if not isinstance(max_entries, int) or isinstance(max_entries, bool) or max_entries < 1:
+        raise ValueError("max_entries must be a positive integer")
+    if not isinstance(max_total_uncompressed, int) or isinstance(max_total_uncompressed, bool) or max_total_uncompressed < 1:
+        raise ValueError("max_total_uncompressed must be a positive integer")
     infos = package.infolist()
     if len(infos) > max_entries:
         raise XlsxOpcError(f"ZIP member count exceeds max_entries ({len(infos)} > {max_entries})")
-    total, names = 0, set()
+    total, names, normalized_names = 0, set(), set()
     for info in infos:
         name = info.filename
         if not name or name.startswith("/") or "\\" in name or "\x00" in name:
@@ -133,9 +137,10 @@ def _validate_names(package: zipfile.ZipFile, max_entries: int, max_total_uncomp
         normalized = name.rstrip("/")
         if any(part in ("", ".", "..") for part in normalized.split("/")):
             raise XlsxOpcError(f"non-canonical OPC part name: {name!r}")
-        if name in names:
-            raise XlsxOpcError(f"duplicate OPC part name: {name!r}")
+        if name in names or normalized in normalized_names:
+            raise XlsxOpcError(f"duplicate or colliding OPC part name: {name!r}")
         names.add(name)
+        normalized_names.add(normalized)
         total += info.file_size
         if total > max_total_uncompressed:
             raise XlsxOpcError("ZIP uncompressed size exceeds max_total_uncompressed")
@@ -319,6 +324,11 @@ def read_xlsx_object_blobs(source, *, max_entries=100_000,
                            max_total_uncompressed=512 * 1024 * 1024,
                            max_object_size: int | None = None) -> tuple[XlsxObjectBlob, ...]:
     """Return original target-part bytes for internal object relationships only."""
+    if max_object_size is not None and (
+        not isinstance(max_object_size, int) or isinstance(max_object_size, bool)
+        or max_object_size < 1
+    ):
+        raise ValueError("max_object_size must be a positive integer or None")
     raw = _source_bytes(source)
     objects = read_xlsx_objects(
         raw, max_entries=max_entries, max_total_uncompressed=max_total_uncompressed,
