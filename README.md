@@ -209,6 +209,8 @@ print(report)
 - _internal.ole_directory_entries שומרת את ה־Directory ID, קישורי העץ, State Bits, CLSID, FILETIME, start sector וגודל; גם רשומות orphan נשמרות. מגבלת ברירת המחדל היא 100,000 רשומות (`max_directory_entries`) והקטיעה מסומנת. הטבלה כוללת גם `sector_chain_json`, היסטי bytes, סוג שרשרת וסטטוס; `ConversionReport.sector_chain_anomaly_count` מסכם חריגות.
 - _internal.ole_decoded_formats שומרת תוצאות Parser רשומות, כולל תוצאות metadata-only, decoder_id, source_streams, fields ו־Payload אופציונלי.
 - שם או טקסט לא ידועים נשארים NULL; ProgID נשמר בשדה נפרד ולא מוצג בתור שם קובץ.
+- `_internal.source_workbook` שומרת את קובץ ה־XLSX המקורי בשלמותו כ־BLOB, יחד עם שם קובץ, גודל ו־SHA-256. זו העותקה הקנונית לשחזור ללא אובדן; טבלאות הגיליונות הן projections לניתוח ואינן תחליף למקור.
+- ניתן לשחזר את הקובץ המקורי מהמסד באמצעות קריאת `raw_blob` מתוך `_internal.source_workbook`. בדיקת האינטגרציה משווה את ה־BLOB שחזר לבתים המקוריים, ולא רק את הגודל או מספר השורות.
 
 ## כתיבה ועדכון
 
