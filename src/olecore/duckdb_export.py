@@ -224,18 +224,9 @@ def convert_xlsx_to_duckdb(
         max_xml_size=max_xml_size,
     )
     if attachments is None:
-        attachments = read_attachments(
-            io.BytesIO(source_blob), manifest.objects, registry=registry,
-            ansi_encoding=ansi_encoding,
-            include_stream_blobs=include_stream_blobs,
-            max_blob_size=max_blob_size,
-            signature_registry=signature_registry,
-            max_stream_bytes=max_stream_bytes,
-            max_total_stream_bytes=max_total_stream_bytes,
-            max_directory_entries=max_directory_entries,
-            max_nesting_depth=max_nesting_depth,
-            max_nested_bytes=max_nested_bytes,
-        )
+        # The DuckDB conversion is a parser-free XLSX/OPC operation. Keep each
+        # embedded relationship's original part bytes; do not inspect CFB/OLE.
+        attachments = [(obj, None) for obj in manifest.objects]
     else:
         attachments = list(attachments)
     by_cell = {}
