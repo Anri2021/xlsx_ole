@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import xml.etree.ElementTree as ET
 import zipfile
 
@@ -146,6 +147,37 @@ def test_xlsx_to_duckdb_keeps_typed_values_and_ole_list(tmp_path):
     finally:
         connection.close()
 
+
+
+def test_xlsx_to_duckdb_preserves_exact_source_workbook_bytes(tmp_path):
+    duckdb = pytest.importorskip("duckdb")
+    from olecore.duckdb_export import convert_xlsx_to_duckdb
+
+    source = tmp_path / "source-preservation.xlsx"
+    destination = tmp_path / "source-preservation.duckdb"
+    _workbook_with_ole(source)
+    original = source.read_bytes()
+    expected_sha256 = hashlib.sha256(original).hexdigest()
+
+    report = convert_xlsx_to_duckdb(source, destination)
+
+    assert report.source_preserved is True
+    assert report.source_size_bytes == len(original)
+    assert report.source_sha256 == expected_sha256
+
+    connection = duckdb.connect(str(destination), read_only=True)
+    try:
+        file_name, byte_size, sha256, raw_blob = connection.execute(
+            "SELECT file_name, byte_size, sha256, raw_blob "
+            "FROM _internal.source_workbook WHERE id = 1"
+        ).fetchone()
+        assert file_name == source.name
+        assert byte_size == len(original)
+        assert sha256 == expected_sha256
+        assert raw_blob == original
+        assert hashlib.sha256(raw_blob).hexdigest() == sha256
+    finally:
+        connection.close()
 
 
 
