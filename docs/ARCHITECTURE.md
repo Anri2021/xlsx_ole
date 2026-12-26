@@ -124,3 +124,34 @@ No adapter executes file content, VBA, MSI CustomActions or embedded application
 ## Validation and fuzz coverage
 
 GitHub Actions runs the test suite on Python 3.10–3.15, compiles the package, builds source and wheel distributions, installs the wheel, and smoke-tests the public API. The workflow uses current v7 releases of actions/checkout and actions/setup-python. The test extra includes Hypothesis property tests over arbitrary CFB headers, malformed 128-byte Directory records, and random FAT/MiniFAT pointer tables. Generated inputs verify bounded termination, explicit truncation/anomaly states, and the absence of low-level parser exceptions escaping the CFB API.
+
+
+## 8. Standalone XLSX/OPC and DuckDB boundary
+
+The normal XLSX-to-DuckDB application is implemented by two packages that do
+not import `olecore`:
+
+- `xlsxopc` reads ZIP/OPC metadata, Content Types, relationships, sheets,
+  cells and XML structures. It catalogs OLE objects, embedded packages,
+  ActiveX/Form controls, images, drawings, charts, external references and
+  unknown relationship targets. It never parses the bytes of an embedded
+  target.
+- `xlsxduckdb` is the database adapter. It stores the source XLSX and package
+  part BLOBs, and writes normalized sheet and object catalogs. The object table
+  references `target_part`; the package-parts table owns the BLOB, avoiding
+  duplicate storage.
+
+The application in `applications/xlsx_to_duckdb` uses only these packages.
+Its attachment files are exact copies of the original OPC target parts. It
+does not call `parse_ole()`, inspect CFB streams, select a `CONTENTS` stream,
+or replace an object with a decoded payload. Unknown object types remain
+catalogued as `unknown` and their bytes remain available from the package
+catalog.
+
+`olecore` remains available as a separate inspection library for callers
+that explicitly want CFB/OLE record parsing, Property Sets, Monikers, OLE1,
+MSG/MSI/BIFF/VBA or vendor-specific decoders. That inspection workflow begins
+with a BLOB obtained from the XLSX/OPC package and is not a dependency of the
+normal conversion path. The `.[duckdb]` extra therefore contains only
+`openpyxl` and `duckdb`; OLE-specific optional dependencies remain under
+their own extras.
