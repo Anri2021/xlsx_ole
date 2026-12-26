@@ -3,7 +3,9 @@ from __future__ import annotations
 import hashlib
 import zipfile
 
-from xlsxopc import read_xlsx_object_blobs, read_xlsx_objects, read_xlsx_sheets
+from xlsxopc import (
+    read_xlsx_manifest, read_xlsx_object_blobs, read_xlsx_objects, read_xlsx_sheets,
+)
 
 
 REL_NS = "http://schemas.openxmlformats.org/package/2006/relationships"
@@ -96,3 +98,13 @@ def test_object_blob_is_original_and_hash_matches(tmp_path):
     assert all(item.target_part != "xl/worksheets/sheet1.xml" for item in blobs)
     assert all(item.target_part != "https://example.invalid/object" for item in blobs)
     assert read_xlsx_object_blobs(path, max_object_size=1) == ()
+
+
+
+def test_manifest_classification_uses_relationship_not_prog_id(tmp_path):
+    path = tmp_path / "manifest.xlsx"
+    _workbook(path)
+    manifest = read_xlsx_manifest(path)
+    item = manifest.objects[0]
+    assert item.program_id == "Package"
+    assert item.object_kind == "ole_object"
