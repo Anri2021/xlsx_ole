@@ -24,6 +24,7 @@ class AttachmentPayload:
     status: str
     source_stream_path: tuple[str, ...] | None = None
     emf_name: str | None = None
+    text_name: str | None = None
     declared_extension: str | None = None
     magic_extension: str | None = None
 
@@ -141,6 +142,7 @@ def select_xlsx_attachment_payload(
         status=status,
         source_stream_path=tuple(source_path) if source_path else None,
         emf_name=emf_name,
+        text_name=name if name != emf_name else None,
         declared_extension=declared_extension,
         magic_extension=magic_extension,
     )
