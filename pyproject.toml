@@ -22,7 +22,7 @@ office = ["extract-msg>=0.49", "xlrd>=2.0.1", "olefile>=0.47", "oletools>=0.60"]
 schemas = ["construct>=2.10.70"]
 cfbwriter = ["cfbpy>=1.0; python_version >= '3.12'", "olefile>=0.47"]
 xlsx = ["openpyxl>=3.1"]
-duckdb = ["olefile>=0.47", "oletools>=0.60", "openpyxl>=3.1", "duckdb>=1.1"]
+duckdb = ["openpyxl>=3.1", "duckdb>=1.1"]
 test = [
     "pytest>=8",
     "hypothesis>=6.100",
