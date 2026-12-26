@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "olecore-xlsx"
-version = "0.16.0"
+version = "0.17.0"
 description = "Lossless, extensible OLE/CFB and Office document extraction"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -38,11 +38,11 @@ test = [
 
 [tool.setuptools]
 packages = ["olecore", "applications", "applications.xlsx_to_duckdb"]
-package-dir = {
-    "olecore" = "src/olecore",
-    "applications" = "applications",
-    "applications.xlsx_to_duckdb" = "applications/xlsx_to_duckdb",
-}
+
+[tool.setuptools.package-dir]
+olecore = "src/olecore"
+applications = "applications"
+"applications.xlsx_to_duckdb" = "applications/xlsx_to_duckdb"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
