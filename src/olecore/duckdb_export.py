@@ -151,6 +151,8 @@ def convert_xlsx_to_duckdb(
     max_nesting_depth: int = 1,
     max_nested_bytes: int = 32 * 1024 * 1024,
     signature_registry=None,
+    manifest=None,
+    attachments=None,
 ):
     """Convert a workbook to DuckDB; each OLE-bearing cell is a typed struct.
 
@@ -170,11 +172,12 @@ def convert_xlsx_to_duckdb(
 
     source_blob, source_name = _snapshot_source(source)
     source_sha256 = hashlib.sha256(source_blob).hexdigest()
-    manifest = read_xlsx_manifest(
-        io.BytesIO(source_blob), max_entries=max_entries,
-        max_total_uncompressed=max_total_uncompressed,
-        max_xml_size=max_xml_size, max_blob_size=max_blob_size,
-    )
+    if manifest is None:
+        manifest = read_xlsx_manifest(
+            io.BytesIO(source_blob), max_entries=max_entries,
+            max_total_uncompressed=max_total_uncompressed,
+            max_xml_size=max_xml_size, max_blob_size=max_blob_size,
+        )
     package_parts = read_xlsx_package_parts(
         source_blob,
         max_entries=max_entries,
@@ -188,18 +191,21 @@ def convert_xlsx_to_duckdb(
         max_total_uncompressed=max_total_uncompressed,
         max_xml_size=max_xml_size,
     )
-    attachments = read_attachments(
-        io.BytesIO(source_blob), manifest.objects, registry=registry,
-        ansi_encoding=ansi_encoding,
-        include_stream_blobs=include_stream_blobs,
-        max_blob_size=max_blob_size,
-        signature_registry=signature_registry,
-        max_stream_bytes=max_stream_bytes,
-        max_total_stream_bytes=max_total_stream_bytes,
-        max_directory_entries=max_directory_entries,
-        max_nesting_depth=max_nesting_depth,
-        max_nested_bytes=max_nested_bytes,
-    )
+    if attachments is None:
+        attachments = read_attachments(
+            io.BytesIO(source_blob), manifest.objects, registry=registry,
+            ansi_encoding=ansi_encoding,
+            include_stream_blobs=include_stream_blobs,
+            max_blob_size=max_blob_size,
+            signature_registry=signature_registry,
+            max_stream_bytes=max_stream_bytes,
+            max_total_stream_bytes=max_total_stream_bytes,
+            max_directory_entries=max_directory_entries,
+            max_nesting_depth=max_nesting_depth,
+            max_nested_bytes=max_nested_bytes,
+        )
+    else:
+        attachments = list(attachments)
     by_cell = {}
     by_sheet_column = {}
     attachment_ids = {id(obj): index for index, (obj, _) in enumerate(attachments, 1)}
