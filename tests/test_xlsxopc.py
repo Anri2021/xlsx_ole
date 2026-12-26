@@ -89,5 +89,6 @@ def test_object_blob_is_original_and_hash_matches(tmp_path):
     blobs = read_xlsx_object_blobs(path)
     blob = next(item for item in blobs if item.target_part == "xl/embeddings/object.bin")
     assert blob.raw_blob == entries["xl/embeddings/object.bin"]
+    assert all(item.target_part != "xl/worksheets/sheet1.xml" for item in blobs)
     assert blob.sha256 == hashlib.sha256(blob.raw_blob).hexdigest()
     assert blob.size_bytes == len(blob.raw_blob)
