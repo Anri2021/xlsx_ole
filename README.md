@@ -218,6 +218,7 @@ print(report)
 
 - `_internal.xlsx_package_parts` — כל חלקי ZIP/OPC, כולל חלקים לא מוכרים, Content Type, גדלים דחוסים/לא־דחוסים, CRC32, SHA-256 ו־BLOB של כל Part שנקרא.
 - `_internal.xlsx_cells` — כל תאי worksheet שמסודרים פיזית ב־XML, כולל כתובת, טיפוס, Style ID, נוסחה, מאפייני נוסחה, ערך XML גולמי, טקסט מפוענח ו־Shared String Index.
+- `_internal.xlsx_structures` — מאפייני מבנה XML של workbook וגיליונות, כולל מיזוגים, hyperlinks ויעדיהם, row/column settings, views/freeze panes, הגנות, validations, conditional formatting, print/page settings, tables, drawings, VML, comments, styles ו־defined names. תאי ערך/נוסחה עצמם נשמרים בנפרד ב־`xlsx_cells`.
 
 `_internal.conversion_diagnostics` ו־`ConversionReport` מסכמים חלקים/Streams שלא נטענו, שגיאות קריאה, ספירת נוסחאות והאם הקטלוג הממומש שלם. קובץ מקור שמור במדויק אינו שקול לקטלוג מפוענח מלא; לכן מגבלת גודל או חלק שלא נקרא מסומנים בנפרד. תוכן לא מוכר נשמר כ־BLOB ואינו נחשב לכישלון פענוח.
 
