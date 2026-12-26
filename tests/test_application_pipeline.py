@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import csv
 import hashlib
+import shutil
+import subprocess
 import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
@@ -305,3 +307,64 @@ def test_application_rejects_boolean_resource_limits_before_creating_output(tmp_
         run_conversion(source, output, max_projection_cells=True)
 
     assert not output.exists()
+
+
+def test_fixed_workbook_opens_and_roundtrips_in_libreoffice(tmp_path):
+    if shutil.which("libreoffice") is None:
+        pytest.skip("LibreOffice is not installed")
+
+    source = tmp_path / "libreoffice-source.xlsx"
+    output = tmp_path / "conversion-output"
+    _xlsx_with_two_ole_objects(source)
+    report = run_conversion(source, output, header_row=1)
+    assert report.conversion_complete is True
+
+    converted_dir = tmp_path / "libreoffice-resaved"
+    converted_dir.mkdir()
+    profile_dir = tmp_path / "libreoffice-profile"
+    command = [
+        "libreoffice",
+        "--headless",
+        f"-env:UserInstallation={profile_dir.as_uri()}",
+        "--convert-to",
+        "xlsx",
+        "--outdir",
+        str(converted_dir),
+        report.fixed_xlsx,
+    ]
+    completed = subprocess.run(
+        command,
+        capture_output=True,
+        text=True,
+        timeout=180,
+        check=False,
+    )
+    converted = converted_dir / Path(report.fixed_xlsx).name
+    assert completed.returncode == 0, (
+        f"LibreOffice failed to open/resave fixed workbook: "
+        f"stdout={completed.stdout!r}, stderr={completed.stderr!r}"
+    )
+    assert converted.is_file(), (
+        f"LibreOffice did not produce the resaved workbook: "
+        f"stdout={completed.stdout!r}, stderr={completed.stderr!r}"
+    )
+
+    with zipfile.ZipFile(converted, "r") as package:
+        assert package.testzip() is None
+        sheet_xml = ET.fromstring(package.read("xl/worksheets/sheet1.xml"))
+        assert not any(
+            node.tag.rsplit("}", 1)[-1] == "oleObject"
+            for node in sheet_xml.iter()
+        )
+
+    workbook = openpyxl.load_workbook(converted, data_only=False)
+    try:
+        sheet = workbook["Data"]
+        assert sheet["C2"].value == 123
+        assert sheet["D2"].value == "=A1+B1"
+        assert sheet["C2"].hyperlink is not None
+        assert "attachments" in sheet["C2"].hyperlink.target
+        assert sheet["A1"].hyperlink.target == "https://example.test/original"
+        assert "E1:F1" in {str(item) for item in sheet.merged_cells.ranges}
+    finally:
+        workbook.close()

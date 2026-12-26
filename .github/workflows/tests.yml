@@ -40,3 +40,22 @@ jobs:
           python -c "import olecore; assert callable(olecore.read_cfb_catalog); assert callable(olecore.parse_ole); assert callable(olecore.read_xlsx_package_parts); assert callable(olecore.read_xlsx_relationships)"
           python -c "from applications.xlsx_to_duckdb import run_conversion; assert callable(run_conversion)"
           xlsx-to-duckdb --help > /dev/null
+
+  libreoffice-compat:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install LibreOffice Calc
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libreoffice-calc
+      - name: Install XLSX-to-DuckDB application dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[duckdb]" pytest
+      - name: Open and resave the fixed workbook with LibreOffice
+        run: python -m pytest -q tests/test_application_pipeline.py -k libreoffice
