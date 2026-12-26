@@ -12,6 +12,7 @@ import posixpath
 import zipfile
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
+from urllib.parse import unquote
 from pathlib import Path
 from typing import Any
 
@@ -216,9 +217,64 @@ def read_xlsx_package_parts(
         return tuple(records)
 
 
-def _shared_strings(package: zipfile.ZipFile, names: set[str]) -> list[str]:
-    part = "xl/sharedStrings.xml"
-    if part not in names:
+def _relationship_target(source_part: str, target: str) -> str | None:
+    decoded = unquote(target)
+    if decoded.startswith("/"):
+        resolved = posixpath.normpath(decoded.lstrip("/"))
+    else:
+        resolved = posixpath.normpath(
+            posixpath.join(posixpath.dirname(source_part), decoded)
+        )
+    if resolved in ("", ".", "..") or resolved.startswith("../") or resolved.startswith("/"):
+        return None
+    return resolved
+
+
+def _workbook_and_shared_strings_parts(
+    package: zipfile.ZipFile, names: set[str]
+) -> tuple[str, str | None]:
+    workbook_part = "xl/workbook.xml"
+    shared_part = None
+    root_rels = "_rels/.rels"
+    if root_rels in names:
+        try:
+            root = ET.fromstring(package.read(root_rels))
+            for node in root:
+                if (
+                    node.tag.rsplit("}", 1)[-1] == "Relationship"
+                    and node.get("Type", "").endswith("/officeDocument")
+                    and node.get("TargetMode", "").casefold() != "external"
+                ):
+                    workbook_part = _relationship_target("", node.get("Target", "")) or workbook_part
+                    break
+        except (ET.ParseError, KeyError, OSError, RuntimeError):
+            pass
+    workbook_rels = posixpath.join(
+        posixpath.dirname(workbook_part), "_rels",
+        posixpath.basename(workbook_part) + ".rels",
+    )
+    if workbook_rels in names:
+        try:
+            root = ET.fromstring(package.read(workbook_rels))
+            for node in root:
+                if (
+                    node.tag.rsplit("}", 1)[-1] == "Relationship"
+                    and node.get("Type", "").endswith("/sharedStrings")
+                    and node.get("TargetMode", "").casefold() != "external"
+                ):
+                    shared_part = _relationship_target(workbook_part, node.get("Target", ""))
+                    break
+        except (ET.ParseError, KeyError, OSError, RuntimeError):
+            pass
+    if shared_part is None and "xl/sharedStrings.xml" in names:
+        shared_part = "xl/sharedStrings.xml"
+    return workbook_part, shared_part
+
+
+def _shared_strings(
+    package: zipfile.ZipFile, names: set[str], part: str | None
+) -> list[str]:
+    if not part or part not in names:
         return []
     try:
         root = ET.fromstring(package.read(part))
@@ -281,7 +337,8 @@ def read_xlsx_cells(
     with _open_zip(source) as package:
         infos, names, _ = _validate_package(package, max_entries, max_total_uncompressed)
         info_by_name = {item.filename: item for item in infos}
-        strings = _shared_strings(package, names)
+        _, shared_strings_part = _workbook_and_shared_strings_parts(package, names)
+        strings = _shared_strings(package, names, shared_strings_part)
         records = []
         for sheet in sheets:
             info = info_by_name.get(sheet.part_name)
