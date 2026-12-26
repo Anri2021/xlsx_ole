@@ -254,7 +254,7 @@ def read_xlsx_objects(source, *, max_entries=100_000,
                         kind = "form_control" if has_form_control else "vml_drawing"
                     except (KeyError, XlsxOpcError):
                         kind = "vml_drawing"
-                if external and kind not in {"ole_object", "embedded_package"}:
+                if external:
                     kind = "external_reference"
                 if kind == "unknown" and resolved and resolved.startswith("xl/embeddings/"):
                     kind = "embedded_package"
