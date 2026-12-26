@@ -78,6 +78,8 @@ def test_sheet_structure_catalog_keeps_merges_hyperlinks_and_row_column_properti
     sheet.row_dimensions[1].height = 27
     sheet.column_dimensions["A"].width = 22
     sheet.freeze_panes = "B2"
+    from openpyxl.comments import Comment
+    sheet["D1"].comment = Comment("VML comment text", "olecore-test")
     workbook.save(path)
 
     from olecore import read_xlsx_structures
@@ -93,6 +95,7 @@ def test_sheet_structure_catalog_keeps_merges_hyperlinks_and_row_column_properti
     assert any(item.attributes.get("ht") == "27" for item in by_name["row"])
     assert any(item.attributes.get("width") == "22" for item in by_name["col"])
     assert any(item.element_name == "pane" for item in records)
+    assert any(item.source_part.lower().endswith(".vml") and item.element_name == "shape" for item in records)
 
 
 def test_opc_relationship_catalog_preserves_source_and_external_targets(tmp_path):
@@ -119,3 +122,48 @@ def test_opc_relationship_catalog_preserves_source_and_external_targets(tmp_path
         and item.read_status == "read"
         for item in relationships
     )
+
+
+def test_opc_relationship_catalog_reports_missing_duplicate_and_invalid_targets(tmp_path):
+    from olecore import read_xlsx_relationships
+
+    path = tmp_path / "broken-relationships.xlsx"
+    workbook = openpyxl.Workbook()
+    sheet = workbook.active
+    sheet["A1"] = "link"
+    sheet["A1"].hyperlink = "https://example.test/target"
+    workbook.save(path)
+
+    relationship_part = "xl/worksheets/_rels/sheet1.xml.rels"
+    with zipfile.ZipFile(path, "r") as package:
+        entries = {name: package.read(name) for name in package.namelist()}
+    rel_root = ET.fromstring(entries[relationship_part])
+    ns = "http://schemas.openxmlformats.org/package/2006/relationships"
+    ET.SubElement(rel_root, f"{{{ns}}}Relationship", {
+        "Id": "rIdMissing",
+        "Type": "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image",
+        "Target": "../media/not-present.png",
+    })
+    ET.SubElement(rel_root, f"{{{ns}}}Relationship", {
+        "Id": "rIdMode",
+        "Type": "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image",
+        "Target": "../media/not-present-2.png",
+        "TargetMode": "invalid",
+    })
+    # Reuse the original hyperlink relationship ID to test duplicate IDs.
+    original_id = next(node.get("Id") for node in rel_root if node.get("Type", "").endswith("/hyperlink"))
+    ET.SubElement(rel_root, f"{{{ns}}}Relationship", {
+        "Id": original_id,
+        "Type": "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image",
+        "Target": "../media/duplicate.png",
+    })
+    entries[relationship_part] = ET.tostring(rel_root, encoding="utf-8", xml_declaration=True)
+    with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as package:
+        for name, data in entries.items():
+            package.writestr(name, data)
+
+    records = read_xlsx_relationships(path)
+    sheet_records = [item for item in records if item.relationship_part == relationship_part]
+    assert next(item for item in sheet_records if item.relationship_id == "rIdMissing").read_status == "missing_target"
+    assert next(item for item in sheet_records if item.relationship_id == "rIdMode").read_status == "invalid_target_mode"
+    assert any(item.read_status == "duplicate_relationship_id" for item in sheet_records)
