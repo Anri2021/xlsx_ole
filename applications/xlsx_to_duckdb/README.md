@@ -48,6 +48,14 @@ python applications/xlsx_to_duckdb/convert.py input.xlsx output_directory \
   --header-row 1 --ansi-encoding cp1255
 ```
 
+For large or unusually complex workbooks, ZIP/XML/structure limits can be raised explicitly:
+
+```bash
+python applications/xlsx_to_duckdb/convert.py input.xlsx output_directory \
+  --max-entries 200000 --max-total-uncompressed 1073741824 \
+  --max-xml-size 67108864 --max-structure-elements 4000000
+```
+
 For worksheets without a header row:
 
 ```bash
