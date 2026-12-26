@@ -910,7 +910,7 @@ def run_conversion(
             registry=registry,
             signature_registry=signature_registry,
             ansi_encoding=ansi_encoding,
-        include_stream_blobs=include_stream_blobs,
+            include_stream_blobs=include_stream_blobs,
             max_blob_size=max_blob_size,
             max_part_size=max_part_size,
             max_stream_bytes=max_stream_bytes,
