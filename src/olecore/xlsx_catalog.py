@@ -441,6 +441,7 @@ def read_xlsx_structures(
     max_total_uncompressed: int = 512 * 1024 * 1024,
     max_xml_size: int = 16 * 1024 * 1024,
     max_elements: int = 1_000_000,
+    max_total_elements: int = 2_000_000,
 ) -> tuple[XlsxStructureRecord, ...]:
     """Catalog workbook, worksheet, style, drawing, table and comment XML metadata.
 
@@ -455,6 +456,8 @@ def read_xlsx_structures(
         raise ValueError("max_xml_size must be a positive integer")
     if not isinstance(max_elements, int) or max_elements < 1:
         raise ValueError("max_elements must be a positive integer")
+    if not isinstance(max_total_elements, int) or max_total_elements < 1:
+        raise ValueError("max_total_elements must be a positive integer")
 
     manifest = read_xlsx_manifest(
         io.BytesIO(_read_source(source)),
@@ -473,8 +476,21 @@ def read_xlsx_structures(
             and "/_rels/" not in info.filename
         ]
         records: list[XlsxStructureRecord] = []
+        total_elements = 0
         for info in xml_parts:
             sheet = sheet_by_part.get(info.filename)
+            if total_elements >= max_total_elements:
+                records.append(XlsxStructureRecord(
+                    source_part=info.filename,
+                    sheet_index=sheet.index if sheet else None,
+                    sheet_name=sheet.name if sheet else None,
+                    ordinal=1,
+                    element_path="__catalog__",
+                    element_name="xml_structure_total_limit_reached",
+                    attributes={"max_total_elements": str(max_total_elements)},
+                    text="Aggregate XML structure catalog limit reached",
+                ))
+                continue
             if info.file_size > max_xml_size:
                 records.append(XlsxStructureRecord(
                     source_part=info.filename,
@@ -528,7 +544,8 @@ def read_xlsx_structures(
             visited = 0
             # Iterative pre-order walk avoids Python recursion on malformed XML.
             stack: list[tuple[ET.Element, str, int]] = [(root, "", 1)]
-            while stack and visited < max_elements:
+            per_part_limit = min(max_elements, max_total_elements - total_elements)
+            while stack and visited < per_part_limit:
                 node, parent_path, sibling_index = stack.pop()
                 element_name = node.tag.rsplit("}", 1)[-1]
                 if element_name == "c":
@@ -575,6 +592,7 @@ def read_xlsx_structures(
                     item for item in reversed(children)
                     if item[0].tag.rsplit("}", 1)[-1] != "c"
                 )
+            total_elements += visited
             if stack:
                 records.append(XlsxStructureRecord(
                     source_part=info.filename,
