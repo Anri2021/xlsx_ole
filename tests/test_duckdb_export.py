@@ -407,7 +407,7 @@ def test_projection_limit_is_explicit_and_raw_cell_catalog_remains_complete(tmp_
             "WHERE sheet_name='Data' AND cell_ref='A200'"
         ).fetchone()[0] == 1
         assert connection.execute(
-            "SELECT read_status FROM _internal.conversion_diagnostics "
+            "SELECT value FROM _internal.conversion_diagnostics "
             "WHERE metric='conversion_complete'"
         ).fetchone()[0] == "false"
     finally:
