@@ -605,3 +605,69 @@ def read_xlsx_structures(
                     text="XML structure catalog reached max_elements",
                 ))
         return tuple(records)
+
+
+@dataclass(frozen=True)
+class XlsxRelationshipRecord:
+    """One Open Packaging Conventions relationship."""
+    relationship_part: str
+    source_part: str
+    relationship_id: str
+    relationship_type: str
+    target: str
+    target_mode: str | None
+    is_external: bool
+    resolved_target: str | None
+
+
+def read_xlsx_relationships(
+    source,
+    *,
+    max_entries: int = 100_000,
+    max_total_uncompressed: int = 512 * 1024 * 1024,
+    max_xml_size: int = 16 * 1024 * 1024,
+) -> tuple[XlsxRelationshipRecord, ...]:
+    """Catalog all OPC Relationships parts, including external and orphan links."""
+    with _open_zip(source) as package:
+        infos, _, _ = _validate_package(package, max_entries, max_total_uncompressed)
+        records = []
+        for info in infos:
+            if info.is_dir() or not info.filename.endswith(".rels"):
+                continue
+            if info.file_size > max_xml_size:
+                continue
+            relationship_part = info.filename
+            if relationship_part == "_rels/.rels":
+                source_part = ""
+            else:
+                marker = "/_rels/"
+                if marker not in relationship_part or not relationship_part.endswith(".rels"):
+                    continue
+                prefix, tail = relationship_part.split(marker, 1)
+                source_part = posixpath.join(prefix, tail[:-5])
+            try:
+                root = ET.fromstring(package.read(info))
+            except (ET.ParseError, KeyError, OSError, RuntimeError):
+                continue
+            for node in root:
+                if node.tag.rsplit("}", 1)[-1] != "Relationship":
+                    continue
+                relationship_id = node.get("Id")
+                target = node.get("Target")
+                relationship_type = node.get("Type")
+                if not relationship_id or target is None or not relationship_type:
+                    continue
+                target_mode = node.get("TargetMode")
+                external = (target_mode or "").casefold() == "external"
+                resolved = target if external else _relationship_target(source_part, target)
+                records.append(XlsxRelationshipRecord(
+                    relationship_part=relationship_part,
+                    source_part=source_part,
+                    relationship_id=relationship_id,
+                    relationship_type=relationship_type,
+                    target=target,
+                    target_mode=target_mode,
+                    is_external=external,
+                    resolved_target=resolved,
+                ))
+        return tuple(records)
