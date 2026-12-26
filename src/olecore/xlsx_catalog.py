@@ -482,11 +482,11 @@ def read_xlsx_structures(
     """
     from .xlsx import read_xlsx_manifest
 
-    if not isinstance(max_xml_size, int) or max_xml_size < 1:
+    if not isinstance(max_xml_size, int) or isinstance(max_xml_size, bool) or max_xml_size < 1:
         raise ValueError("max_xml_size must be a positive integer")
-    if not isinstance(max_elements, int) or max_elements < 1:
+    if not isinstance(max_elements, int) or isinstance(max_elements, bool) or max_elements < 1:
         raise ValueError("max_elements must be a positive integer")
-    if not isinstance(max_total_elements, int) or max_total_elements < 1:
+    if not isinstance(max_total_elements, int) or isinstance(max_total_elements, bool) or max_total_elements < 1:
         raise ValueError("max_total_elements must be a positive integer")
 
     source_blob = _read_source(source)
