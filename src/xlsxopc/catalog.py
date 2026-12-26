@@ -20,6 +20,13 @@ class XlsxOpcError(ValueError):
     """Invalid or unsafe XLSX/OPC package."""
 
 
+_NON_OBJECT_RELATIONSHIPS = {
+    "officedocument", "worksheet", "chartsheet", "styles", "sharedstrings",
+    "theme", "calcchain", "extendedproperties", "coreproperties",
+    "customxml", "metadata", "sheetmetadata", "person",
+}
+
+
 def _source_bytes(source) -> bytes:
     if isinstance(source, (bytes, bytearray, memoryview)):
         return bytes(source)
@@ -224,12 +231,28 @@ def read_xlsx_objects(source, *, max_entries=100_000,
                 external = rel.get("TargetMode", "").casefold() == "external"
                 resolved = target if external else _resolve(source_part, target)
                 suffix = rel_type.rstrip("/").rsplit("/", 1)[-1].casefold()
+                if suffix in _NON_OBJECT_RELATIONSHIPS:
+                    continue
                 kind = {
                     "oleobject": "ole_object", "package": "embedded_package",
                     "control": "activex_control", "activexcontrol": "activex_control",
                     "image": "image", "drawing": "drawing", "chart": "chart",
-                    "vmldrawing": "form_control",
+                    "vmldrawing": "vml_drawing",
                 }.get(suffix, "external_reference" if external else "unknown")
+                if kind == "vml_drawing" and resolved in names:
+                    try:
+                        vml_root = _read_xml(package, resolved, max_xml_size)
+                        form_types = {"button", "checkbox", "dialog", "drop", "edit",
+                                      "group", "gbox", "label", "list", "radio",
+                                      "scroll", "spin"}
+                        has_form_control = any(
+                            _local(node.tag) == "ClientData"
+                            and (node.get("ObjectType") or "").casefold() in form_types
+                            for node in vml_root.iter()
+                        )
+                        kind = "form_control" if has_form_control else "vml_drawing"
+                    except (KeyError, XlsxOpcError):
+                        kind = "vml_drawing"
                 if external and kind not in {"ole_object", "embedded_package"}:
                     kind = "external_reference"
                 if kind == "unknown" and resolved and resolved.startswith("xl/embeddings/"):
