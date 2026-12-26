@@ -23,7 +23,8 @@ from typing import Any
 from urllib.parse import quote
 from types import SimpleNamespace
 
-from olecore import convert_xlsx_to_duckdb, read_xlsx_manifest
+from xlsxduckdb import convert_xlsx_to_duckdb
+from xlsxopc import read_xlsx_manifest
 
 
 _PACKAGE_REL_NS = "http://schemas.openxmlformats.org/package/2006/relationships"
