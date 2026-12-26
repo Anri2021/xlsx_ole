@@ -180,3 +180,14 @@ def test_cell_reference_parser_rejects_malformed_or_out_of_grid_coordinates():
     for reference in ("A0", "A1048577", "XFE1", "A1B2", "A-1", "Å1"):
         with pytest.raises(XlsxCatalogError):
             _cell_coordinates(reference)
+
+
+def test_structure_catalog_rejects_boolean_resource_limits(tmp_path):
+    import pytest
+    from olecore import read_xlsx_structures
+
+    path = tmp_path / "structure-limits.xlsx"
+    _workbook(path)
+    for option in ("max_xml_size", "max_elements", "max_total_elements"):
+        with pytest.raises(ValueError, match="positive integer"):
+            read_xlsx_structures(path, **{option: True})
