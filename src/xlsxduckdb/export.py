@@ -1,4 +1,4 @@
-"""Typed DuckDB adapter for XLSX data and embedded OLE objects."""
+"""Parser-free DuckDB adapter for XLSX worksheets and OPC object references."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -165,11 +165,12 @@ def convert_xlsx_to_duckdb(
     manifest=None,
     attachments=None,
 ):
-    """Convert a workbook to DuckDB; each OLE-bearing cell is a typed struct.
+    """Convert a workbook to DuckDB while preserving raw OPC object bytes.
 
-    OLE relationships that cannot be placed at a cell are still retained in
-    the internal attachment table, including their original package bytes.
+    Object relationships are catalogued independently of their payloads.
+    No CFB/OLE or vendor-format parser is invoked by this adapter.
     """
+
     if header_row is not None and (
         not isinstance(header_row, int) or isinstance(header_row, bool) or header_row < 1
     ):
