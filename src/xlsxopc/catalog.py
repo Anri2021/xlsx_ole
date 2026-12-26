@@ -207,6 +207,28 @@ def read_xlsx_objects(source, *, max_entries=100_000,
             max_total_uncompressed=max_total_uncompressed, max_xml_size=max_xml_size,
         )
         sheet_by_part = {sheet.part_name: sheet for sheet in sheet_records if sheet.part_name}
+        part_sheet_context = {}
+        for sheet in sheet_records:
+            if not sheet.part_name:
+                continue
+            sheet_rels_part = _rels_name(sheet.part_name)
+            if sheet_rels_part not in names:
+                continue
+            try:
+                sheet_rels_root = _read_xml(package, sheet_rels_part, max_xml_size)
+            except XlsxOpcError:
+                continue
+            for rel in sheet_rels_root:
+                if _local(rel.tag) != "Relationship":
+                    continue
+                rel_type = (rel.get("Type") or "").rstrip("/").rsplit("/", 1)[-1].casefold()
+                if rel_type not in {"drawing", "vmldrawing"}:
+                    continue
+                if rel.get("TargetMode", "").casefold() == "external":
+                    continue
+                part = _resolve(sheet.part_name, rel.get("Target", ""))
+                if part:
+                    part_sheet_context[part] = sheet.name
         records = []
         seen = set()
         for info in infos:
@@ -312,7 +334,8 @@ def read_xlsx_objects(source, *, max_entries=100_000,
                     source_part=source_part, relationship_id=rid,
                     relationship_type=rel_type, target_part=resolved if not external else None,
                     content_type=target_content_type,
-                    object_kind=kind, sheet_name=sheet.name if sheet else None,
+                    object_kind=kind,
+                    sheet_name=sheet.name if sheet else part_sheet_context.get(source_part),
                     cell_reference=cell_ref, shape_id=shape_id, program_id=prog_id,
                     is_external=external, external_target=target if external else None,
                     size_bytes=size, sha256=digest, read_status=status, read_error=error,
