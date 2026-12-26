@@ -37,11 +37,12 @@ test = [
 ]
 
 [tool.setuptools]
-packages = ["olecore", "xlsxopc", "applications", "applications.xlsx_to_duckdb"]
+packages = ["olecore", "xlsxopc", "xlsxduckdb", "applications", "applications.xlsx_to_duckdb"]
 
 [tool.setuptools.package-dir]
 olecore = "src/olecore"
 xlsxopc = "src/xlsxopc"
+xlsxduckdb = "src/xlsxduckdb"
 applications = "applications"
 "applications.xlsx_to_duckdb" = "applications/xlsx_to_duckdb"
 
