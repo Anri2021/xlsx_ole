@@ -66,6 +66,8 @@ class ApplicationReport:
     source_sha256: str
     conversion_complete: bool
     incomplete_reasons: tuple[str, ...]
+    verification_error_count: int
+    verification_errors: tuple[str, ...]
     duckdb_report: dict[str, Any]
 
 
@@ -852,6 +854,193 @@ def _append_application_tables(db_path: Path, records: list[dict[str, Any]], man
         raise
     finally:
         connection.close()
+
+
+def _verify_attachment_files(output_dir: Path, records: list[dict[str, Any]]) -> list[str]:
+    """Verify every exported attachment file against its CSV size and SHA-256."""
+    errors = []
+    for record in records:
+        if record["is_external"]:
+            if record["rel_path"] or record["_data"] is not None:
+                errors.append(f"{record['link_id']}: external link must not create a local payload file")
+            continue
+        if not record["rel_path"]:
+            errors.append(f"{record['link_id']}: no exported payload path")
+            continue
+        try:
+            relative = _validate_relative_path(record["rel_path"])
+            path = (output_dir / relative).resolve()
+            if output_dir.resolve() not in path.parents:
+                errors.append(f"{record['link_id']}: attachment path escapes output directory")
+                continue
+            raw = path.read_bytes()
+        except (OSError, ValueError) as exc:
+            errors.append(f"{record['link_id']}: cannot read exported attachment: {exc}")
+            continue
+        digest = hashlib.sha256(raw).hexdigest()
+        if len(raw) != record["data_size"] or digest != record["data_sha256"]:
+            errors.append(
+                f"{record['link_id']}: exported size/hash mismatch "
+                f"(size {len(raw)}/{record['data_size']}, sha256 {digest}/{record['data_sha256']})"
+            )
+    return errors
+
+
+def _verify_csv_map(csv_path: Path, records: list[dict[str, Any]]) -> list[str]:
+    errors = []
+    try:
+        with csv_path.open("r", encoding="utf-8-sig", newline="") as handle:
+            rows = list(csv.DictReader(handle))
+    except (OSError, csv.Error) as exc:
+        return [f"ole_map.csv: cannot read CSV: {exc}"]
+    if len(rows) != len(records):
+        errors.append(f"ole_map.csv: row count {len(rows)} != expected {len(records)}")
+        return errors
+    for expected, actual in zip(records, rows):
+        for field in ("id", "link_id", "rel_path", "sheet_idx", "sheet_name", "r", "c",
+                      "data_size", "data_sha256", "raw_size", "raw_sha256"):
+            expected_value = "" if expected.get(field) is None else str(expected.get(field, ""))
+            if actual.get(field, "") != expected_value:
+                errors.append(
+                    f"ole_map.csv: {expected.get('link_id')} field {field} "
+                    f"{actual.get(field)!r} != {expected_value!r}"
+                )
+    return errors
+
+
+def _verify_fixed_workbook(
+    fixed_path: Path,
+    manifest,
+    records: list[dict[str, Any]],
+) -> list[str]:
+    """Verify OLE nodes were removed and each placed OLE ID has a cell hyperlink."""
+    errors = []
+    sheets_by_index = {sheet.index: sheet for sheet in manifest.sheets}
+    grouped: dict[tuple[int, int, int], list[dict[str, Any]]] = defaultdict(list)
+    for record in records:
+        if record["r"] and record["c"]:
+            grouped[(record["sheet_idx"], int(record["r"]), int(record["c"]))].append(record)
+
+    try:
+        with zipfile.ZipFile(fixed_path, "r") as package:
+            for sheet_index, sheet in sheets_by_index.items():
+                try:
+                    root = ET.fromstring(package.read(sheet.part_name))
+                except (KeyError, ET.ParseError, OSError, RuntimeError) as exc:
+                    errors.append(f"{sheet.name}: cannot inspect fixed worksheet XML: {exc}")
+                    continue
+                remaining = sum(1 for node in root.iter() if _local(node.tag) == "oleObject")
+                if remaining:
+                    errors.append(f"{sheet.name}: {remaining} OLE presentation node(s) remain")
+
+                rels_name = _rels_part(sheet.part_name)
+                relationships = {}
+                if rels_name in package.namelist():
+                    try:
+                        rel_root = ET.fromstring(package.read(rels_name))
+                        relationships = _relationship_rows(rel_root)
+                    except (KeyError, ET.ParseError, OSError, RuntimeError) as exc:
+                        errors.append(f"{sheet.name}: cannot inspect relationships: {exc}")
+                hyperlinks_node = next(
+                    (node for node in root if _local(node.tag) == "hyperlinks"),
+                    None,
+                )
+                hyperlinks = {}
+                if hyperlinks_node is not None:
+                    for node in hyperlinks_node:
+                        if _local(node.tag) == "hyperlink":
+                            hyperlinks[node.get("ref", "")] = node
+
+                for (idx, row_num, column_num), items in grouped.items():
+                    if idx != sheet_index:
+                        continue
+                    reference = _cell_ref(row_num, column_num)
+                    hyperlink = hyperlinks.get(reference)
+                    if hyperlink is None:
+                        errors.append(f"{sheet.name}!{reference}: missing hyperlink for {items[0]['link_id']}")
+                        continue
+                    tooltip = hyperlink.get("tooltip", "")
+                    missing_ids = [item["link_id"] for item in items if item["link_id"] not in tooltip]
+                    if missing_ids:
+                        errors.append(
+                            f"{sheet.name}!{reference}: hyperlink tooltip missing IDs {missing_ids!r}"
+                        )
+                    relation_id = _attr_by_local(hyperlink, "id")
+                    relation = relationships.get(relation_id) if relation_id else None
+                    if relation is None:
+                        errors.append(f"{sheet.name}!{reference}: hyperlink relationship {relation_id!r} is missing")
+                        continue
+                    if relation.get("TargetMode", "").casefold() != "external":
+                        errors.append(f"{sheet.name}!{reference}: attachment hyperlink is not external")
+    except (OSError, zipfile.BadZipFile) as exc:
+        errors.append(f"fixed workbook: cannot open ZIP package: {exc}")
+    return errors
+
+
+def _verify_duckdb(
+    db_path: Path,
+    records: list[dict[str, Any]],
+    source_sha256: str,
+) -> list[str]:
+    """Check DB map cardinality, source BLOB hash and every stored payload hash."""
+    import duckdb
+
+    errors = []
+    connection = duckdb.connect(str(db_path), read_only=True)
+    try:
+        source_row = connection.execute(
+            "SELECT byte_size, sha256, raw_blob FROM _internal.source_workbook WHERE id=1"
+        ).fetchone()
+        if source_row is None:
+            errors.append("DuckDB: source_workbook row is missing")
+        else:
+            source_blob = source_row[2]
+            if len(source_blob) != source_row[0] or hashlib.sha256(source_blob).hexdigest() != source_row[1]:
+                errors.append("DuckDB: source XLSX BLOB size/hash mismatch")
+            if source_row[1] != source_sha256:
+                errors.append("DuckDB: source XLSX hash differs from conversion input")
+        map_rows = connection.execute(
+            "SELECT link_id, data_size, data_sha256, data_blob, raw_size, raw_sha256, raw_blob "
+            "FROM _internal.ole_map ORDER BY id"
+        ).fetchall()
+        if len(map_rows) != len(records):
+            errors.append(f"DuckDB: ole_map row count {len(map_rows)} != expected {len(records)}")
+        for expected, actual in zip(records, map_rows):
+            link_id, data_size, data_sha, data_blob, raw_size, raw_sha, raw_blob = actual
+            if link_id != expected["link_id"]:
+                errors.append(f"DuckDB: unexpected map ID {link_id!r}")
+                continue
+            if expected["_data"] is not None:
+                if data_blob is None or len(data_blob) != data_size or hashlib.sha256(data_blob).hexdigest() != data_sha:
+                    errors.append(f"DuckDB: payload BLOB integrity mismatch for {link_id}")
+                elif data_blob != expected["_data"]:
+                    errors.append(f"DuckDB: payload BLOB differs from exported file for {link_id}")
+            if expected["_raw"]:
+                if raw_blob is None or len(raw_blob) != raw_size or hashlib.sha256(raw_blob).hexdigest() != raw_sha:
+                    errors.append(f"DuckDB: raw embedding BLOB integrity mismatch for {link_id}")
+                elif raw_blob != expected["_raw"]:
+                    errors.append(f"DuckDB: raw embedding BLOB differs from XLSX object for {link_id}")
+        actual_links = connection.execute(
+            "SELECT sheet_idx, row_num, column_num, ordinal, link_id "
+            "FROM _internal.cell_links ORDER BY sheet_idx, row_num, column_num, ordinal"
+        ).fetchall()
+        expected_links = sorted(
+            (
+                record["sheet_idx"], int(record["r"]), int(record["c"]),
+                record["ord"], record["link_id"],
+            )
+            for record in records if record["r"] and record["c"]
+        )
+        if actual_links != expected_links:
+            errors.append(
+                f"DuckDB: cell_links mapping differs from source objects "
+                f"({len(actual_links)} rows vs {len(expected_links)} expected)"
+            )
+    except Exception as exc:
+        errors.append(f"DuckDB: verification query failed: {exc}")
+    finally:
+        connection.close()
+    return errors
 
 
 def run_conversion(
