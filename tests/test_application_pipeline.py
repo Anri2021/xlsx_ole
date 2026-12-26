@@ -113,6 +113,8 @@ def test_unified_application_extracts_links_csv_and_duckdb(tmp_path):
     assert report.exported_payload_count == 2
     assert report.cell_link_count == 2
     assert report.conversion_complete is True
+    assert report.verification_error_count == 0
+    assert report.verification_errors == ()
     assert report.source_sha256 == original_sha
 
     # Original source stays untouched.
@@ -138,6 +140,7 @@ def test_unified_application_extracts_links_csv_and_duckdb(tmp_path):
         assert "/c03" in sheet["C2"].hyperlink.target
         assert not sheet["C2"].hyperlink.target.lower().endswith(".pdf")
         assert sheet["D2"].value == "=A1+B1"
+        assert sheet["A1"].hyperlink.target == "https://example.test/original"
     finally:
         fixed.close()
 
