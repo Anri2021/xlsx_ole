@@ -39,6 +39,8 @@ class ConversionReport:
     package_part_count: int = 0
     package_part_read_count: int = 0
     package_part_skipped_count: int = 0
+    structure_record_count: int = 0
+    structure_catalog_incomplete_count: int = 0
     cell_count: int = 0
     formula_cell_count: int = 0
     ole_stream_read_count: int = 0
@@ -168,7 +170,7 @@ def convert_xlsx_to_duckdb(
     from .attachments import read_attachments
     from .table_mapping import map_attachment
     from .xlsx import read_xlsx_manifest
-    from .xlsx_catalog import read_xlsx_cells, read_xlsx_package_parts
+    from .xlsx_catalog import read_xlsx_cells, read_xlsx_package_parts, read_xlsx_structures
 
     source_blob, source_name = _snapshot_source(source)
     source_sha256 = hashlib.sha256(source_blob).hexdigest()
@@ -187,6 +189,12 @@ def convert_xlsx_to_duckdb(
     cell_records = read_xlsx_cells(
         source_blob,
         manifest.sheets,
+        max_entries=max_entries,
+        max_total_uncompressed=max_total_uncompressed,
+        max_xml_size=max_xml_size,
+    )
+    structure_records = read_xlsx_structures(
+        source_blob,
         max_entries=max_entries,
         max_total_uncompressed=max_total_uncompressed,
         max_xml_size=max_xml_size,
@@ -273,6 +281,25 @@ def convert_xlsx_to_duckdb(
                     json.dumps(cell.formula_attributes, ensure_ascii=False, sort_keys=True),
                     cell.value_raw, cell.value_text, cell.shared_string_index,
                     cell.has_inline_string,
+                ],
+            )
+        connection.execute(
+            """CREATE TABLE _internal.xlsx_structures(
+                id BIGINT, source_part VARCHAR, sheet_index INTEGER, sheet_name VARCHAR,
+                ordinal BIGINT, element_path VARCHAR, element_name VARCHAR,
+                attributes_json VARCHAR, text_value VARCHAR, relationship_id VARCHAR,
+                relationship_target VARCHAR, relationship_external BOOLEAN
+            )"""
+        )
+        for structure_id, item in enumerate(structure_records, 1):
+            connection.execute(
+                "INSERT INTO _internal.xlsx_structures VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                [
+                    structure_id, item.source_part, item.sheet_index, item.sheet_name,
+                    item.ordinal, item.element_path, item.element_name,
+                    json.dumps(item.attributes, ensure_ascii=False, sort_keys=True),
+                    item.text, item.relationship_id, item.relationship_target,
+                    item.relationship_external,
                 ],
             )
         connection.execute(
@@ -629,9 +656,19 @@ def convert_xlsx_to_duckdb(
         package_part_count = len(package_parts)
         package_part_read_count = sum(1 for part in package_parts if part.raw_blob is not None)
         package_part_skipped_count = package_part_count - package_part_read_count
+        structure_incomplete_count = sum(
+            1 for item in structure_records
+            if item.element_name in {
+                "xml_part_skipped_size_limit",
+                "xml_part_parse_error",
+                "xml_structure_catalog_truncated",
+            }
+        )
         incomplete_reasons = []
         if package_part_skipped_count:
             incomplete_reasons.append("one_or_more_xlsx_package_parts_not_materialized")
+        if structure_incomplete_count:
+            incomplete_reasons.append("one_or_more_xml_structures_not_fully_catalogued")
         if attachment_read_error_count:
             incomplete_reasons.append("one_or_more_attachments_have_read_errors")
         if stream_skipped_count:
@@ -658,6 +695,8 @@ def convert_xlsx_to_duckdb(
             "package_part_count": str(package_part_count),
             "package_part_read_count": str(package_part_read_count),
             "package_part_skipped_count": str(package_part_skipped_count),
+            "structure_record_count": str(len(structure_records)),
+            "structure_catalog_incomplete_count": str(structure_incomplete_count),
             "cell_count": str(len(cell_records)),
             "formula_cell_count": str(sum(1 for cell in cell_records if cell.formula is not None)),
             "attachment_count": str(len(attachments)),
@@ -700,6 +739,8 @@ def convert_xlsx_to_duckdb(
             package_part_count=package_part_count,
             package_part_read_count=package_part_read_count,
             package_part_skipped_count=package_part_skipped_count,
+            structure_record_count=len(structure_records),
+            structure_catalog_incomplete_count=structure_incomplete_count,
             cell_count=len(cell_records),
             formula_cell_count=sum(1 for cell in cell_records if cell.formula is not None),
             ole_stream_read_count=stream_read_count,
