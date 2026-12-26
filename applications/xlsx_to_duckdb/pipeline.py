@@ -81,7 +81,12 @@ def _register_original_namespaces(raw: bytes) -> None:
         for _, namespace in ET.iterparse(io.BytesIO(raw), events=("start-ns",)):
             prefix, uri = namespace
             if prefix not in ("xml", "xmlns"):
-                ET.register_namespace(prefix or "", uri)
+                try:
+                    ET.register_namespace(prefix or "", uri)
+                except ValueError:
+                    # ElementTree reserves ns<number> prefixes for its own
+                    # namespace allocator. Serialization still keeps the URI.
+                    continue
     except ET.ParseError:
         return
 
