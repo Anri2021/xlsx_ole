@@ -41,6 +41,7 @@ packages = ["olecore", "xlsxopc", "applications", "applications.xlsx_to_duckdb"]
 
 [tool.setuptools.package-dir]
 olecore = "src/olecore"
+xlsxopc = "src/xlsxopc"
 applications = "applications"
 "applications.xlsx_to_duckdb" = "applications/xlsx_to_duckdb"
 
