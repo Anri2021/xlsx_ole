@@ -54,6 +54,8 @@ table_mapping.py converts attachment results into a database-neutral record. The
 
 The `_internal.attachments` table keeps all attachments, including those with no supported cell placement or external-only relationships. `_internal.ole_directory_entries` retains physical CFB Directory metadata, orphan entries, FAT/MiniFAT IDs, mapped file offsets, and allocation status; `_internal.ole_streams` and `_internal.ole_storages` include their matching Directory IDs. `ConversionReport.sector_chain_anomaly_count` reports incomplete or malformed chains. Original embedding bytes and any extracted payload remain separate BLOB columns; shape ID, anchor kind, start/end cells and offsets are also retained.
 
+The adapter also writes the exact input ZIP/XLSX file bytes to `_internal.source_workbook.raw_blob`, with the original file name, byte size and SHA-256. This is the canonical lossless copy of the complete OPC package, including parts not yet interpreted by olecore. The per-sheet DuckDB tables/views are analytical projections (for example, `header_row` may be used to derive column names); they are not a lossless representation of every Excel cell/style/workbook feature. The source BLOB is retained so the original workbook can be reconstructed byte-for-byte.
+
 ## 6. Write APIs
 
 build_stream() serializes one schema-defined stream.
