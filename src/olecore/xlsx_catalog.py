@@ -457,7 +457,7 @@ def read_xlsx_structures(
         raise ValueError("max_elements must be a positive integer")
 
     manifest = read_xlsx_manifest(
-        source,
+        io.BytesIO(_read_source(source)),
         max_entries=max_entries,
         max_total_uncompressed=max_total_uncompressed,
         max_xml_size=max_xml_size,
