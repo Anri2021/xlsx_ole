@@ -46,6 +46,7 @@ class ConversionReport:
     ole_stream_read_count: int = 0
     ole_stream_skipped_count: int = 0
     attachment_read_error_count: int = 0
+    control_read_error_count: int = 0
     parser_error_count: int = 0
     conversion_complete: bool = False
     incomplete_reasons: tuple[str, ...] = ()
@@ -231,6 +232,7 @@ def convert_xlsx_to_duckdb(
     attachment_read_error_count = sum(
         1 for obj, _ in attachments if obj.read_error and not obj.is_external
     )
+    control_read_error_count = sum(1 for control in manifest.controls if control.read_error)
     parser_error_count = 0
     try:
         connection.execute("CREATE SCHEMA IF NOT EXISTS _internal")
@@ -662,6 +664,7 @@ def convert_xlsx_to_duckdb(
                 "xml_part_skipped_size_limit",
                 "xml_part_parse_error",
                 "xml_structure_catalog_truncated",
+                "xml_structure_total_limit_reached",
             }
         )
         incomplete_reasons = []
@@ -671,6 +674,10 @@ def convert_xlsx_to_duckdb(
             incomplete_reasons.append("one_or_more_xml_structures_not_fully_catalogued")
         if attachment_read_error_count:
             incomplete_reasons.append("one_or_more_attachments_have_read_errors")
+        if control_read_error_count:
+            incomplete_reasons.append("one_or_more_controls_have_read_errors")
+        if parser_error_count:
+            incomplete_reasons.append("one_or_more_format_parsers_reported_errors")
         if stream_skipped_count:
             incomplete_reasons.append("one_or_more_ole_streams_not_materialized")
         if any(
@@ -701,6 +708,7 @@ def convert_xlsx_to_duckdb(
             "formula_cell_count": str(sum(1 for cell in cell_records if cell.formula is not None)),
             "attachment_count": str(len(attachments)),
             "attachment_read_error_count": str(attachment_read_error_count),
+            "control_read_error_count": str(control_read_error_count),
             "ole_stream_count": str(stream_count),
             "ole_stream_read_count": str(stream_read_count),
             "ole_stream_skipped_count": str(stream_skipped_count),
@@ -746,6 +754,7 @@ def convert_xlsx_to_duckdb(
             ole_stream_read_count=stream_read_count,
             ole_stream_skipped_count=stream_skipped_count,
             attachment_read_error_count=attachment_read_error_count,
+            control_read_error_count=control_read_error_count,
             parser_error_count=parser_error_count,
             conversion_complete=conversion_complete,
             incomplete_reasons=tuple(incomplete_reasons),
