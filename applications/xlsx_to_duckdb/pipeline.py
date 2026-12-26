@@ -1105,6 +1105,7 @@ def run_conversion(
     verification_errors.extend(_verify_fixed_workbook(fixed_path, manifest, records))
     db_path = output_dir / f"{source_path.stem}.duckdb"
     temporary_db_path = output_dir / f".{source_path.stem}.building.duckdb"
+    import duckdb
     if temporary_db_path.exists():
         temporary_db_path.unlink()
 
