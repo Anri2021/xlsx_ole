@@ -1002,14 +1002,15 @@ def _verify_duckdb(
             if source_row[1] != source_sha256:
                 errors.append("DuckDB: source XLSX hash differs from conversion input")
         map_rows = connection.execute(
-            "SELECT m.link_id, m.data_size, m.data_sha256, m.target_part, m.read_status, p.raw_blob "
+            "SELECT m.link_id, m.data_size, m.data_sha256, m.target_part, m.read_status, "
+            "p.raw_blob, p.read_status "
             "FROM _internal.ole_map m LEFT JOIN _internal.xlsx_package_parts p "
             "ON p.part_name = m.target_part ORDER BY m.id"
         ).fetchall()
         if len(map_rows) != len(records):
             errors.append(f"DuckDB: ole_map row count {len(map_rows)} != expected {len(records)}")
         for expected, actual in zip(records, map_rows):
-            link_id, data_size, data_sha, target_part, read_status, package_blob = actual
+            link_id, data_size, data_sha, target_part, read_status, package_blob, part_read_status = actual
             if link_id != expected["link_id"]:
                 errors.append(f"DuckDB: unexpected map ID {link_id!r}")
                 continue
@@ -1017,12 +1018,17 @@ def _verify_duckdb(
                 errors.append(f"DuckDB: target part reference mismatch for {link_id}")
             if expected["_data"] is not None:
                 original = expected["_data"]
-                if package_blob is None:
-                    errors.append(f"DuckDB: original package-part BLOB missing for {link_id}")
-                elif len(package_blob) != data_size or hashlib.sha256(package_blob).hexdigest() != data_sha:
-                    errors.append(f"DuckDB: package-part BLOB size/hash mismatch for {link_id}")
-                elif package_blob != original:
-                    errors.append(f"DuckDB: package-part BLOB differs from exported file for {link_id}")
+                if part_read_status is None:
+                    errors.append(f"DuckDB: package-part catalog row missing for {link_id}")
+                elif part_read_status == "read":
+                    if package_blob is None:
+                        errors.append(f"DuckDB: original package-part BLOB missing for {link_id}")
+                    elif len(package_blob) != data_size or hashlib.sha256(package_blob).hexdigest() != data_sha:
+                        errors.append(f"DuckDB: package-part BLOB size/hash mismatch for {link_id}")
+                    elif package_blob != original:
+                        errors.append(f"DuckDB: package-part BLOB differs from exported file for {link_id}")
+                elif package_blob is not None:
+                    errors.append(f"DuckDB: skipped package part unexpectedly contains a BLOB for {link_id}")
             elif package_blob is not None and read_status == "external_reference":
                 errors.append(f"DuckDB: external reference unexpectedly resolved to a package part for {link_id}")
         actual_links = connection.execute(
