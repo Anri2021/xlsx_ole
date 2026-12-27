@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
+import shutil
 
 import pytest
 
@@ -114,6 +115,40 @@ def test_cue_schema_resources_are_packaged():
         assert resource.is_file()
     with pytest.raises(ValueError, match="unknown CUE schema"):
         cue_schema_path("unknown")
+
+
+def test_cue_cli_validates_target_and_mapping_contracts():
+    if shutil.which("cue") is None:
+        pytest.skip("CUE CLI is not installed")
+    from xlsxflow import validate_with_cue
+
+    target = {
+        "contract_version": "1",
+        "relations": [{
+            "name": "sheet_cells",
+            "columns": [
+                {"name": "sheet_name", "type": "utf8", "nullable": False},
+                {"name": "cell_ref", "type": "utf8", "nullable": False},
+                {"name": "value", "type": "utf8", "nullable": True},
+            ],
+            "primary_key": ["sheet_name", "cell_ref"],
+        }],
+    }
+    mapping = {
+        "mapping_version": "1",
+        "lossy_conversion_policy": "reject",
+        "relations": [{
+            "source_relation": "cells",
+            "target_relation": "sheet_cells",
+            "projections": [
+                {"target_column": "sheet_name", "source_column": "sheet_name"},
+                {"target_column": "cell_ref", "source_column": "cell_reference"},
+                {"target_column": "value", "source_column": "value_text"},
+            ],
+        }],
+    }
+    validate_with_cue(target, "target", "#TargetContract")
+    validate_with_cue(mapping, "mapping", "#MappingPlan")
 
 
 def test_datafusion_exports_substrait_and_streams_to_transactional_sink():
