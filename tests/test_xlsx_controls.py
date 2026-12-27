@@ -4,7 +4,7 @@ import zipfile
 
 import pytest
 
-from olecore.xlsx import XlsxPackageError, read_xlsx_controls, read_xlsx_manifest
+from xlsxopc import XlsxPackageError, read_xlsx_controls, read_xlsx_manifest
 
 
 REL_NS = "http://schemas.openxmlformats.org/package/2006/relationships"

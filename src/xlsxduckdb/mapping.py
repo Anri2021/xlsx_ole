@@ -1,58 +1,42 @@
-"""Database-neutral mapping for one XLSX OLE relationship."""
-from __future__ import annotations
+"""Metadata-only mapping of an XLSX OLE placement.
 
+The target-part BLOB is stored once in the package-parts table and is
+referenced through target_part. No payload is selected or decoded.
+"""
+from __future__ import annotations
 from dataclasses import dataclass
 
-
-@dataclass
+@dataclass(frozen=True)
 class TabularObject:
     id: int
     type: str
-    name: str | None
-    text: str | None
-    icon: bytes | None
-    blob: bytes | None
-    payload_blob: bytes | None
-    format: str | None
-    parse_status: str
-    program_id: str | None = None
-    relationship_type: str | None = None
-    sheet_name: str | None = None
-    row: int | None = None
-    column: int | None = None
-    external_target: str | None = None
-    is_external: bool = False
-    read_error: str | None = None
-    object_kind: str | None = None
-    shape_id: str | None = None
-    anchor_type: str | None = None
-    row_offset: int = 0
-    column_offset: int = 0
-    end_row: int | None = None
-    end_column: int | None = None
-    end_row_offset: int = 0
-    end_column_offset: int = 0
+    relationship_type: str | None
+    target_part: str | None
+    icon_part: str | None
+    program_id: str | None
+    external_target: str | None
+    is_external: bool
+    read_error: str | None
+    object_kind: str | None
+    shape_id: str | None
+    anchor_type: str | None
+    row_offset: int
+    column_offset: int
+    end_row: int | None
+    end_column: int | None
+    end_row_offset: int
+    end_column_offset: int
 
-
-def map_attachment(obj, parsed, object_id: int) -> TabularObject:
-    """Map an attachment without promoting ProgID to a user-facing file name."""
+def map_attachment(obj, object_id: int) -> TabularObject:
     return TabularObject(
         id=object_id,
-        type=obj.relationship_type or "OLE",
-        name=parsed.declared_name if parsed is not None else None,
-        text=parsed.text if parsed is not None else None,
-        icon=obj.icon_blob,
-        blob=obj.raw_blob,
-        payload_blob=parsed.payload_blob if parsed is not None else None,
-        format=parsed.format_id if parsed is not None else None,
-        parse_status=parsed.status if parsed is not None else "missing_embedding",
-        program_id=obj.program_id,
+        type=obj.relationship_type or "unknown",
         relationship_type=obj.relationship_type,
-        sheet_name=obj.sheet_name,
-        row=obj.row,
-        column=obj.column,
+        target_part=obj.embedding_part,
+        icon_part=obj.icon_part,
+        program_id=obj.program_id,
         external_target=obj.external_target,
-        is_external=obj.is_external,
+        is_external=bool(obj.is_external),
         read_error=obj.read_error,
         object_kind=obj.object_kind,
         shape_id=obj.shape_id,

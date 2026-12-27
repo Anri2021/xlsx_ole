@@ -404,7 +404,10 @@ def convert_xlsx_to_duckdb(
                 object_kind VARCHAR, sheet_name VARCHAR, cell_reference VARCHAR,
                 shape_id VARCHAR, program_id VARCHAR, is_external BOOLEAN,
                 external_target VARCHAR, size_bytes BIGINT, sha256 VARCHAR,
-                read_status VARCHAR, read_error VARCHAR
+                read_status VARCHAR, read_error VARCHAR, row_num INTEGER,
+                column_num INTEGER, anchor_type VARCHAR, row_offset BIGINT,
+                column_offset BIGINT, end_row INTEGER, end_column INTEGER,
+                end_row_offset BIGINT, end_column_offset BIGINT, icon_part VARCHAR
             )"""
         )
         sheet_parts_by_index = {
@@ -433,13 +436,23 @@ def convert_xlsx_to_duckdb(
                         f"{placement.row}"
                     )
             connection.execute(
-                "INSERT INTO _internal.embedded_objects VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "INSERT INTO _internal.embedded_objects VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 [item.object_id, item.source_part, item.relationship_id,
                  item.relationship_type, item.target_part, item.content_type,
                  item.object_kind, sheet_name, cell_reference,
                  shape_id, program_id, item.is_external,
                  item.external_target, item.size_bytes, item.sha256,
-                 item.read_status, item.read_error],
+                 item.read_status, item.read_error,
+                 placement.row if placement is not None else None,
+                 placement.column if placement is not None else None,
+                 placement.anchor_type if placement is not None else None,
+                 placement.row_offset if placement is not None else None,
+                 placement.column_offset if placement is not None else None,
+                 placement.end_row if placement is not None else None,
+                 placement.end_column if placement is not None else None,
+                 placement.end_row_offset if placement is not None else None,
+                 placement.end_column_offset if placement is not None else None,
+                 placement.icon_part if placement is not None else None],
             )
         connection.execute(
             """CREATE TABLE _internal.controls(
