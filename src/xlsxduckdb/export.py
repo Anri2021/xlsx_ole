@@ -423,19 +423,17 @@ def convert_xlsx_to_duckdb(
                 shape_id VARCHAR, relationship_id VARCHAR, control_type VARCHAR,
                 control_part VARCHAR, binary_part VARCHAR, properties_part VARCHAR,
                 row_num INTEGER, column_num INTEGER, external_target VARCHAR,
-                raw_control BLOB, raw_binary BLOB, raw_properties BLOB,
                 fields_json VARCHAR, read_error VARCHAR
             )"""
         )
         for control in manifest.controls:
             connection.execute(
-                "INSERT INTO _internal.controls VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "INSERT INTO _internal.controls VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 [
                     control.ordinal, control.sheet_name, control.sheet_index, control.name,
                     control.shape_id, control.relationship_id, control.control_type,
                     control.control_part, control.binary_part, control.properties_part,
                     control.row, control.column, control.external_target,
-                    control.raw_control, control.raw_binary, control.raw_properties,
                     json.dumps(control.fields, ensure_ascii=False, sort_keys=True, default=str),
                     control.read_error,
                 ],

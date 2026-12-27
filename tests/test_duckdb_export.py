@@ -120,11 +120,15 @@ def test_xlsx_to_duckdb_keeps_typed_values_and_ole_list(tmp_path):
             "FROM _internal.embedded_objects"
         ).fetchone()
         assert placement == ("ole_object", "1025", "anchor", 2, 3)
-        assert connection.execute(
-            "SELECT count(*) FROM information_schema.columns "
-            "WHERE table_schema = '_internal' AND table_name = 'controls' "
-            "AND column_name = 'fields_json'"
-        ).fetchone()[0] == 1
+        control_columns = {
+            row[0] for row in connection.execute(
+                "SELECT column_name FROM information_schema.columns "
+                "WHERE table_schema='_internal' AND table_name='controls'"
+            ).fetchall()
+        }
+        assert "fields_json" in control_columns
+        assert {"control_part", "binary_part", "properties_part"}.issubset(control_columns)
+        assert not {"raw_control", "raw_binary", "raw_properties"}.intersection(control_columns)
 
         internal_tables = {
             row[0] for row in connection.execute(

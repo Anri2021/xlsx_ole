@@ -1,42 +1,46 @@
-# Architecture: parser-free XLSX/OPC and generic CFB/OLE
+# Architecture: database-neutral XLSX inventory and independent readers
 
-The repository has three intentionally independent layers.
+The repository separates the format readers, the neutral interchange contract, and database-specific adapters.
 
-## 1. XLSX/OPC inventory
+## 1. `xlsxopc`: source-format library
 
-The xlsxopc package reads the ZIP container, Content Types, package Relationships, workbook/sheet declarations, worksheet cells, XML structures, and object relationships. It inventories internal and external targets, including embedded OLE/package targets, images, charts, drawings, ActiveX, VML/Form Controls, and unknown relationship types.
+`xlsxopc` reads the XLSX ZIP/OPC package and catalogs package parts, Content Types, Relationships, workbook and sheet declarations (including chart sheets), physical worksheet cells, XML structures, object-bearing relationships, external targets, OLE placements, ActiveX controls and VML/Form Controls.
 
-It does not inspect the bytes of an embedded target. Internal targets are represented by their canonical package part, size, SHA-256, and read status. read_xlsx_object_blobs() returns the exact original target-part bytes for internal relationships only. External targets remain references and are never fetched.
+It does not parse embedded document formats. Every package part is retained with its original uncompressed bytes, hash, size, ZIP metadata and read status, subject to explicit limits. Unknown relationships remain records and their target parts remain available.
 
-## 2. DuckDB adapter
+`read_xlsx_manifest(..., include_blobs=False)` exposes placement/control metadata without loading duplicate embedded payloads. Referenced XML needed to identify control type is still read under the XML size limit. The canonical bytes remain in the package-parts inventory.
 
-The xlsxduckdb adapter consumes xlsxopc records and builds DuckDB analytical projections. The complete input file is stored in _internal.source_workbook.raw_blob. Each package part is stored once in _internal.xlsx_package_parts.raw_blob. _internal.embedded_objects contains metadata and target_part references; it does not duplicate the part BLOB.
+## 2. `olecore`: optional CFB/OLE library
 
-Additional tables hold sheets, physical cells, XML structures, OPC relationships, controls, orphan relationships, and conversion diagnostics. Worksheet tables are analytical projections and do not replace the source XLSX BLOB.
+`olecore` independently catalogs generic CFB Directory entries, Storages and Streams, and reads public OLE records such as CompObj, Ole, Ole10Native/Package, OlePresNNN, Property Sets, Monikers and OLE 1.0. It contains no parsers for MSG, MSI, BIFF/XLS, VBA, EMF or vendor-private formats.
 
-No CFB/OLE parser, document-format parser, plugin registry, native-stream extractor, or payload selector is called during conversion. The application under applications/xlsx_to_duckdb also uses only xlsxopc and xlsxduckdb.
+Normal XLSX inventory does not import or execute `olecore`. The contract can optionally inspect embedded parts whose content begins with the CFB signature; this emits CFB metadata and Stream references. Extracted Stream BLOBs are opt-in because the containing CFB package-part BLOB is already preserved.
 
-## 3. Generic CFB/OLE inspection
+## 3. `xlsxcontract`: database-neutral bridge
 
-olecore is an optional, separate inspection library. read_cfb_catalog() enumerates CFB Directory records, Storages and Streams, retaining their paths, metadata, sizes, hashes, and original bytes. Unknown streams remain opaque.
+`xlsxcontract` contains immutable typed records and the `CatalogSink` Protocol. `write_xlsx_inventory(source, sink)` snapshots the source, creates the full source-side inventory and sends records to the destination in dependency order. The source and package-part records own the BLOBs; object, control and relationship records carry part references.
 
-parse_ole() adds readers for public OLE records defined by Microsoft, including CompObj, Ole, Ole10Native/Package, and OlePresNNN. The package also provides bounded readers for MS-OLEPS Property Sets, common Monikers, and OLE 1.0 object records. These are container or published-record structures, not parsers for higher-level document formats.
+The sink contract is `begin(source)`, `write(record)`, `commit()`, and `rollback()`. It contains no database driver, SQL, schema, ORM, connection or vendor-specific behavior. A consuming project decides its own tables and types and must implement this protocol to use the universal transfer path.
 
-There are no built-in MSG, MSI, BIFF/XLS, VBA, EMF, or vendor-private stream decoders. The generic CFB catalog is the stable boundary: callers can pass an original stream BLOB to an external program or their own format-specific parser. Such interpretation cannot alter or replace the catalogued source bytes.
+The default source key is the source SHA-256. Consumers can supply an explicit `source_id` where identical source bytes represent separate import instances. Record identities are scoped by source ID and stable part/relationship/sheet/cell/object/control keys.
 
-## 4. Preservation and safety invariants
+## 4. Database-specific adapters
 
-- The source XLSX BLOB is retained byte-for-byte.
-- Each internal OPC target is represented by its original package part; no alternate Stream or parser-derived payload replaces it.
-- Unknown object relationships and package parts remain catalogued.
-- External targets are recorded as references and never downloaded.
-- CFB Stream bytes remain associated with their original full paths.
-- OLE/CFB readers do not execute embedded programs, macros, or commands.
-- Size, ZIP-entry, XML, stream, directory, and projection limits are explicit.
-- Missing or skipped data is reported as incomplete, not represented as a successful empty read.
+`xlsxduckdb` is an optional DuckDB adapter for ready-to-query worksheet projections. It is deliberately separate from `xlsxopc` and `xlsxcontract`; its schema is not the universal contract. `examples/sqlite_contract_sink.py` demonstrates a small DB-API sink without adding SQLite to the helper libraries as a required dependency.
 
-## 5. Package boundaries and compatibility
+`applications/xlsx_to_duckdb` is a standalone application and export workflow. It is not the interchange contract.
 
-New code should import XLSX functionality from xlsxopc and conversion from xlsxduckdb. The legacy olecore.xlsx and olecore.xlsx_catalog modules remain thin re-export shims; their implementations live in xlsxopc.
+## 5. Binary ownership and referential integrity
 
-The legacy olecore.duckdb_export module is a deprecated re-export shim for xlsxduckdb and has no OLE inspection mode. Dedicated document-format parsers and their dependency extras have been removed from this distribution.
+- `_internal` tables in the DuckDB adapter store each OPC part BLOB once in `xlsx_package_parts`.
+- `_internal.embedded_objects` stores `target_part`, relationship/content metadata and cell/shape placement, not a second BLOB.
+- `_internal.controls` stores `control_part`, `binary_part` and `properties_part` references, not copies of those BLOBs.
+- `xlsxcontract.PackagePartRecord` is the canonical BLOB owner. Consumers should make `EmbeddedObjectRecord.target_part`, control part fields and CFB `container_part` foreign keys to it.
+- `CfbStreamRecord.raw_blob` is absent by default. If a target database deliberately wants extracted Streams as separate BLOBs, it can opt in and model that as a derived representation linked back to the original container part.
+- External targets are recorded as strings and never downloaded.
+
+## 6. Completeness and safety
+
+Size/entry/XML/structure/stream limits are explicit. Missing, malformed or skipped parts are retained with status and diagnostics; the inventory report marks such imports incomplete. Unknown object kinds are preserved and reported informationally, not discarded. No embedded program, macro or external link is executed.
+
+The libraries provide complete package-level preservation/inventory within documented limits, not semantic decoding of every Excel or vendor-private feature. XLSB and encrypted Office packages are outside the XLSX/OPC reader's current scope.

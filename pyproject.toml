@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "olecore-xlsx"
-version = "0.19.0"
-description = "Parser-free XLSX/OPC catalog and DuckDB export with separate generic CFB/OLE inspection"
+version = "0.20.0"
+description = "Database-neutral XLSX/OPC inventory contracts with optional DuckDB and generic CFB/OLE adapters"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = []
@@ -31,12 +31,13 @@ test = [
 ]
 
 [tool.setuptools]
-packages = ["olecore", "xlsxopc", "xlsxduckdb", "applications", "applications.xlsx_to_duckdb"]
+packages = ["olecore", "xlsxopc", "xlsxduckdb", "xlsxcontract", "applications", "applications.xlsx_to_duckdb"]
 
 [tool.setuptools.package-dir]
 olecore = "src/olecore"
 xlsxopc = "src/xlsxopc"
 xlsxduckdb = "src/xlsxduckdb"
+xlsxcontract = "src/xlsxcontract"
 applications = "applications"
 "applications.xlsx_to_duckdb" = "applications/xlsx_to_duckdb"
 

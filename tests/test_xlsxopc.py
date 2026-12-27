@@ -108,3 +108,16 @@ def test_manifest_classification_uses_relationship_not_prog_id(tmp_path):
     item = manifest.objects[0]
     assert item.program_id == "Package"
     assert item.object_kind == "ole_object"
+
+
+def test_object_catalog_size_limit_preserves_metadata_without_hashing_payload(tmp_path):
+    path = tmp_path / "objects-limited.xlsx"
+    entries = _workbook(path)
+    records = read_xlsx_objects(path, max_object_size=4)
+    item = next(record for record in records if record.relationship_id == "rOle")
+    assert item.target_part == "xl/embeddings/object.bin"
+    assert item.size_bytes == len(entries["xl/embeddings/object.bin"])
+    assert item.sha256 is None
+    assert item.read_status == "skipped_size_limit"
+    assert "max_object_size" in item.read_error
+    assert read_xlsx_object_blobs(path, max_object_size=4) == ()

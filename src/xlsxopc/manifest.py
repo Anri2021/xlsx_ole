@@ -354,6 +354,7 @@ def read_xlsx_manifest(
     max_total_uncompressed: int = _DEFAULT_MAX_TOTAL_UNCOMPRESSED,
     max_xml_size: int = _DEFAULT_MAX_XML_PART,
     max_blob_size: int = _DEFAULT_MAX_BLOB_PART,
+    include_blobs: bool = True,
 ) -> XlsxManifest:
     """Enumerate OLE/package parts under explicit ZIP/XML/blob size limits.
 
@@ -365,6 +366,8 @@ def read_xlsx_manifest(
     max_total_uncompressed = _positive_limit("max_total_uncompressed", max_total_uncompressed)
     max_xml_size = _positive_limit("max_xml_size", max_xml_size)
     max_blob_size = _positive_limit("max_blob_size", max_blob_size)
+    if not isinstance(include_blobs, bool):
+        raise ValueError("include_blobs must be a boolean")
     try:
         package_context = zipfile.ZipFile(source)
     except (OSError, zipfile.BadZipFile) as exc:
@@ -508,14 +511,14 @@ def read_xlsx_manifest(
                         anchor_type = anchor_type or "drawingAnchor"
                 read_error = None
                 raw_blob = icon_blob = None
-                if embedding_part:
+                if include_blobs and embedding_part:
                     try:
                         raw_blob = _read_part(
                             package, embedding_part, max_size=max_blob_size, purpose="embedding"
                         )
                     except XlsxPackageError as exc:
                         read_error = str(exc)
-                if icon_part:
+                if include_blobs and icon_part:
                     try:
                         icon_blob = _read_part(
                             package, icon_part, max_size=max_blob_size, purpose="icon"
@@ -580,21 +583,24 @@ def read_xlsx_manifest(
                 )
                 read_error = None
                 raw_control = raw_binary = raw_properties = None
+                control_xml_data = None
                 if control_part:
                     try:
-                        raw_control = _read_part(
+                        control_xml_data = _read_part(
                             package, control_part, max_size=max_xml_size, purpose="control XML"
                         )
+                        if include_blobs:
+                            raw_control = control_xml_data
                     except XlsxPackageError as exc:
                         read_error = str(exc)
-                if binary_part:
+                if include_blobs and binary_part:
                     try:
                         raw_binary = _read_part(
                             package, binary_part, max_size=max_blob_size, purpose="ActiveX binary"
                         )
                     except XlsxPackageError as exc:
                         read_error = (read_error + "; " if read_error else "") + str(exc)
-                if properties_part:
+                if include_blobs and properties_part:
                     try:
                         raw_properties = _read_part(
                             package, properties_part, max_size=max_xml_size, purpose="control properties XML"
@@ -602,9 +608,9 @@ def read_xlsx_manifest(
                     except XlsxPackageError as exc:
                         read_error = (read_error + "; " if read_error else "") + str(exc)
                 control_type = node.get("type")
-                if raw_control:
+                if control_xml_data:
                     try:
-                        control_xml = ET.fromstring(raw_control)
+                        control_xml = ET.fromstring(control_xml_data)
                         control_type = control_type or control_xml.get("classid") or local(control_xml.tag)
                     except ET.ParseError:
                         pass
@@ -660,10 +666,12 @@ def read_xlsx_controls(
     max_total_uncompressed: int = _DEFAULT_MAX_TOTAL_UNCOMPRESSED,
     max_xml_size: int = _DEFAULT_MAX_XML_PART,
     max_blob_size: int = _DEFAULT_MAX_BLOB_PART,
+    include_blobs: bool = True,
 ) -> tuple[XlsxControl, ...]:
     """Return raw/static control records using the same package safety limits."""
     return read_xlsx_manifest(
         source, max_entries=max_entries,
         max_total_uncompressed=max_total_uncompressed,
         max_xml_size=max_xml_size, max_blob_size=max_blob_size,
+        include_blobs=include_blobs,
     ).controls
