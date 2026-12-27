@@ -1,5 +1,7 @@
 from __future__ import annotations
 import sys
+import sqlite3
+import json
 import zipfile
 from pathlib import Path
 
@@ -135,3 +137,36 @@ def test_contract_package_does_not_import_database_or_ole_packages():
 def test_contract_protocol_is_runtime_checkable():
     sink = MemorySink()
     assert isinstance(sink, CatalogSink)
+
+
+def test_sqlite_reference_sink_persists_contract_records_without_duplicate_object_blob(tmp_path):
+    from examples.sqlite_contract_sink import SQLiteCatalogSink
+
+    path = tmp_path / "sqlite-contract.xlsx"
+    entries = _workbook(path)
+    database = tmp_path / "catalog.sqlite"
+    with sqlite3.connect(database) as connection:
+        sink = SQLiteCatalogSink(connection)
+        report = write_xlsx_inventory(path, sink)
+        assert report.complete is True
+        source = connection.execute(
+            "SELECT contract_version, file_name, sha256, raw_blob FROM sources"
+        ).fetchone()
+        assert source[0] == "1.0"
+        assert source[1] == "sqlite-contract.xlsx"
+        assert source[2] == report.source_sha256
+        assert source[3] == path.read_bytes()
+        part = connection.execute(
+            "SELECT raw_blob FROM package_parts WHERE part_name='xl/embeddings/object.bin'"
+        ).fetchone()[0]
+        assert part == entries["xl/embeddings/object.bin"]
+        object_json = connection.execute(
+            "SELECT payload_json FROM catalog_records "
+            "WHERE record_type='EmbeddedObjectRecord'"
+        ).fetchone()[0]
+        object_record = json.loads(object_json)
+        assert object_record["target_part"] == "xl/embeddings/object.bin"
+        assert "raw_blob" not in object_record
+        assert connection.execute(
+            "SELECT count(*) FROM catalog_records WHERE record_type='DiagnosticRecord'"
+        ).fetchone()[0] >= 1
