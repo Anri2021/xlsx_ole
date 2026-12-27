@@ -1,11 +1,18 @@
 from __future__ import annotations
 
+from io import BytesIO
 from types import SimpleNamespace
 import shutil
+import zipfile
 
 import pytest
 
 from xlsxflow import MappingPlan, TargetContract, compile_mapping_queries, cue_schema_path
+
+
+REL_NS = "http://schemas.openxmlformats.org/package/2006/relationships"
+R_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+MAIN_NS = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
 
 
 def _target():
@@ -21,6 +28,41 @@ def _target():
             "primary_key": ["sheet_name", "cell_ref"],
         }],
     })
+
+
+def _minimal_xlsx() -> tuple[bytes, bytes]:
+    opaque_payload = b"opaque embedded bytes\x00\xff"
+    entries = {
+        "[Content_Types].xml": b"""<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+          <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+          <Default Extension="xml" ContentType="application/xml"/>
+          <Default Extension="bin" ContentType="application/octet-stream"/>
+          <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
+          <Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
+        </Types>""",
+        "_rels/.rels": f"""<Relationships xmlns="{REL_NS}">
+          <Relationship Id="rRoot" Type="{R_NS}/officeDocument" Target="xl/workbook.xml"/>
+        </Relationships>""".encode(),
+        "xl/workbook.xml": f"""<workbook xmlns="{MAIN_NS}" xmlns:r="{R_NS}">
+          <sheets><sheet name="Data" sheetId="1" r:id="rSheet"/></sheets>
+        </workbook>""".encode(),
+        "xl/_rels/workbook.xml.rels": f"""<Relationships xmlns="{REL_NS}">
+          <Relationship Id="rSheet" Type="{R_NS}/worksheet" Target="worksheets/sheet1.xml"/>
+        </Relationships>""".encode(),
+        "xl/worksheets/sheet1.xml": f"""<worksheet xmlns="{MAIN_NS}" xmlns:r="{R_NS}">
+          <sheetData><row r="1"><c r="A1"><v>17</v></c></row></sheetData>
+          <oleObjects><oleObject progId="Package" shapeId="1025" r:id="rOle"/></oleObjects>
+        </worksheet>""".encode(),
+        "xl/worksheets/_rels/sheet1.xml.rels": f"""<Relationships xmlns="{REL_NS}">
+          <Relationship Id="rOle" Type="{R_NS}/oleObject" Target="../embeddings/object.bin"/>
+        </Relationships>""".encode(),
+        "xl/embeddings/object.bin": opaque_payload,
+    }
+    output = BytesIO()
+    with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        for name, data in entries.items():
+            archive.writestr(name, data)
+    return output.getvalue(), opaque_payload
 
 
 def test_target_contract_rejects_duplicates_and_invalid_types():
@@ -109,6 +151,29 @@ def test_arrow_path_rejects_cfb_inspection_even_without_engine_dependency():
         read_xlsx_arrow(b"not-read", options=InventoryOptions(inspect_cfb_parts=True))
 
 
+def test_read_xlsx_arrow_builds_catalog_and_preserves_embedded_bytes_as_opaque_part():
+    pytest.importorskip("pyarrow")
+    from xlsxflow import read_xlsx_arrow
+
+    source_bytes, opaque_payload = _minimal_xlsx()
+    catalog = read_xlsx_arrow(source_bytes)
+
+    assert catalog.source.raw_blob == source_bytes
+    assert catalog.report.complete
+    assert catalog.tables["cells"].num_rows == 1
+    cell = catalog.tables["cells"].to_pylist()[0]
+    assert cell["cell_reference"] == "A1"
+
+    part_rows = catalog.tables["package_parts"].to_pylist()
+    embedded_part = next(row for row in part_rows if row["part_name"] == "xl/embeddings/object.bin")
+    assert embedded_part["raw_blob"] == opaque_payload
+
+    objects = catalog.tables["embedded_objects"]
+    assert objects.num_rows == 1
+    assert "raw_blob" not in objects.column_names
+    assert objects.to_pylist()[0]["target_part"] == "xl/embeddings/object.bin"
+
+
 def test_cue_schema_resources_are_packaged():
     for name in ("catalog", "target", "mapping"):
         resource = cue_schema_path(name)
@@ -149,6 +214,15 @@ def test_cue_cli_validates_target_and_mapping_contracts():
     }
     validate_with_cue(target, "target", "#TargetContract")
     validate_with_cue(mapping, "mapping", "#MappingPlan")
+    invalid_target = {
+        "contract_version": "1",
+        "relations": [{
+            "name": "sheet_cells",
+            "columns": [{"name": "cell_ref", "type": "unknown"}],
+        }],
+    }
+    with pytest.raises(ValueError, match="CUE validation failed"):
+        validate_with_cue(invalid_target, "target", "#TargetContract")
 
 
 def test_datafusion_exports_substrait_and_streams_to_transactional_sink():
@@ -183,17 +257,20 @@ def test_datafusion_exports_substrait_and_streams_to_transactional_sink():
     )
 
     class Sink:
-        def __init__(self):
+        def __init__(self, fail=False):
             self.rows = []
             self.started = False
             self.committed = False
             self.rolled_back = False
+            self.fail = fail
 
         def begin(self, received_source, target):
             assert received_source.source_id == "source-1"
             self.started = True
 
         def write_batch(self, relation, batch):
+            if self.fail:
+                raise RuntimeError("target write failed")
             self.rows.extend(batch.to_pylist())
 
         def commit(self):
@@ -226,10 +303,9 @@ def test_datafusion_exports_substrait_and_streams_to_transactional_sink():
             ],
         }],
     })
+    engine = DataFusionEngine()
     sink = Sink()
-    result = write_datafusion_results(
-        catalog, target, mapping, sink, engine=DataFusionEngine()
-    )
+    result = write_datafusion_results(catalog, target, mapping, sink, engine=engine)
     assert sink.started and sink.committed and not sink.rolled_back
     assert result.row_counts["sheet_cells"] == 2
     assert result.batch_counts["sheet_cells"] >= 1
@@ -238,3 +314,10 @@ def test_datafusion_exports_substrait_and_streams_to_transactional_sink():
         {"sheet_name": "Data", "cell_ref": "A1", "value": "17"},
         {"sheet_name": "Data", "cell_ref": "A2", "value": "23"},
     ]
+
+    failing_sink = Sink(fail=True)
+    with pytest.raises(RuntimeError, match="target write failed"):
+        write_datafusion_results(catalog, target, mapping, failing_sink, engine=engine)
+    assert failing_sink.started
+    assert failing_sink.rolled_back
+    assert not failing_sink.committed
