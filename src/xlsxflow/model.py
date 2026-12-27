@@ -1,0 +1,250 @@
+"""Stable contracts shared by Arrow execution and destination adapters."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any, Mapping, Protocol, runtime_checkable
+
+LOGICAL_TYPES = frozenset({
+    "bool", "int8", "int16", "int32", "int64",
+    "uint8", "uint16", "uint32", "uint64",
+    "float32", "float64", "utf8", "binary", "date32", "timestamp", "json",
+})
+
+
+@dataclass(frozen=True)
+class ColumnContract:
+    name: str
+    logical_type: str
+    nullable: bool = True
+
+
+@dataclass(frozen=True)
+class RelationContract:
+    name: str
+    columns: tuple[ColumnContract, ...]
+    primary_key: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class TargetContract:
+    """Destination-independent relational target model."""
+
+    contract_version: str
+    relations: tuple[RelationContract, ...]
+
+    @classmethod
+    def from_dict(cls, value: Mapping[str, Any]) -> "TargetContract":
+        if not isinstance(value, Mapping):
+            raise TypeError("target contract must be a mapping")
+        version = value.get("contract_version")
+        if version != "1":
+            raise ValueError("target contract_version must be '1'")
+        raw_relations = value.get("relations")
+        if not isinstance(raw_relations, list) or not raw_relations:
+            raise ValueError("target contract must define a non-empty relations list")
+        relations: list[RelationContract] = []
+        relation_names: set[str] = set()
+        for raw_relation in raw_relations:
+            if not isinstance(raw_relation, Mapping):
+                raise TypeError("each relation contract must be a mapping")
+            name = _identifier(raw_relation.get("name"), "relation name")
+            if name in relation_names:
+                raise ValueError(f"duplicate target relation: {name}")
+            relation_names.add(name)
+            raw_columns = raw_relation.get("columns")
+            if not isinstance(raw_columns, list) or not raw_columns:
+                raise ValueError(f"relation {name!r} must define columns")
+            columns: list[ColumnContract] = []
+            column_names: set[str] = set()
+            for raw_column in raw_columns:
+                if not isinstance(raw_column, Mapping):
+                    raise TypeError("each column contract must be a mapping")
+                column_name = _identifier(raw_column.get("name"), "column name")
+                logical_type = raw_column.get("type")
+                if logical_type not in LOGICAL_TYPES:
+                    raise ValueError(
+                        f"unsupported logical type {logical_type!r} for {name}.{column_name}"
+                    )
+                if column_name in column_names:
+                    raise ValueError(f"duplicate target column: {name}.{column_name}")
+                column_names.add(column_name)
+                nullable = raw_column.get("nullable", True)
+                if not isinstance(nullable, bool):
+                    raise TypeError(f"nullable must be boolean for {name}.{column_name}")
+                columns.append(ColumnContract(column_name, logical_type, nullable))
+            primary_key = raw_relation.get("primary_key", [])
+            if not isinstance(primary_key, list):
+                raise TypeError(f"primary_key must be a list for relation {name}")
+            if any(key not in column_names for key in primary_key):
+                raise ValueError(f"primary_key contains an unknown column in relation {name}")
+            relations.append(RelationContract(name, tuple(columns), tuple(primary_key)))
+        return cls(str(version), tuple(relations))
+
+    def relation(self, name: str) -> RelationContract:
+        for relation in self.relations:
+            if relation.name == name:
+                return relation
+        raise KeyError(f"target contract has no relation named {name!r}")
+
+    def validate_batch(self, relation_name: str, batch: Any) -> None:
+        """Validate Arrow column names/types and non-null constraints for one batch."""
+        try:
+            import pyarrow as pa
+        except ImportError as exc:
+            raise RuntimeError("Arrow validation requires the 'engine' extra") from exc
+
+        relation = self.relation(relation_name)
+        schema = batch.schema
+        expected_names = [column.name for column in relation.columns]
+        actual_names = list(schema.names)
+        if actual_names != expected_names:
+            raise ValueError(
+                f"Arrow schema mismatch for {relation_name}: "
+                f"expected columns {expected_names}, received {actual_names}"
+            )
+        for index, column in enumerate(relation.columns):
+            data_type = schema.field(index).type
+            if not _arrow_type_matches(pa, column.logical_type, data_type):
+                raise TypeError(
+                    f"Arrow type mismatch for {relation_name}.{column.name}: "
+                    f"expected {column.logical_type}, received {data_type}"
+                )
+            if not column.nullable and batch.column(index).null_count:
+                raise ValueError(
+                    f"non-null target column {relation_name}.{column.name} contains nulls"
+                )
+
+
+@dataclass(frozen=True)
+class Projection:
+    target_column: str
+    source_column: str | None = None
+    literal: Any = None
+    has_literal: bool = False
+    cast_to: str | None = None
+    default_value: Any = None
+    has_default: bool = False
+
+
+@dataclass(frozen=True)
+class RelationMapping:
+    source_relation: str
+    target_relation: str
+    projections: tuple[Projection, ...]
+
+
+@dataclass(frozen=True)
+class MappingPlan:
+    mapping_version: str
+    relations: tuple[RelationMapping, ...]
+    lossy_conversion_policy: str = "reject"
+
+    @classmethod
+    def from_dict(cls, value: Mapping[str, Any]) -> "MappingPlan":
+        if not isinstance(value, Mapping):
+            raise TypeError("mapping plan must be a mapping")
+        version = value.get("mapping_version")
+        if version != "1":
+            raise ValueError("mapping_version must be '1'")
+        policy = value.get("lossy_conversion_policy", "reject")
+        if policy not in {"reject", "null"}:
+            raise ValueError("lossy_conversion_policy must be 'reject' or 'null'")
+        raw_relations = value.get("relations")
+        if not isinstance(raw_relations, list) or not raw_relations:
+            raise ValueError("mapping plan must define a non-empty relations list")
+        relations: list[RelationMapping] = []
+        seen_targets: set[str] = set()
+        for raw_relation in raw_relations:
+            if not isinstance(raw_relation, Mapping):
+                raise TypeError("each relation mapping must be a mapping")
+            source = _identifier(raw_relation.get("source_relation"), "source relation")
+            target = _identifier(raw_relation.get("target_relation"), "target relation")
+            if target in seen_targets:
+                raise ValueError(f"duplicate mapping for target relation: {target}")
+            seen_targets.add(target)
+            raw_projections = raw_relation.get("projections")
+            if not isinstance(raw_projections, list) or not raw_projections:
+                raise ValueError(f"mapping for {target!r} must define projections")
+            projections: list[Projection] = []
+            seen_columns: set[str] = set()
+            for item in raw_projections:
+                if not isinstance(item, Mapping):
+                    raise TypeError("each projection must be a mapping")
+                target_column = _identifier(item.get("target_column"), "target column")
+                if target_column in seen_columns:
+                    raise ValueError(f"duplicate projection for {target}.{target_column}")
+                seen_columns.add(target_column)
+                source_column = item.get("source_column")
+                has_literal = "literal" in item
+                if source_column is not None:
+                    source_column = _identifier(source_column, "source column")
+                if (source_column is None) == (not has_literal):
+                    raise ValueError(
+                        f"{target}.{target_column} must specify exactly one of "
+                        "source_column or literal"
+                    )
+                cast_to = item.get("cast_to")
+                if cast_to is not None and cast_to not in LOGICAL_TYPES:
+                    raise ValueError(f"unsupported cast_to type: {cast_to!r}")
+                has_default = "default_value" in item
+                projections.append(Projection(
+                    target_column=target_column,
+                    source_column=source_column,
+                    literal=item.get("literal"),
+                    has_literal=has_literal,
+                    cast_to=cast_to,
+                    default_value=item.get("default_value"),
+                    has_default=has_default,
+                ))
+            relations.append(RelationMapping(source, target, tuple(projections)))
+        return cls(str(version), tuple(relations), policy)
+
+
+@dataclass(frozen=True)
+class ConversionResult:
+    source_id: str
+    source_sha256: str
+    target_relations: tuple[str, ...]
+    row_counts: Mapping[str, int]
+    batch_counts: Mapping[str, int]
+    substrait_plans: Mapping[str, str]
+
+
+@runtime_checkable
+class ArrowSink(Protocol):
+    """Transactional destination contract for Arrow RecordBatch writes."""
+
+    def begin(self, source: Any, target: TargetContract) -> None: ...
+    def write_batch(self, relation: str, batch: Any) -> None: ...
+    def commit(self) -> None: ...
+    def rollback(self) -> None: ...
+
+
+def _identifier(value: Any, label: str) -> str:
+    import re
+
+    if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", value):
+        raise ValueError(f"{label} must be a simple SQL identifier")
+    return value
+
+
+def _arrow_type_matches(pa: Any, logical_type: str, data_type: Any) -> bool:
+    checks = {
+        "bool": pa.types.is_boolean,
+        "int8": pa.types.is_int8,
+        "int16": pa.types.is_int16,
+        "int32": pa.types.is_int32,
+        "int64": pa.types.is_int64,
+        "uint8": pa.types.is_uint8,
+        "uint16": pa.types.is_uint16,
+        "uint32": pa.types.is_uint32,
+        "uint64": pa.types.is_uint64,
+        "float32": pa.types.is_float32,
+        "float64": pa.types.is_float64,
+        "utf8": lambda item: pa.types.is_string(item) or pa.types.is_large_string(item),
+        "binary": lambda item: pa.types.is_binary(item) or pa.types.is_large_binary(item),
+        "date32": pa.types.is_date32,
+        "timestamp": pa.types.is_timestamp,
+        "json": lambda item: pa.types.is_string(item) or pa.types.is_large_string(item),
+    }
+    return bool(checks[logical_type](data_type))
