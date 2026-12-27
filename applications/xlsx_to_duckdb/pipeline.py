@@ -803,7 +803,8 @@ def _append_application_tables(db_path: Path, records: list[dict[str, Any]], man
                 external_target VARCHAR, is_external BOOLEAN, data_size UBIGINT,
                 data_sha256 VARCHAR, read_status VARCHAR, read_error VARCHAR
             )"""
-        )        connection.execute(
+        )
+        connection.execute(
             """CREATE TABLE _internal.cell_links(
                 sheet_idx INTEGER, sheet_name VARCHAR, row_num INTEGER, column_num INTEGER,
                 ordinal INTEGER, link_id VARCHAR

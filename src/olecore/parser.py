@@ -96,7 +96,10 @@ def _validate_optional_limit(name: str, value: int | None) -> None:
         raise ValueError(f"{name} must be a non-negative integer or None")
 
 
-def parse_ole(\n    raw,\n    *,\n    ansi_encoding: str | None = None,
+def parse_ole(
+    raw,
+    *,
+    ansi_encoding: str | None = None,
     include_stream_blobs: bool = True,
     max_nesting_depth: int = 1,
     max_nested_bytes: int = 32 * 1024 * 1024,
