@@ -8,7 +8,8 @@ class DataFusionEngine:
     """A small adapter around DataFusion's Arrow-native query engine.
 
     DataFusion is loaded lazily so importing xlsxflow does not force users to
-    install the optional execution engine.
+    install the optional execution engine. Registered source tables are replaced
+    atomically at the wrapper level when the engine is reused for another run.
     """
 
     def __init__(self, *, batch_size: int | None = None) -> None:
@@ -29,8 +30,11 @@ class DataFusionEngine:
             config = config.set("datafusion.execution.batch_size", str(batch_size))
         self._pa = pa
         self.context = SessionContext(config)
+        self._registered_tables: set[str] = set()
 
     def register_tables(self, tables: Mapping[str, Any]) -> None:
+        """Replace the catalog tables registered by the previous call."""
+        prepared = []
         for name, table in tables.items():
             if not isinstance(name, str) or not name.replace("_", "").isalnum():
                 raise ValueError(f"invalid Arrow table name: {name!r}")
@@ -39,7 +43,17 @@ class DataFusionEngine:
             batches = table.to_batches()
             if not batches:
                 batches = [self._pa.RecordBatch.from_pylist([], schema=table.schema)]
-            self.context.register_record_batches(name, [batches])
+            prepared.append((name, [batches]))
+
+        # Remove only tables registered by this wrapper; leave unrelated
+        # session catalog objects untouched.
+        for name in tuple(self._registered_tables):
+            self.context.deregister_table(name)
+        self._registered_tables.clear()
+
+        for name, partitions in prepared:
+            self.context.register_record_batches(name, partitions)
+            self._registered_tables.add(name)
 
     def query(self, sql: str) -> Any:
         if not isinstance(sql, str) or not sql.strip():

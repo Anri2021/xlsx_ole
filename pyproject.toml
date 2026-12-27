@@ -36,7 +36,7 @@ test = [
 
 [tool.setuptools]
 packages = [
-    "olecore", "xlsxopc", "xlsxduckdb", "xlsxcontract", "xlsxflow",
+    "olecore", "xlsxopc", "xlsxduckdb", "xlsxcontract", "xlsxflow", "xlsxflow.schemas",
     "applications", "applications.xlsx_to_duckdb",
 ]
 
@@ -46,6 +46,7 @@ xlsxopc = "src/xlsxopc"
 xlsxduckdb = "src/xlsxduckdb"
 xlsxcontract = "src/xlsxcontract"
 xlsxflow = "src/xlsxflow"
+"xlsxflow.schemas" = "src/xlsxflow/schemas"
 applications = "applications"
 "applications.xlsx_to_duckdb" = "applications/xlsx_to_duckdb"
 
