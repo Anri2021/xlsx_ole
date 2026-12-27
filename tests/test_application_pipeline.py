@@ -199,9 +199,20 @@ def test_unified_application_extracts_links_csv_and_duckdb(tmp_path):
         assert links == 2
 
         file_blobs = connection.execute(
-            "SELECT data_blob FROM _internal.ole_map ORDER BY id"
+            "SELECT p.raw_blob FROM _internal.ole_map m "
+            "JOIN _internal.xlsx_package_parts p ON p.part_name = m.target_part "
+            "ORDER BY m.id"
         ).fetchall()
         assert [row[0] for row in file_blobs] == list(payloads.values())
+        map_columns = {
+            row[0] for row in connection.execute(
+                "SELECT column_name FROM information_schema.columns "
+                "WHERE table_schema='_internal' AND table_name='ole_map'"
+            ).fetchall()
+        }
+        assert "target_part" in map_columns
+        assert "data_blob" not in map_columns and "raw_blob" not in map_columns
+        assert not {"parser_status", "format_id", "magic_ext"}.intersection(map_columns)
     finally:
         connection.close()
 
