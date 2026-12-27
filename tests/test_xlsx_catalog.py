@@ -130,7 +130,7 @@ def test_opc_relationship_catalog_preserves_source_and_external_targets(tmp_path
 
 
 def test_opc_relationship_catalog_reports_missing_duplicate_and_invalid_targets(tmp_path):
-    from olecore import read_xlsx_relationships
+    from xlsxopc import read_xlsx_relationships
 
     path = tmp_path / "broken-relationships.xlsx"
     workbook = openpyxl.Workbook()

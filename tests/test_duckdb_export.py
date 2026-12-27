@@ -202,7 +202,7 @@ def test_xlsx_to_duckdb_preserves_exact_source_workbook_bytes(tmp_path):
 def test_projection_uses_physical_extent_and_avoids_sheet_name_collision(tmp_path):
     duckdb = pytest.importorskip("duckdb")
     openpyxl = pytest.importorskip("openpyxl")
-    from olecore.duckdb_export import convert_xlsx_to_duckdb
+    from xlsxduckdb import convert_xlsx_to_duckdb
 
     source = tmp_path / "sheet-name.xlsx"
     destination = tmp_path / "sheet-name.duckdb"
@@ -254,7 +254,7 @@ def test_projection_uses_physical_extent_and_avoids_sheet_name_collision(tmp_pat
 def test_projection_limit_is_explicit_and_raw_cell_catalog_remains_complete(tmp_path):
     duckdb = pytest.importorskip("duckdb")
     openpyxl = pytest.importorskip("openpyxl")
-    from olecore.duckdb_export import convert_xlsx_to_duckdb
+    from xlsxduckdb import convert_xlsx_to_duckdb
 
     source = tmp_path / "bounded.xlsx"
     destination = tmp_path / "bounded.duckdb"
