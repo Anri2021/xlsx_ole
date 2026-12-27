@@ -1,46 +1,94 @@
-# Architecture: database-neutral XLSX inventory and independent readers
+# ארכיטקטורה
 
-The repository separates the format readers, the neutral interchange contract, and database-specific adapters.
+הפרויקט מחולק למקור XLSX/OPC, חוזי נתונים, מנוע המרה וממשקי יעד. מסלול ההמרה התקני אינו פותח תוכן מוטמע ואינו תלוי במסד נתונים מסוים.
 
-## 1. `xlsxopc`: source-format library
+## שכבות
 
-`xlsxopc` reads the XLSX ZIP/OPC package and catalogs package parts, Content Types, Relationships, workbook and sheet declarations (including chart sheets), physical worksheet cells, XML structures, object-bearing relationships, external targets, OLE placements, ActiveX controls and VML/Form Controls.
+### 1. `xlsxopc` — קורא מקור
 
-It does not parse embedded document formats. Every package part is retained with its original uncompressed bytes, hash, size, ZIP metadata and read status, subject to explicit limits. Unknown relationships remain records and their target parts remain available.
+קורא את מבנה XLSX התקני: ZIP members, Content Types, Relationships, workbook/sheets, תאים פיזיים, ומבני XML. קשרים חיצוניים נשמרים כהפניות ואינם נשלפים. כל חלקי החבילה נשמרים עם תוכן גולמי, גודל, hash וסטטוס קריאה תחת מגבלות משאבים מפורשות.
 
-`read_xlsx_manifest(..., include_blobs=False)` exposes placement/control metadata without loading duplicate embedded payloads. Referenced XML needed to identify control type is still read under the XML size limit. The canonical bytes remain in the package-parts inventory.
+אובייקט מוטמע מזוהה רק באמצעות יחסי OPC, Content Type, שם החלק, מטא־נתוני מיקום ומאפייני הצורה הזמינים. הבתים המקוריים שלו נשמרים כחלק OPC ולא נשלחים למפענח ייעודי.
 
-## 2. `olecore`: optional CFB/OLE library
+### 2. `xlsxcontract` — חוזה רשומות ניטרלי
 
-`olecore` independently catalogs generic CFB Directory entries, Storages and Streams, and reads public OLE records such as CompObj, Ole, Ole10Native/Package, OlePresNNN, Property Sets, Monikers and OLE 1.0. It contains no parsers for MSG, MSI, BIFF/XLS, VBA, EMF or vendor-private formats.
+מודל רשומות immutable ו־`CatalogSink` נשארים ממשק פשוט למערכות יעד המעוניינות בכתיבת רשומות:
+`begin(source)`, `write(record)`, `commit()`, `rollback()`.
 
-Normal XLSX inventory does not import or execute `olecore`. The contract can optionally inspect embedded parts whose content begins with the CFB signature; this emits CFB metadata and Stream references. Extracted Stream BLOBs are opt-in because the containing CFB package-part BLOB is already preserved.
+החוזה מגדיר את העובדות שנקראו מהמקור; הוא אינו מגדיר טבלאות SQL, ORM או ספק DB.
 
-## 3. `xlsxcontract`: database-neutral bridge
+### 3. `xlsxflow` — שכבת Arrow והמרה הצהרתית
 
-`xlsxcontract` contains immutable typed records and the `CatalogSink` Protocol. `write_xlsx_inventory(source, sink)` snapshots the source, creates the full source-side inventory and sends records to the destination in dependency order. The source and package-part records own the BLOBs; object, control and relationship records carry part references.
+`read_xlsx_arrow()` משתמשת ב־`xlsxcontract` כדי ליצור טבלאות Arrow מהקטלוג. אין בה קוד למסד נתונים. שכבת ההמרה כוללת:
+- `TargetContract` — מודל יחסים, עמודות, טיפוסים לוגיים, nullable ומפתחות.
+- `MappingPlan` — מיפוי הצהרתי של עמודות מקור לעמודות יעד, ערכים קבועים, cast וערכי ברירת מחדל.
+- `DataFusionEngine` — רישום טבלאות Arrow, קומפילציה/אופטימיזציה של SQL, הרצה והפקת Substrait.
+- `ArrowSink` — חוזה יעד להעברת RecordBatches בתוך טרנזקציה.
 
-The sink contract is `begin(source)`, `write(record)`, `commit()`, and `rollback()`. It contains no database driver, SQL, schema, ORM, connection or vendor-specific behavior. A consuming project decides its own tables and types and must implement this protocol to use the universal transfer path.
+המרות נוצרות מתיאור המיפוי ולא מקוד המרה ייחודי לכל יעד.
 
-The default source key is the source SHA-256. Consumers can supply an explicit `source_id` where identical source bytes represent separate import instances. Record identities are scoped by source ID and stable part/relationship/sheet/cell/object/control keys.
+## התפקיד של כל תקן/רכיב
 
-## 4. Database-specific adapters
+| רכיב | תפקיד | מה הוא אינו |
+|---|---|---|
+| CUE | הגדרת סכמות, טיפוסים, אילוצים וחוזי מקור/יעד/מיפוי. | מנוע הרצה. |
+| Apache Arrow | מודל עמודתי בזיכרון ופורמט RecordBatch להעברה. | שפת מיפוי או DB. |
+| Substrait | ייצוג נייד של תוכנית המרה יחסית/אלגברה יחסית. | סריאליזציה כללית של כל גרף OPC או קובץ בינארי. |
+| Apache DataFusion | אופטימיזציה וביצוע של שאילתות יחסיות על Arrow. | קורא XLSX או מפענח פורמטים מוטמעים. |
 
-`xlsxduckdb` is an optional DuckDB adapter for ready-to-query worksheet projections. It is deliberately separate from `xlsxopc` and `xlsxcontract`; its schema is not the universal contract. `examples/sqlite_contract_sink.py` demonstrates a small DB-API sink without adding SQLite to the helper libraries as a required dependency.
+## זרימת המידע
 
-`applications/xlsx_to_duckdb` is a standalone application and export workflow. It is not the interchange contract.
+```text
+XLSX bytes
+   |
+   v
+xlsxopc: ZIP / OPC / XML inventory
+   |
+   v
+xlsxcontract: typed source records
+   |
+   v
+xlsxflow: Arrow tables
+   |                  CUE target + mapping contracts
+   |                              |
+   +------------------------------+
+                  |
+                  v
+       mapping compiler / SQL
+                  |
+                  v
+       DataFusion logical + physical plan
+                  |
+                  +----> Substrait JSON / protobuf
+                  |
+                  v
+        Arrow RecordBatch streams
+                  |
+                  v
+       consumer-provided ArrowSink
+                  |
+                  v
+        target database / storage
+```
 
-## 5. Binary ownership and referential integrity
+## שמירת בינאריים וגבולות נאמנות
 
-- `_internal` tables in the DuckDB adapter store each OPC part BLOB once in `xlsx_package_parts`.
-- `_internal.embedded_objects` stores `target_part`, relationship/content metadata and cell/shape placement, not a second BLOB.
-- `_internal.controls` stores `control_part`, `binary_part` and `properties_part` references, not copies of those BLOBs.
-- `xlsxcontract.PackagePartRecord` is the canonical BLOB owner. Consumers should make `EmbeddedObjectRecord.target_part`, control part fields and CFB `container_part` foreign keys to it.
-- `CfbStreamRecord.raw_blob` is absent by default. If a target database deliberately wants extracted Streams as separate BLOBs, it can opt in and model that as a derived representation linked back to the original container part.
-- External targets are recorded as strings and never downloaded.
+- ה־XLSX המקורי נשמר ב־`SourceRecord.raw_blob` ללא שינוי.
+- כל חלק OPC נשמר פעם אחת ב־`PackagePartRecord.raw_blob`; רשומות אובייקט ובקרה מחזיקות הפניות לחלק.
+- חלקי OPC שלא מוכרים לקורא נשארים זמינים כבתים גולמיים.
+- מנוע DataFusion מעבד רק יחסים וטבלאות שהוגדרו במיפוי. אין להמיר באופן אוטומטי קבצים מוטמעים, תמונות או תוכן בינארי.
+- שמירת המקור אינה מבטיחה שכתיבה מחדש של XLSX תהיה זהה byte-for-byte מבחינת מבנה ZIP, סדר חברים או פרטי דחיסה. המקור המדויק נשאר נגיש בנפרד.
 
-## 6. Completeness and safety
+## יעדי אחסון
 
-Size/entry/XML/structure/stream limits are explicit. Missing, malformed or skipped parts are retained with status and diagnostics; the inventory report marks such imports incomplete. Unknown object kinds are preserved and reported informationally, not discarded. No embedded program, macro or external link is executed.
+הצרכן מממש `ArrowSink` ובוחר את סכמת היעד, ה־driver, כתיבת batch, מפתחות/אינדקסים וטרנזקציות. אין דרישה לספק DB מסוים. `xlsxduckdb` נשאר מתאם שימושי ל־DuckDB; `applications/xlsx_to_duckdb` נשאר יישום נפרד. הם אינם חלק מהחוזה האוניברסלי.
 
-The libraries provide complete package-level preservation/inventory within documented limits, not semantic decoding of every Excel or vendor-private feature. XLSB and encrypted Office packages are outside the XLSX/OPC reader's current scope.
+## תאימות
+
+`olecore` נשאר כרכיב תאימות נפרד. הוא אינו מיובא על ידי `xlsxopc` או במסלול ברירת המחדל של `xlsxflow`, ואינו חלק מהיקף הקריאה וההמרה של XLSX תקני. התוספות החדשות אינן תלויות בו.
+
+## ביצועים וגבולות
+
+הנתונים מועברים ל־DataFusion כ־Arrow Tables, והפלט נקרא ב־RecordBatches ולא נאסף לטבלת Pandas אחת. עם זאת, גרסת `read_xlsx_arrow()` הנוכחית בונה תחילה את קטלוג הרשומות וה־Arrow tables בזיכרון; היא אינה מבטיחה streaming מה־ZIP עד ליעד. מגבלות ZIP/XML/part נשארות באחריות קורא המקור. אפשר יהיה להוסיף מקור Arrow streaming/partitioned בהמשך רק אם מדידות קבצים גדולים יצדיקו זאת, מבלי לשנות את חוזי היעד.
+
+כשל באימות חוזה, cast, או כתיבת batch מפסיק את ההעברה ומפעיל rollback. `ArrowSink` אחראי להבטיח אטומיות ביעד.

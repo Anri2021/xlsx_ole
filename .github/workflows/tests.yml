@@ -40,8 +40,24 @@ jobs:
           python -c "import olecore; assert callable(olecore.read_cfb_catalog); assert callable(olecore.parse_ole)"
           python -c "import xlsxopc; assert callable(xlsxopc.read_xlsx_objects); assert callable(xlsxopc.read_xlsx_package_parts); assert callable(xlsxopc.read_xlsx_manifest)"
           python -c "import xlsxduckdb; assert callable(xlsxduckdb.convert_xlsx_to_duckdb)"
+          python -c "import xlsxflow; assert callable(xlsxflow.read_xlsx_arrow); assert callable(xlsxflow.write_datafusion_results); assert xlsxflow.cue_schema_path('target').is_file()"
           python -c "from applications.xlsx_to_duckdb import run_conversion; assert callable(run_conversion)"
           xlsx-to-duckdb --help > /dev/null
+
+  engine:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+          cache: pip
+      - name: Install optional Arrow and DataFusion engine
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[engine-test]"
+      - name: Run Arrow, Substrait and DataFusion integration tests
+        run: python -m pytest -q tests/test_xlsxflow.py
 
   libreoffice-compat:
     runs-on: ubuntu-latest
