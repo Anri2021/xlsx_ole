@@ -8,7 +8,7 @@ from datetime import date, datetime
 from pathlib import Path
 
 from xlsxcontract import (
-    PackagePartRecord, SourceRecord, write_xlsx_inventory,
+    CONTRACT_VERSION, PackagePartRecord, SourceRecord, write_xlsx_inventory,
 )
 
 class SQLiteCatalogSink:
@@ -16,8 +16,8 @@ class SQLiteCatalogSink:
         self.connection = connection
         self.connection.executescript("""
             CREATE TABLE IF NOT EXISTS sources(
-                source_id TEXT PRIMARY KEY, file_name TEXT, byte_size INTEGER,
-                sha256 TEXT NOT NULL, raw_blob BLOB NOT NULL
+                source_id TEXT PRIMARY KEY, contract_version TEXT NOT NULL,
+                file_name TEXT, byte_size INTEGER, sha256 TEXT NOT NULL, raw_blob BLOB NOT NULL
             );
             CREATE TABLE IF NOT EXISTS package_parts(
                 source_id TEXT NOT NULL, part_name TEXT NOT NULL,
@@ -38,8 +38,8 @@ class SQLiteCatalogSink:
     def begin(self, source: SourceRecord) -> None:
         self.connection.execute("BEGIN")
         self.connection.execute(
-            "INSERT INTO sources VALUES (?,?,?,?,?)",
-            (source.source_id, source.file_name, source.byte_size, source.sha256, source.raw_blob),
+            "INSERT INTO sources VALUES (?,?,?,?,?,?)",
+            (source.source_id, CONTRACT_VERSION, source.file_name, source.byte_size, source.sha256, source.raw_blob),
         )
 
     def write(self, record) -> None:
@@ -68,10 +68,15 @@ class SQLiteCatalogSink:
         self.connection.rollback()
 
 def _record_id(record) -> str:
-    for field in ("object_id", "control_id", "diagnostic_id", "part_name"):
+    for field in ("object_id", "control_id", "diagnostic_id"):
         value = getattr(record, field, None)
         if value is not None:
             return str(value)
+    if hasattr(record, "sheet_id") and hasattr(record, "sheet_index"):
+        return str(record.sheet_index)
+    value = getattr(record, "part_name", None)
+    if value is not None:
+        return str(value)
     if hasattr(record, "relationship_part"):
         return f"{record.relationship_part}#{record.ordinal}"
     if hasattr(record, "sheet_part") and hasattr(record, "cell_reference"):
