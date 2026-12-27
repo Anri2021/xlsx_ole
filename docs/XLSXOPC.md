@@ -1,51 +1,47 @@
 # Parser-free XLSX/OPC library
 
-The `xlsxopc` package is a standalone, standard-library-only library for
-cataloging XLSX/Open Packaging Conventions (OPC) structure. It has no imports
-from `olecore` and does not parse embedded object payloads.
+The `xlsxopc` package is a standalone, standard-library-only reader for XLSX and
+Open Packaging Conventions (OPC). It has no imports from `olecore`,
+`xlsxduckdb`, or a database driver.
 
 ## Public API
 
 ```python
-from xlsxopc import read_xlsx_sheets, read_xlsx_objects, read_xlsx_object_blobs
-
-sheets = read_xlsx_sheets("book.xlsx")
-objects = read_xlsx_objects("book.xlsx")
-blobs = read_xlsx_object_blobs("book.xlsx")
+from xlsxopc import (
+    read_xlsx_sheets, read_xlsx_objects, read_xlsx_object_blobs,
+    read_xlsx_manifest, read_xlsx_package_parts,
+    read_xlsx_relationships, read_xlsx_cells, read_xlsx_structures,
+)
 ```
 
 - `read_xlsx_sheets()` catalogs worksheet and chart-sheet declarations,
-  including `sheetId`, visible/hidden/veryHidden state, relationship ID,
-  full relationship URI and original part path.
-- `read_xlsx_objects()` inventories object-bearing relationships and reports
-  the full Relationship Type, Content Type, source/target parts, object kind,
-  placement metadata when present, external-reference information, size and
-  SHA-256. Unknown vendor relationships are retained as `unknown`.
-- `read_xlsx_object_blobs()` returns the exact bytes of internal target parts.
-  External targets are never fetched. The returned object identifies the
-  package part from which the bytes came.
+  including sheet ID, visibility, relationship ID/type and part path.
+- `read_xlsx_objects()` inventories object-bearing OPC relationships, with
+  full Relationship Type URI, Content Type, target, object kind, placement
+  metadata and optional target-size limit for hashing.
+- `read_xlsx_object_blobs()` returns exact original bytes for internal object
+  targets only. External targets are never fetched.
+- `read_xlsx_manifest()` catalogs worksheet OLE placements, ActiveX controls,
+  VML/Form Controls and orphan object relationships. Set `include_blobs=False`
+  to keep payloads out of the manifest while retaining metadata and part refs.
+- `read_xlsx_package_parts()` inventories every ZIP part, including unknown
+  parts, preserving original uncompressed BLOBs or explicit skipped/error state.
+- `read_xlsx_relationships()` catalogs all `.rels` files, including external,
+  orphan, malformed and duplicate-ID relationships.
+- `read_xlsx_cells()` inventories physically stored cell values and formula
+  metadata; `read_xlsx_structures()` catalogs generic XML structure.
 
-## Object classification
+## Preservation and limitations
 
-Classification is based on standard OPC Relationship Type values, Content
-Types and package locations. ProgID is metadata only. The catalog recognizes
-OLE objects, embedded packages, ActiveX controls, VML form controls, images,
-drawings, charts and external references. Unrecognized object relationships
-remain visible as `unknown`.
+The original XLSX file is the byte-for-byte source. Package parts are
+individually addressable and unknown parts remain preserved. Object records
+reference `target_part`; the part catalog is the binary owner. This is a
+relationship/package inventory, not a semantic parser for every Excel
+feature, VBA, pivot internals or private vendor payloads.
 
-This is a relationship inventory, not a semantic parser. It does not inspect
-CFB directories, OLE streams, native payloads, property sets, monikers, VBA or
-vendor-specific binary formats.
+XLSB and encrypted Office packages are not ordinary XLSX/OPC ZIP workbooks
+and are outside the current reader scope. Size and ZIP/XML limits are
+configurable; skipped/error states are explicit.
 
-## Preservation model
-
-The original XLSX file remains the canonical byte-for-byte source. Each
-embedded object points to a target part in the package. Its original bytes can
-be read without choosing a stream or replacing the object with a derived
-payload. In the DuckDB adapter, the package-part table owns the BLOB and the
-`_internal.embedded_objects` table references it by `target_part`; this avoids
-duplicating the same bytes in a second object table.
-
-The library enforces ZIP member-count and aggregate uncompressed-size limits,
-rejects non-canonical member paths, bounds XML parsing, and records missing or
-invalid relationship targets rather than fetching external content.
+For a database-independent transfer contract and sink protocol see
+[DATABASE_CONTRACT.md](DATABASE_CONTRACT.md).

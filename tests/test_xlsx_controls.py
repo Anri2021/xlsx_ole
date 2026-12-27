@@ -109,3 +109,18 @@ def test_read_xlsx_controls_exposes_blob_size_limit(tmp_path):
     control = read_xlsx_controls(path, max_blob_size=5)[0]
     assert control.raw_binary is None
     assert "configured size limit" in control.read_error
+
+
+def test_metadata_only_manifest_retains_control_metadata_without_duplicate_blobs(tmp_path):
+    path = tmp_path / "controls-metadata-only.xlsx"
+    _control_package(path)
+
+    manifest = read_xlsx_manifest(path, include_blobs=False)
+    control = manifest.controls[0]
+    assert control.control_type == "{ABC}"
+    assert control.control_part == "xl/activeX/activeX1.xml"
+    assert control.binary_part == "xl/activeX/activeX1.bin"
+    assert control.properties_part == "xl/ctrlProps/ctrlProp1.xml"
+    assert control.raw_control is None
+    assert control.raw_binary is None
+    assert control.raw_properties is None

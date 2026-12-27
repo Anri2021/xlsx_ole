@@ -1,0 +1,172 @@
+from __future__ import annotations
+import sys
+import sqlite3
+import json
+import zipfile
+from pathlib import Path
+
+import pytest
+
+from xlsxcontract import (
+    CatalogSink, EmbeddedObjectRecord, InventoryOptions, PackagePartRecord,
+    SourceRecord, write_xlsx_inventory,
+)
+
+REL_NS = "http://schemas.openxmlformats.org/package/2006/relationships"
+R_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+MAIN_NS = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+
+def _workbook(path: Path) -> dict[str, bytes]:
+    entries = {
+        "_rels/.rels": f'''<Relationships xmlns="{REL_NS}">
+          <Relationship Id="rRoot" Type="{R_NS}/officeDocument" Target="xl/workbook.xml"/>
+        </Relationships>'''.encode(),
+        "xl/workbook.xml": f'''<workbook xmlns="{MAIN_NS}" xmlns:r="{R_NS}">
+          <sheets><sheet name="Data" sheetId="1" r:id="rSheet"/></sheets>
+        </workbook>'''.encode(),
+        "xl/_rels/workbook.xml.rels": f'''<Relationships xmlns="{REL_NS}">
+          <Relationship Id="rSheet" Type="{R_NS}/worksheet" Target="worksheets/sheet1.xml"/>
+        </Relationships>'''.encode(),
+        "xl/worksheets/sheet1.xml": f'''<worksheet xmlns="{MAIN_NS}" xmlns:r="{R_NS}">
+          <sheetData><row r="1"><c r="A1"><v>17</v></c></row></sheetData>
+          <oleObjects><oleObject progId="Package" shapeId="1025" r:id="rOle"/>
+          <oleObject progId="Link" r:id="rExternal"/></oleObjects>
+        </worksheet>'''.encode(),
+        "xl/worksheets/_rels/sheet1.xml.rels": f'''<Relationships xmlns="{REL_NS}">
+          <Relationship Id="rOle" Type="{R_NS}/oleObject" Target="../embeddings/object.bin"/>
+          <Relationship Id="rExternal" Type="{R_NS}/oleObject" Target="https://example.test/object" TargetMode="External"/>
+          <Relationship Id="rUnknown" Type="https://vendor.example/relationships/customPart" Target="../../custom/vendor.bin"/>
+        </Relationships>'''.encode(),
+        "xl/embeddings/object.bin": b"opaque embedded bytes\\x00\\xff",
+        "custom/vendor.bin": b"opaque vendor bytes",
+    }
+    with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        for name, data in entries.items():
+            archive.writestr(name, data)
+    return entries
+
+class MemorySink:
+    def __init__(self, fail_after: int | None = None):
+        self.source = None
+        self.records = []
+        self.committed = False
+        self.rolled_back = False
+        self.fail_after = fail_after
+
+    def begin(self, source: SourceRecord) -> None:
+        self.source = source
+
+    def write(self, record) -> None:
+        if self.fail_after is not None and len(self.records) >= self.fail_after:
+            raise RuntimeError("simulated database write failure")
+        self.records.append(record)
+
+    def commit(self) -> None:
+        self.committed = True
+
+    def rollback(self) -> None:
+        self.rolled_back = True
+        self.records.clear()
+        self.source = None
+
+def test_database_neutral_inventory_preserves_parts_and_emits_references(tmp_path):
+    path = tmp_path / "contract.xlsx"
+    entries = _workbook(path)
+    sink = MemorySink()
+
+    report = write_xlsx_inventory(path, sink)
+
+    assert report.complete is True
+    assert sink.committed and not sink.rolled_back
+    assert sink.source.file_name == "contract.xlsx"
+    assert sink.source.raw_blob == path.read_bytes()
+    assert sink.source.sha256 == report.source_sha256
+    package_parts = {r.part_name: r for r in sink.records if isinstance(r, PackagePartRecord)}
+    assert package_parts["xl/embeddings/object.bin"].raw_blob == entries["xl/embeddings/object.bin"]
+    embedded = [r for r in sink.records if isinstance(r, EmbeddedObjectRecord)]
+    internal = next(r for r in embedded if r.relationship_id == "rOle")
+    external = next(r for r in embedded if r.relationship_id == "rExternal")
+    unknown = next(r for r in embedded if r.relationship_id == "rUnknown")
+    assert internal.target_part == "xl/embeddings/object.bin"
+    assert internal.sha256 == package_parts[internal.target_part].sha256
+    assert not hasattr(internal, "raw_blob")
+    assert external.is_external and external.target_part is None
+    assert external.external_target == "https://example.test/object"
+    assert unknown.object_kind == "unknown"
+    assert any(getattr(r, "code", None) == "unknown_object_kind" for r in sink.records)
+
+def test_part_size_limit_is_explicit_and_makes_report_incomplete(tmp_path):
+    path = tmp_path / "limited.xlsx"
+    _workbook(path)
+    sink = MemorySink()
+
+    report = write_xlsx_inventory(path, sink, options=InventoryOptions(max_part_size=4))
+
+    part = next(r for r in sink.records if isinstance(r, PackagePartRecord) and r.part_name == "xl/embeddings/object.bin")
+    assert part.raw_blob is None
+    assert part.read_status == "skipped_size_limit"
+    assert report.complete is False
+    assert "one_or_more_package_parts_not_materialized" in report.incomplete_reasons
+
+def test_sink_failure_rolls_back_and_propagates(tmp_path):
+    path = tmp_path / "rollback.xlsx"
+    _workbook(path)
+    sink = MemorySink(fail_after=2)
+
+    with pytest.raises(RuntimeError, match="simulated database write failure"):
+        write_xlsx_inventory(path, sink)
+
+    assert sink.rolled_back is True
+    assert sink.committed is False
+    assert sink.source is None
+    assert sink.records == []
+
+def test_contract_package_does_not_import_database_or_ole_packages():
+    import subprocess
+
+    result = subprocess.run(
+        [sys.executable, "-c",
+         "import sys, xlsxcontract; "
+         "assert not any(n == \"duckdb\" or n.startswith(\"duckdb.\") for n in sys.modules); "
+         "assert not any(n == \"olecore\" or n.startswith(\"olecore.\") for n in sys.modules); "
+         "assert not any(n == \"xlsxduckdb\" or n.startswith(\"xlsxduckdb.\") for n in sys.modules)"],
+        capture_output=True, text=True, check=False,
+    )
+    assert result.returncode == 0, result.stderr
+
+def test_contract_protocol_is_runtime_checkable():
+    sink = MemorySink()
+    assert isinstance(sink, CatalogSink)
+
+
+def test_sqlite_reference_sink_persists_contract_records_without_duplicate_object_blob(tmp_path):
+    from examples.sqlite_contract_sink import SQLiteCatalogSink
+
+    path = tmp_path / "sqlite-contract.xlsx"
+    entries = _workbook(path)
+    database = tmp_path / "catalog.sqlite"
+    with sqlite3.connect(database) as connection:
+        sink = SQLiteCatalogSink(connection)
+        report = write_xlsx_inventory(path, sink)
+        assert report.complete is True
+        source = connection.execute(
+            "SELECT contract_version, file_name, sha256, raw_blob FROM sources"
+        ).fetchone()
+        assert source[0] == "1.0"
+        assert source[1] == "sqlite-contract.xlsx"
+        assert source[2] == report.source_sha256
+        assert source[3] == path.read_bytes()
+        part = connection.execute(
+            "SELECT raw_blob FROM package_parts WHERE part_name='xl/embeddings/object.bin'"
+        ).fetchone()[0]
+        assert part == entries["xl/embeddings/object.bin"]
+        object_json = connection.execute(
+            "SELECT payload_json FROM catalog_records "
+            "WHERE record_type='EmbeddedObjectRecord'"
+        ).fetchone()[0]
+        object_record = json.loads(object_json)
+        assert object_record["target_part"] == "xl/embeddings/object.bin"
+        assert "raw_blob" not in object_record
+        assert connection.execute(
+            "SELECT count(*) FROM catalog_records WHERE record_type='DiagnosticRecord'"
+        ).fetchone()[0] >= 1

@@ -192,12 +192,18 @@ def read_xlsx_sheets(source, *, max_entries=100_000,
 
 def read_xlsx_objects(source, *, max_entries=100_000,
                       max_total_uncompressed=512 * 1024 * 1024,
-                      max_xml_size=16 * 1024 * 1024) -> tuple[XlsxObjectRecord, ...]:
+                      max_xml_size=16 * 1024 * 1024,
+                      max_object_size: int | None = None) -> tuple[XlsxObjectRecord, ...]:
     """Catalog object-bearing OPC relationships without parsing target payloads.
 
     Unknown relationship targets are retained as kind='unknown'. External
     targets are represented as references and are never fetched.
     """
+    if max_object_size is not None and (
+        not isinstance(max_object_size, int) or isinstance(max_object_size, bool)
+        or max_object_size < 1
+    ):
+        raise ValueError("max_object_size must be a positive integer or None")
     raw = _source_bytes(source)
     with zipfile.ZipFile(io.BytesIO(raw)) as package:
         infos, names = _validate_names(package, max_entries, max_total_uncompressed)
@@ -327,8 +333,14 @@ def read_xlsx_objects(source, *, max_entries=100_000,
                     status, error, size, digest = "missing_target", f"target part missing: {resolved}", None, None
                 else:
                     target_info = package.getinfo(resolved)
-                    status, error, size = "read", None, target_info.file_size
-                    digest = hashlib.sha256(package.read(target_info)).hexdigest()
+                    size = target_info.file_size
+                    if max_object_size is not None and size > max_object_size:
+                        status = "skipped_size_limit"
+                        error = f"object target exceeds max_object_size ({size} > {max_object_size})"
+                        digest = None
+                    else:
+                        status, error = "read", None
+                        digest = hashlib.sha256(package.read(target_info)).hexdigest()
                 records.append(XlsxObjectRecord(
                     object_id="opc-" + hashlib.sha256(
                         f"{source_part}\\0{rid}".encode("utf-8")
@@ -357,6 +369,7 @@ def read_xlsx_object_blobs(source, *, max_entries=100_000,
     raw = _source_bytes(source)
     objects = read_xlsx_objects(
         raw, max_entries=max_entries, max_total_uncompressed=max_total_uncompressed,
+        max_object_size=max_object_size,
     )
     blobs = []
     with zipfile.ZipFile(io.BytesIO(raw)) as package:

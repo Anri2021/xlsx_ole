@@ -69,3 +69,18 @@ def test_olecore_exposes_only_generic_ole_and_cfb_apis():
         capture_output=True, text=True, check=False,
     )
     assert completed.returncode == 0, completed.stderr
+
+
+def test_xlsxcontract_import_is_independent_of_database_and_ole_adapters():
+    completed = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import sys, xlsxcontract; "
+            "assert not any(name == 'duckdb' or name.startswith('duckdb.') for name in sys.modules); "
+            "assert not any(name == 'olecore' or name.startswith('olecore.') for name in sys.modules); "
+            "assert not any(name == 'xlsxduckdb' or name.startswith('xlsxduckdb.') for name in sys.modules)",
+        ],
+        capture_output=True, text=True, check=False,
+    )
+    assert completed.returncode == 0, completed.stderr
