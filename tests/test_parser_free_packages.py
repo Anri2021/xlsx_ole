@@ -50,3 +50,22 @@ def test_xlsx_to_duckdb_application_import_is_independent_of_olecore():
         check=False,
     )
     assert completed.returncode == 0, completed.stderr
+
+
+def test_olecore_exposes_only_generic_ole_and_cfb_apis():
+    completed = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import olecore; "
+            "assert hasattr(olecore, 'read_cfb_catalog'); "
+            "assert hasattr(olecore, 'parse_ole'); "
+            "assert not hasattr(olecore, 'parse_document'); "
+            "assert not hasattr(olecore, 'parse_msg'); "
+            "assert not hasattr(olecore, 'parse_msi'); "
+            "assert not hasattr(olecore, 'parse_vba'); "
+            "assert not hasattr(olecore, 'OleFormatRegistry')",
+        ],
+        capture_output=True, text=True, check=False,
+    )
+    assert completed.returncode == 0, completed.stderr

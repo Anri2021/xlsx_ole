@@ -1,4 +1,4 @@
-from olecore import parse_ole,detect_signature,group_by_cell
+from olecore import parse_ole, detect_signature
 from olecore.signatures import SignatureRegistry,SignatureSpec
 def test_unknown_bytes_are_preserved_without_guessing():
     raw=b"unknown object payload"

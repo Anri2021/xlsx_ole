@@ -73,7 +73,7 @@ def _workbook_with_ole(path, embedded_data=None):
 
 def test_xlsx_to_duckdb_keeps_typed_values_and_ole_list(tmp_path):
     duckdb = pytest.importorskip("duckdb")
-    from olecore.duckdb_export import convert_xlsx_to_duckdb
+    from xlsxduckdb import convert_xlsx_to_duckdb
 
     source = tmp_path / "input.xlsx"
     destination = tmp_path / "output.duckdb"
@@ -84,34 +84,23 @@ def test_xlsx_to_duckdb_keeps_typed_values_and_ole_list(tmp_path):
     assert report.placed_attachment_count == 1
     assert report.control_count == 0
     assert report.orphan_relationship_count == 0
-    assert report.stream_count == 0
-    assert report.storage_count == 0
-    assert report.decoded_format_count == 0
-    assert report.directory_entry_count == 0
-    assert report.sector_chain_anomaly_count == 0
-    assert report.sector_chain_overlap_anomaly_count == 0
-    assert report.sector_chain_overallocated_count == 0
-    assert report.sector_chain_orphan_allocated_fat_sector_count == 0
-    assert report.sector_chain_orphan_allocated_mini_sector_count == 0
-    assert report.allocation_anomaly_count == 0
-    assert report.directory_link_anomaly_count == 0
-    assert report.directory_tree_anomaly_count == 0
-    assert report.directory_record_validation_anomaly_count == 0
     connection = duckdb.connect(str(destination), read_only=True)
     try:
         row = connection.execute(
             'SELECT "Number", "Embedded".value, len("Embedded".ole), '
-            '"Embedded".ole[1].format_id, "Embedded".ole[1].raw_blob '
+            '"Embedded".ole[1].target_part, "Embedded".ole[1].object_kind '
             'FROM main."Data" WHERE "_excel_row" = 2'
         ).fetchone()
         assert row[0] == 7
         assert row[1] == "embedded here"
         assert row[2] == 1
-        assert row[3] is None
-        assert row[4] == b"%PDF-1.7 test attachment"
-        assert connection.execute(
-            "SELECT parse_status FROM _internal.attachments"
-        ).fetchone()[0] == "raw_preserved"
+        assert row[3] == "xl/embeddings/oleObject1.bin"
+        assert row[4] == "ole_object"
+        stored_object_blob = connection.execute(
+            "SELECT raw_blob FROM _internal.xlsx_package_parts "
+            "WHERE part_name = 'xl/embeddings/oleObject1.bin'"
+        ).fetchone()[0]
+        assert stored_object_blob == b"%PDF-1.7 test attachment"
         assert connection.execute(
             "SELECT object_kind, relationship_type, target_part, sha256, "
             "sheet_name, cell_reference, shape_id, program_id "
@@ -126,14 +115,11 @@ def test_xlsx_to_duckdb_keeps_typed_values_and_ole_list(tmp_path):
         assert connection.execute(
             "SELECT sheet_id, state FROM _internal.xlsx_sheets WHERE sheet_name='Data'"
         ).fetchone() == ("1", "visible")
-        assert connection.execute(
-            "SELECT count(*) FROM _internal.attachments"
-        ).fetchone()[0] == 1
         placement = connection.execute(
             "SELECT object_kind, shape_id, anchor_type, row_num, column_num "
-            "FROM _internal.attachments"
+            "FROM _internal.embedded_objects"
         ).fetchone()
-        assert placement == ("package", "1025", "anchor", 2, 3)
+        assert placement == ("ole_object", "1025", "anchor", 2, 3)
         assert connection.execute(
             "SELECT count(*) FROM information_schema.columns "
             "WHERE table_schema = '_internal' AND table_name = 'controls' "
@@ -147,20 +133,22 @@ def test_xlsx_to_duckdb_keeps_typed_values_and_ole_list(tmp_path):
             ).fetchall()
         }
         assert {
-            "attachments", "controls", "orphan_relationships", "nested_objects",
-            "ole_streams", "ole_storages", "ole_decoded_formats",
-            "ole_directory_entries", "ole_allocation_anomalies",
+            "source_workbook", "xlsx_package_parts", "xlsx_cells",
+            "xlsx_structures", "xlsx_relationships", "xlsx_sheets",
+            "embedded_objects", "controls", "orphan_relationships",
+            "conversion_diagnostics",
         }.issubset(internal_tables)
-        chain_columns = {
+        object_columns = {
             row[0] for row in connection.execute(
                 "SELECT column_name FROM information_schema.columns "
-                "WHERE table_schema = '_internal' AND table_name = 'ole_directory_entries'"
+                "WHERE table_schema = '_internal' AND table_name = 'embedded_objects'"
             ).fetchall()
         }
-        assert {"sector_chain_json", "sector_chain_file_offsets_json", "sector_chain_status"}.issubset(chain_columns)
-        assert "link_errors_json" in chain_columns
-        assert "validation_errors_json" in chain_columns
-        assert "sector_chain_overlap_errors_json" in chain_columns
+        assert {"target_part", "relationship_type", "content_type", "object_kind",
+                "row_num", "column_num", "anchor_type", "icon_part"}.issubset(object_columns)
+        assert "raw_blob" not in object_columns
+        assert not {"ole_streams", "ole_storages", "ole_decoded_formats",
+                    "ole_directory_entries", "ole_allocation_anomalies"}.intersection(internal_tables)
     finally:
         connection.close()
 
@@ -168,7 +156,7 @@ def test_xlsx_to_duckdb_keeps_typed_values_and_ole_list(tmp_path):
 
 def test_xlsx_to_duckdb_preserves_exact_source_workbook_bytes(tmp_path):
     duckdb = pytest.importorskip("duckdb")
-    from olecore.duckdb_export import convert_xlsx_to_duckdb
+    from xlsxduckdb import convert_xlsx_to_duckdb
 
     source = tmp_path / "source-preservation.xlsx"
     destination = tmp_path / "source-preservation.duckdb"
@@ -198,142 +186,10 @@ def test_xlsx_to_duckdb_preserves_exact_source_workbook_bytes(tmp_path):
 
 
 
-def _append_orphan_fat_sector(cfb_bytes):
-    import struct
-    import olefile
-
-    raw = bytearray(cfb_bytes)
-    major = struct.unpack_from("<H", raw, 26)[0]
-    sector_size = 512 if major == 3 else 4096
-    physical_sector_count = (len(raw) - sector_size) // sector_size
-    fat_sector_count = struct.unpack_from("<I", raw, 44)[0]
-    header_difat = struct.unpack_from("<109I", raw, 76)
-    fat_sector_ids = [
-        sector_id for sector_id in header_difat
-        if sector_id != 0xFFFFFFFF
-    ]
-
-    # Choose a new physical sector whose FAT slot already exists in the
-    # current FAT capacity. The sector is deliberately not linked from any
-    # Directory entry or system chain.
-    orphan_sector_id = physical_sector_count
-    fat_sector_index = orphan_sector_id // (sector_size // 4)
-    if fat_sector_index >= len(fat_sector_ids):
-        pytest.skip("fixture FAT does not have room for an extra orphan sector")
-    with olefile.OleFileIO(__import__("io").BytesIO(cfb_bytes)) as compound:
-        fat = compound.fat
-        if orphan_sector_id >= len(fat):
-            pytest.skip("fixture FAT does not cover next physical sector: major={}, sector_size={}, raw_bytes={}, physical_sectors={}, fat_entries={}, header_fat_sectors={}".format(major, sector_size, len(raw), physical_sector_count, len(fat), fat_sector_count))
-        prior_fat_value = int(fat[orphan_sector_id]) & 0xFFFFFFFF
-        if prior_fat_value != 0xFFFFFFFF:  # FREESECT
-            pytest.skip(
-                "next physical sector slot is not FREESECT (observed 0x{:08X})".format(
-                    prior_fat_value
-                )
-            )
-    raw.extend(bytes(sector_size))
-    fat_sector_id = fat_sector_ids[fat_sector_index]
-    fat_entry_offset = (
-        (fat_sector_id + 1) * sector_size
-        + (orphan_sector_id % (sector_size // 4)) * 4
-    )
-    # The slot was confirmed FREESECT before the append. Mark the newly
-    # present physical sector as an allocated, unowned one-sector chain.
-    struct.pack_into("<I", raw, fat_entry_offset, 0xFFFFFFFE)
-    return bytes(raw), orphan_sector_id
-
-
-def test_duckdb_export_persists_orphan_fat_allocation_anomaly(tmp_path):
-    pytest.importorskip("cfbpy")
-    pytest.importorskip("olefile")
-    duckdb = pytest.importorskip("duckdb")
-
-    from olecore import CfbpyCompoundFileBuilder, parse_ole
-    from olecore.duckdb_export import convert_xlsx_to_duckdb
-
-    clean = CfbpyCompoundFileBuilder().build({
-        ("Vendor", "Tiny"): b"tiny stream",
-        ("LargeStream",): b"L" * 5000,
-    })
-    embedded, orphan_sector_id = _append_orphan_fat_sector(clean)
-    parsed = parse_ole(embedded)
-    assert parsed.metadata["sector_chain_orphan_allocated_fat_sectors"] == [orphan_sector_id]
-
-    source = tmp_path / "orphan-sector.xlsx"
-    destination = tmp_path / "orphan-sector.duckdb"
-    _workbook_with_ole(source, embedded)
-    report = convert_xlsx_to_duckdb(source, destination, inspect_ole=True)
-
-    assert report.sector_chain_orphan_allocated_fat_sector_count == 1
-    assert report.sector_chain_orphan_allocated_mini_sector_count == 0
-    assert report.allocation_anomaly_count >= 1
-
-    connection = duckdb.connect(str(destination), read_only=True)
-    try:
-        rows = connection.execute(
-            "SELECT anomaly_code, chain_kind, sector_id "
-            "FROM _internal.ole_allocation_anomalies"
-        ).fetchall()
-        assert ("orphan_allocated_fat_sector", None, orphan_sector_id) in rows
-    finally:
-        connection.close()
-
-
-def test_xlsx_to_duckdb_persists_physical_cfb_directory_and_sector_chains(tmp_path):
-    pytest.importorskip("cfbpy")
-    pytest.importorskip("olefile")
-    duckdb = pytest.importorskip("duckdb")
-
-    from olecore import CfbpyCompoundFileBuilder, parse_ole
-    from olecore.duckdb_export import convert_xlsx_to_duckdb
-
-    embedded = CfbpyCompoundFileBuilder().build({
-        ("Vendor", "Tiny"): b"tiny stream",
-        ("LargeStream",): b"L" * 5000,
-    })
-    parsed_cfb = parse_ole(embedded)
-    assert parsed_cfb.metadata["directory_link_anomaly_count"] == 0, parsed_cfb.metadata["directory_link_anomalies"]
-    assert parsed_cfb.metadata["directory_tree_anomaly_count"] == 0, parsed_cfb.metadata["directory_tree_anomalies"]
-    source = tmp_path / "cfb-attachment.xlsx"
-    destination = tmp_path / "cfb-attachment.duckdb"
-    _workbook_with_ole(source, embedded)
-    report = convert_xlsx_to_duckdb(source, destination, inspect_ole=True)
-
-    assert report.attachment_count == 1
-    assert report.directory_entry_count >= 4
-    assert report.sector_chain_anomaly_count == 0
-    assert report.directory_link_anomaly_count == 0
-    assert report.directory_tree_anomaly_count == 0
-    assert report.directory_record_validation_anomaly_count == 0
-    assert report.sector_chain_overlap_anomaly_count == 0
-    assert report.sector_chain_overallocated_count == 0
-    assert report.sector_chain_overlap_anomaly_count == 0
-    assert report.sector_chain_orphan_allocated_fat_sector_count == 0
-    assert report.sector_chain_orphan_allocated_mini_sector_count == 0
-    assert report.allocation_anomaly_count == 0
-
-    connection = duckdb.connect(str(destination), read_only=True)
-    try:
-        rows = connection.execute(
-            "SELECT name, entry_type_name, directory_path, sector_chain_kind, "
-            "sector_chain_status, link_errors_json, validation_errors_json, "
-            "sector_chain_overlap_errors_json "
-            "FROM _internal.ole_directory_entries "
-            "ORDER BY directory_id"
-        ).fetchall()
-        assert any(row[1] == "root" for row in rows)
-        assert any(row[2] == "Vendor/Tiny" and row[4] == "complete" for row in rows)
-        assert any(row[3] == "fat" and row[4] == "complete" for row in rows)
-        assert all(row[5] == "[]" and row[6] == "[]" and row[7] == "[]" for row in rows)
-        assert connection.execute("SELECT count(*) FROM _internal.ole_allocation_anomalies").fetchone()[0] == 0
-    finally:
-        connection.close()
-
-
 def test_projection_uses_physical_extent_and_avoids_sheet_name_collision(tmp_path):
     duckdb = pytest.importorskip("duckdb")
     openpyxl = pytest.importorskip("openpyxl")
-    from olecore.duckdb_export import convert_xlsx_to_duckdb
+    from xlsxduckdb import convert_xlsx_to_duckdb
 
     source = tmp_path / "sheet-name.xlsx"
     destination = tmp_path / "sheet-name.duckdb"
@@ -385,7 +241,7 @@ def test_projection_uses_physical_extent_and_avoids_sheet_name_collision(tmp_pat
 def test_projection_limit_is_explicit_and_raw_cell_catalog_remains_complete(tmp_path):
     duckdb = pytest.importorskip("duckdb")
     openpyxl = pytest.importorskip("openpyxl")
-    from olecore.duckdb_export import convert_xlsx_to_duckdb
+    from xlsxduckdb import convert_xlsx_to_duckdb
 
     source = tmp_path / "bounded.xlsx"
     destination = tmp_path / "bounded.duckdb"

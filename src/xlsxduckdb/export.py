@@ -19,20 +19,6 @@ class ConversionReport:
     unplaced_attachment_count: int
     control_count: int = 0
     orphan_relationship_count: int = 0
-    nested_object_count: int = 0
-    stream_count: int = 0
-    storage_count: int = 0
-    decoded_format_count: int = 0
-    directory_entry_count: int = 0
-    sector_chain_anomaly_count: int = 0
-    directory_link_anomaly_count: int = 0
-    directory_tree_anomaly_count: int = 0
-    directory_record_validation_anomaly_count: int = 0
-    sector_chain_overlap_anomaly_count: int = 0
-    sector_chain_overallocated_count: int = 0
-    sector_chain_orphan_allocated_fat_sector_count: int = 0
-    sector_chain_orphan_allocated_mini_sector_count: int = 0
-    allocation_anomaly_count: int = 0
     source_size_bytes: int = 0
     source_sha256: str | None = None
     source_preserved: bool = True
@@ -49,14 +35,10 @@ class ConversionReport:
     max_projection_cells: int = 0
     cell_count: int = 0
     formula_cell_count: int = 0
-    ole_stream_read_count: int = 0
-    ole_stream_skipped_count: int = 0
     attachment_read_error_count: int = 0
     control_read_error_count: int = 0
-    parser_error_count: int = 0
     conversion_complete: bool = False
     incomplete_reasons: tuple[str, ...] = ()
-
 
 def _quote_identifier(value: str) -> str:
     return '"' + value.replace('"', '""') + '"'
@@ -146,9 +128,6 @@ def convert_xlsx_to_duckdb(
     destination,
     *,
     header_row: int | None = 1,
-    registry=None,
-    ansi_encoding: str | None = None,
-    include_stream_blobs: bool = True,
     max_entries: int = 100_000,
     max_total_uncompressed: int = 512 * 1024 * 1024,
     max_xml_size: int = 16 * 1024 * 1024,
@@ -156,14 +135,7 @@ def convert_xlsx_to_duckdb(
     max_part_size: int | None = None,
     max_structure_elements: int = 2_000_000,
     max_projection_cells: int = 5_000_000,
-    max_stream_bytes: int | None = None,
-    max_total_stream_bytes: int | None = None,
-    max_directory_entries: int | None = 100_000,
-    max_nesting_depth: int = 1,
-    max_nested_bytes: int = 32 * 1024 * 1024,
-    signature_registry=None,
     manifest=None,
-    attachments=None,
 ):
     """Convert a workbook to DuckDB while preserving raw OPC object bytes.
 
@@ -232,10 +204,8 @@ def convert_xlsx_to_duckdb(
         source_blob, max_entries=max_entries,
         max_total_uncompressed=max_total_uncompressed, max_xml_size=max_xml_size,
     )
-    if attachments is None:
-        attachments = [(obj, None) for obj in manifest.objects]
-    else:
-        attachments = list(attachments)
+    # These are OPC object placements; no payload parser is involved.
+    attachments = [(obj, None) for obj in manifest.objects]
     by_cell = {}
     by_sheet_column = {}
     physical_max_rows: dict[int, int] = {}
@@ -289,13 +259,10 @@ def convert_xlsx_to_duckdb(
     workbook = openpyxl.load_workbook(io.BytesIO(source_blob), data_only=False, read_only=True)
     connection = duckdb.connect(str(destination))
     placed_count = sum(1 for obj, _ in attachments if obj.cell_address is not None)
-    stream_read_count = 0
-    stream_skipped_count = 0
     attachment_read_error_count = sum(
         1 for obj, _ in attachments if obj.read_error and not obj.is_external
     )
     control_read_error_count = sum(1 for control in manifest.controls if control.read_error)
-    parser_error_count = 0
     try:
         connection.execute("CREATE SCHEMA IF NOT EXISTS _internal")
         # The raw workbook is the canonical lossless record. The sheet tables
@@ -404,21 +371,20 @@ def convert_xlsx_to_duckdb(
                 object_kind VARCHAR, sheet_name VARCHAR, cell_reference VARCHAR,
                 shape_id VARCHAR, program_id VARCHAR, is_external BOOLEAN,
                 external_target VARCHAR, size_bytes BIGINT, sha256 VARCHAR,
-                read_status VARCHAR, read_error VARCHAR
+                read_status VARCHAR, read_error VARCHAR, row_num INTEGER,
+                column_num INTEGER, anchor_type VARCHAR, row_offset BIGINT,
+                column_offset BIGINT, end_row INTEGER, end_column INTEGER,
+                end_row_offset BIGINT, end_column_offset BIGINT, icon_part VARCHAR
             )"""
         )
-        sheet_parts_by_index = {
-            sheet.index: sheet.part_name for sheet in manifest.sheets
-        }
+        sheet_parts_by_index = {sheet.index: sheet.part_name for sheet in manifest.sheets}
         manifest_objects_by_relationship = {}
         for obj in manifest.objects:
             source_part = sheet_parts_by_index.get(obj.sheet_index)
             if source_part and obj.relationship_id:
                 manifest_objects_by_relationship[(source_part, obj.relationship_id)] = obj
         for item in embedded_object_records:
-            placement = manifest_objects_by_relationship.get(
-                (item.source_part, item.relationship_id)
-            )
+            placement = manifest_objects_by_relationship.get((item.source_part, item.relationship_id))
             cell_reference = item.cell_reference
             shape_id = item.shape_id
             program_id = item.program_id
@@ -433,13 +399,23 @@ def convert_xlsx_to_duckdb(
                         f"{placement.row}"
                     )
             connection.execute(
-                "INSERT INTO _internal.embedded_objects VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "INSERT INTO _internal.embedded_objects VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 [item.object_id, item.source_part, item.relationship_id,
                  item.relationship_type, item.target_part, item.content_type,
                  item.object_kind, sheet_name, cell_reference,
                  shape_id, program_id, item.is_external,
                  item.external_target, item.size_bytes, item.sha256,
-                 item.read_status, item.read_error],
+                 item.read_status, item.read_error,
+                 placement.row if placement is not None else None,
+                 placement.column if placement is not None else None,
+                 placement.anchor_type if placement is not None else None,
+                 placement.row_offset if placement is not None else None,
+                 placement.column_offset if placement is not None else None,
+                 placement.end_row if placement is not None else None,
+                 placement.end_column if placement is not None else None,
+                 placement.end_row_offset if placement is not None else None,
+                 placement.end_column_offset if placement is not None else None,
+                 placement.icon_part if placement is not None else None],
             )
         connection.execute(
             """CREATE TABLE _internal.controls(
@@ -479,219 +455,6 @@ def convert_xlsx_to_duckdb(
                     relation.get("target"), relation.get("is_external"),
                 ],
             )
-        connection.execute(
-            """CREATE TABLE _internal.ole_directory_entries(
-                id BIGINT, attachment_id BIGINT, directory_id BIGINT, directory_path VARCHAR,
-                name VARCHAR, raw_name BLOB, name_length INTEGER, entry_type INTEGER,
-                entry_type_name VARCHAR, color INTEGER, color_name VARCHAR,
-                left_sibling_id BIGINT, right_sibling_id BIGINT, child_id BIGINT,
-                clsid VARCHAR, state_bits BIGINT, created_filetime UBIGINT,
-                modified_filetime UBIGINT, start_sector UBIGINT, stream_size UBIGINT,
-                stream_size_low UBIGINT, stream_size_high UBIGINT,
-                is_referenced BOOLEAN, parse_error VARCHAR, link_errors_json VARCHAR, validation_errors_json VARCHAR,
-                sector_chain_overlap_errors_json VARCHAR, is_mini_stream BOOLEAN, sector_chain_kind VARCHAR,
-                sector_chain_json VARCHAR, sector_chain_expected_count BIGINT,
-                sector_chain_file_offsets_json VARCHAR, sector_chain_status VARCHAR,
-                sector_chain_mapping_status VARCHAR
-            )"""
-        )
-        connection.execute(
-            """CREATE TABLE _internal.ole_allocation_anomalies(
-                id BIGINT, attachment_id BIGINT, anomaly_code VARCHAR,
-                chain_kind VARCHAR, sector_id BIGINT, directory_id BIGINT,
-                details_json VARCHAR
-            )"""
-        )
-        connection.execute(
-            """CREATE TABLE _internal.ole_streams(
-                id BIGINT, attachment_id BIGINT, directory_id BIGINT, stream_path VARCHAR,
-                size_bytes BIGINT, clsid VARCHAR, created TIMESTAMP, modified TIMESTAMP,
-                sha256 VARCHAR, read_status VARCHAR, parse_error VARCHAR, stream_blob BLOB
-            )"""
-        )
-        connection.execute(
-            """CREATE TABLE _internal.ole_storages(
-                id BIGINT, attachment_id BIGINT, directory_id BIGINT, storage_path VARCHAR,
-                clsid VARCHAR, created TIMESTAMP, modified TIMESTAMP
-            )"""
-        )
-        connection.execute(
-            """CREATE TABLE _internal.ole_decoded_formats(
-                id BIGINT, attachment_id BIGINT, format_id VARCHAR, decoder_id VARCHAR,
-                status VARCHAR, priority INTEGER, name VARCHAR, text VARCHAR,
-                source_streams_json VARCHAR, fields_json VARCHAR, payload_blob BLOB
-            )"""
-        )
-        connection.execute(
-            """CREATE TABLE _internal.nested_objects(
-                id BIGINT, parent_attachment_id BIGINT, object_id VARCHAR,
-                parent_object_id VARCHAR, storage_path VARCHAR, nesting_level INTEGER,
-                object_kind VARCHAR, clsid VARCHAR, name VARCHAR, text VARCHAR,
-                format_id VARCHAR, parse_status VARCHAR, raw_blob BLOB, payload_blob BLOB,
-                source_moniker_kind VARCHAR, source_moniker_hint VARCHAR,
-                decoder_id VARCHAR, source_streams_json VARCHAR, fields_json VARCHAR
-            )"""
-        )
-        nested_object_count = 0
-        stream_count = 0
-        storage_count = 0
-        decoded_format_count = 0
-        directory_entry_count = 0
-        sector_chain_anomaly_count = 0
-        directory_link_anomaly_count = 0
-        directory_tree_anomaly_count = 0
-        directory_record_validation_anomaly_count = 0
-        sector_chain_overlap_anomaly_count = 0
-        sector_chain_overallocated_count = 0
-        sector_chain_orphan_allocated_fat_sector_count = 0
-        sector_chain_orphan_allocated_mini_sector_count = 0
-        allocation_anomaly_count = 0
-        allocation_anomaly_insert = "INSERT INTO _internal.ole_allocation_anomalies VALUES (?,?,?,?,?,?,?)"
-        directory_insert = "INSERT INTO _internal.ole_directory_entries VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
-        stream_insert = "INSERT INTO _internal.ole_streams VALUES (?,?,?,?,?,?,?,?,?,?,?,?)"
-        storage_insert = "INSERT INTO _internal.ole_storages VALUES (?,?,?,?,?,?,?)"
-        decoded_insert = "INSERT INTO _internal.ole_decoded_formats VALUES (?,?,?,?,?,?,?,?,?,?,?)"
-        nested_insert = "INSERT INTO _internal.nested_objects VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
-        def store_nested(items, attachment_id):
-            nonlocal nested_object_count
-            for nested in items:
-                nested_object_count += 1
-                decoded_moniker = (nested.source_moniker or {}).get("decoded", {})
-                connection.execute(
-                    nested_insert,
-                    [
-                        nested_object_count, attachment_id, nested.object_id,
-                        nested.parent_object_id, "/".join(nested.storage_path),
-                        nested.nesting_level, nested.object_kind, nested.clsid,
-                        nested.name, nested.text, nested.format_id, nested.status,
-                        nested.raw_blob, nested.payload_blob,
-                        decoded_moniker.get("kind"), decoded_moniker.get("display_hint"),
-                        nested.fields.get("decoder_id"),
-                        json.dumps(nested.fields.get("source_streams", []), ensure_ascii=False, default=str),
-                        json.dumps(nested.fields, ensure_ascii=False, sort_keys=True, default=str),
-                    ],
-                )
-                store_nested(nested.nested_objects, attachment_id)
-
-        for attachment_id, (_, parsed) in enumerate(attachments, 1):
-            if parsed is None:
-                continue
-            for entry in parsed.directory_entries:
-                directory_entry_count += 1
-                
-                connection.execute(
-                    directory_insert,
-                    [
-                        directory_entry_count, attachment_id, entry.directory_id,
-                        "/".join(entry.path) if entry.path is not None else None,
-                        entry.name, entry.raw_name, entry.name_length, entry.entry_type,
-                        entry.entry_type_name, entry.color, entry.color_name,
-                        entry.left_sibling_id, entry.right_sibling_id, entry.child_id,
-                        entry.clsid, entry.state_bits, entry.created_filetime,
-                        entry.modified_filetime, entry.start_sector, entry.stream_size,
-                        entry.stream_size_low, entry.stream_size_high,
-                        entry.is_referenced, entry.parse_error,
-                        json.dumps(entry.link_errors), json.dumps(entry.validation_errors),
-                        json.dumps(entry.sector_chain_overlap_errors), entry.is_mini_stream, entry.sector_chain_kind,
-                        json.dumps(entry.sector_chain), entry.sector_chain_expected_count,
-                        json.dumps(entry.sector_chain_file_offsets), entry.sector_chain_status,
-                        entry.sector_chain_mapping_status,
-                    ],
-                )
-            sector_chain_anomaly_count += int(parsed.metadata.get("sector_chain_anomaly_count", 0))
-            sector_chain_overlap_anomaly_count += int(parsed.metadata.get("sector_chain_overlap_anomaly_count", 0))
-            sector_chain_overallocated_count += int(parsed.metadata.get("sector_chain_overallocated_count", 0))
-            sector_chain_orphan_allocated_fat_sector_count += int(
-                parsed.metadata.get("sector_chain_orphan_allocated_fat_sector_count", 0)
-            )
-            sector_chain_orphan_allocated_mini_sector_count += int(
-                parsed.metadata.get("sector_chain_orphan_allocated_mini_sector_count", 0)
-            )
-            for anomaly in parsed.metadata.get("sector_chain_ownership_anomalies", ()):
-                allocation_anomaly_count += 1
-                connection.execute(
-                    allocation_anomaly_insert,
-                    [
-                        allocation_anomaly_count, attachment_id,
-                        anomaly.get("code"), anomaly.get("chain_kind"),
-                        anomaly.get("sector_id"), anomaly.get("directory_id"),
-                        json.dumps(anomaly, ensure_ascii=False, sort_keys=True, default=str),
-                    ],
-                )
-            directory_link_anomaly_count += int(parsed.metadata.get("directory_link_anomaly_count", 0))
-            directory_tree_anomaly_count += int(parsed.metadata.get("directory_tree_anomaly_count", 0))
-            directory_record_validation_anomaly_count += int(parsed.metadata.get("directory_record_validation_anomaly_count", 0))
-            parser_error_count += len(parsed.errors)
-            for stream in parsed.streams:
-                stream_count += 1
-                if stream.read_status == "read" and stream.blob is not None:
-                    stream_read_count += 1
-                else:
-                    stream_skipped_count += 1
-                connection.execute(
-                    stream_insert,
-                    [
-                        stream_count, attachment_id, stream.directory_id, "/".join(stream.path),
-                        stream.size, stream.clsid, stream.created, stream.modified,
-                        stream.sha256, stream.read_status, stream.parse_error, stream.blob,
-                    ],
-                )
-            for storage in parsed.storages:
-                storage_count += 1
-                connection.execute(
-                    storage_insert,
-                    [
-                        storage_count, attachment_id, storage.directory_id, "/".join(storage.path),
-                        storage.clsid, storage.created, storage.modified,
-                    ],
-                )
-            for item in parsed.decoded_formats:
-                decoded_format_count += 1
-                connection.execute(
-                    decoded_insert,
-                    [
-                        decoded_format_count, attachment_id, item.format_id, item.decoder_id,
-                        item.status, item.priority, item.name, item.text,
-                        json.dumps(item.source_streams, ensure_ascii=False, default=str),
-                        json.dumps(item.fields, ensure_ascii=False, sort_keys=True, default=str),
-                        item.payload,
-                    ],
-                )
-            # Include first-level objects plus descendants; streams remain
-            # independently available in _internal.ole_streams.
-            store_nested(parsed.objects, attachment_id)
-        connection.execute(
-            """CREATE TABLE _internal.attachments(
-                id BIGINT, ordinal BIGINT, sheet_name VARCHAR,
-                row_num INTEGER, column_num INTEGER, type VARCHAR,
-                name VARCHAR, text VARCHAR, program_id VARCHAR,
-                relationship_type VARCHAR, external_target VARCHAR,
-                is_external BOOLEAN, icon BLOB, raw_blob BLOB,
-                payload_blob BLOB, format_id VARCHAR, parse_status VARCHAR,
-                read_error VARCHAR, object_kind VARCHAR, shape_id VARCHAR,
-                anchor_type VARCHAR, row_offset BIGINT, column_offset BIGINT,
-                end_row INTEGER, end_column INTEGER,
-                end_row_offset BIGINT, end_column_offset BIGINT
-            )"""
-        )
-        insert_attachment = """INSERT INTO _internal.attachments
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"""
-        for attachment_id, (obj, parsed) in enumerate(attachments, 1):
-            mapped = map_attachment(obj, parsed, attachment_id)
-            connection.execute(
-                insert_attachment,
-                [
-                    mapped.id, obj.ordinal, mapped.sheet_name, mapped.row, mapped.column,
-                    mapped.type, mapped.name, mapped.text, mapped.program_id,
-                    mapped.relationship_type, mapped.external_target, mapped.is_external,
-                    mapped.icon, mapped.blob, mapped.payload_blob, mapped.format,
-                    mapped.parse_status, mapped.read_error,
-                    mapped.object_kind, mapped.shape_id, mapped.anchor_type,
-                    mapped.row_offset, mapped.column_offset, mapped.end_row,
-                    mapped.end_column, mapped.end_row_offset, mapped.end_column_offset,
-                ],
-            )
-
         projection_remaining = max_projection_cells
         projection_cell_count = 0
         projection_row_count = 0
@@ -746,10 +509,12 @@ def convert_xlsx_to_duckdb(
             qualified_table_name = f"_internal.{_quote_identifier(table_name)}"
             definitions = ['"_excel_row" INTEGER']
             nested_object_type = (
-                "STRUCT(id BIGINT, type VARCHAR, name VARCHAR, text VARCHAR, "
-                "program_id VARCHAR, icon BLOB, raw_blob BLOB, payload_blob BLOB, "
-                "format_id VARCHAR, parse_status VARCHAR, relationship_type VARCHAR, "
-                "external_target VARCHAR, is_external BOOLEAN)"
+                "STRUCT(id BIGINT, type VARCHAR, relationship_type VARCHAR, "
+                "target_part VARCHAR, icon_part VARCHAR, program_id VARCHAR, "
+                "external_target VARCHAR, is_external BOOLEAN, object_kind VARCHAR, "
+                "shape_id VARCHAR, anchor_type VARCHAR, row_offset BIGINT, "
+                "column_offset BIGINT, end_row INTEGER, end_column INTEGER, "
+                "end_row_offset BIGINT, end_column_offset BIGINT, read_error VARCHAR)"
             )
             for column_index, name in enumerate(names, 1):
                 sql_type = inferred[column_index - 1][0]
@@ -779,24 +544,29 @@ def convert_xlsx_to_duckdb(
                     sql_type, converter = inferred[column_index - 1]
                     if by_sheet_column.get((worksheet.title, column_index)):
                         items = []
-                        for obj, parsed in by_cell.get(
+                        for obj, _parsed in by_cell.get(
                             (worksheet.title, excel_row, column_index), []
                         ):
-                            mapped = map_attachment(obj, parsed, attachment_ids[id(obj)])
+                            mapped = map_attachment(obj, attachment_ids[id(obj)])
                             items.append({
                                 "id": mapped.id,
                                 "type": mapped.type,
-                                "name": mapped.name,
-                                "text": mapped.text,
-                                "program_id": mapped.program_id,
-                                "icon": mapped.icon,
-                                "raw_blob": mapped.blob,
-                                "payload_blob": mapped.payload_blob,
-                                "format_id": mapped.format,
-                                "parse_status": mapped.parse_status,
                                 "relationship_type": mapped.relationship_type,
+                                "target_part": mapped.target_part,
+                                "icon_part": mapped.icon_part,
+                                "program_id": mapped.program_id,
                                 "external_target": mapped.external_target,
                                 "is_external": mapped.is_external,
+                                "object_kind": mapped.object_kind,
+                                "shape_id": mapped.shape_id,
+                                "anchor_type": mapped.anchor_type,
+                                "row_offset": mapped.row_offset,
+                                "column_offset": mapped.column_offset,
+                                "end_row": mapped.end_row,
+                                "end_column": mapped.end_column,
+                                "end_row_offset": mapped.end_row_offset,
+                                "end_column_offset": mapped.end_column_offset,
+                                "read_error": mapped.read_error,
                             })
                         output.append({
                             "value": converter(value) if value is not None else None,
@@ -844,19 +614,6 @@ def convert_xlsx_to_duckdb(
             incomplete_reasons.append("one_or_more_attachments_have_read_errors")
         if control_read_error_count:
             incomplete_reasons.append("one_or_more_controls_have_read_errors")
-        if parser_error_count:
-            incomplete_reasons.append("one_or_more_format_parsers_reported_errors")
-        if stream_skipped_count:
-            incomplete_reasons.append("one_or_more_ole_streams_not_materialized")
-        if any(
-            parsed is not None and (
-                parsed.metadata.get("directory_entry_catalog_truncated")
-                or parsed.metadata.get("stream_catalog_complete") is False
-                or parsed.metadata.get("stream_content_complete") is False
-            )
-            for _, parsed in attachments
-        ):
-            incomplete_reasons.append("one_or_more_cfb_catalogs_are_incomplete")
         conversion_complete = not incomplete_reasons
         connection.execute(
             """CREATE TABLE _internal.conversion_diagnostics(
@@ -885,10 +642,6 @@ def convert_xlsx_to_duckdb(
             "attachment_count": str(len(attachments)),
             "attachment_read_error_count": str(attachment_read_error_count),
             "control_read_error_count": str(control_read_error_count),
-            "ole_stream_count": str(stream_count),
-            "ole_stream_read_count": str(stream_read_count),
-            "ole_stream_skipped_count": str(stream_skipped_count),
-            "parser_error_count": str(parser_error_count),
         }
         connection.executemany(
             "INSERT INTO _internal.conversion_diagnostics VALUES (?,?)",
@@ -903,20 +656,6 @@ def convert_xlsx_to_duckdb(
             unplaced_attachment_count=len(attachments) - placed_count,
             control_count=len(manifest.controls),
             orphan_relationship_count=len(manifest.orphan_relationships),
-            nested_object_count=nested_object_count,
-            stream_count=stream_count,
-            storage_count=storage_count,
-            decoded_format_count=decoded_format_count,
-            directory_entry_count=directory_entry_count,
-            sector_chain_anomaly_count=sector_chain_anomaly_count,
-            directory_link_anomaly_count=directory_link_anomaly_count,
-            directory_tree_anomaly_count=directory_tree_anomaly_count,
-            directory_record_validation_anomaly_count=directory_record_validation_anomaly_count,
-            sector_chain_overlap_anomaly_count=sector_chain_overlap_anomaly_count,
-            sector_chain_overallocated_count=sector_chain_overallocated_count,
-            sector_chain_orphan_allocated_fat_sector_count=sector_chain_orphan_allocated_fat_sector_count,
-            sector_chain_orphan_allocated_mini_sector_count=sector_chain_orphan_allocated_mini_sector_count,
-            allocation_anomaly_count=allocation_anomaly_count,
             source_size_bytes=len(source_blob),
             source_sha256=source_sha256,
             source_preserved=True,
@@ -933,11 +672,8 @@ def convert_xlsx_to_duckdb(
             max_projection_cells=max_projection_cells,
             cell_count=len(cell_records),
             formula_cell_count=sum(1 for cell in cell_records if cell.has_formula),
-            ole_stream_read_count=stream_read_count,
-            ole_stream_skipped_count=stream_skipped_count,
             attachment_read_error_count=attachment_read_error_count,
             control_read_error_count=control_read_error_count,
-            parser_error_count=parser_error_count,
             conversion_complete=conversion_complete,
             incomplete_reasons=tuple(incomplete_reasons),
         )

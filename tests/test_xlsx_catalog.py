@@ -7,7 +7,7 @@ from pathlib import Path
 
 import openpyxl
 
-from olecore import read_xlsx_cells, read_xlsx_package_parts
+from xlsxopc import read_xlsx_cells, read_xlsx_package_parts, read_xlsx_structures, read_xlsx_relationships
 
 
 def _workbook(path: Path):
@@ -85,7 +85,7 @@ def test_sheet_structure_catalog_keeps_merges_hyperlinks_and_row_column_properti
     sheet["D1"].comment = Comment("VML comment text", "olecore-test")
     workbook.save(path)
 
-    from olecore import read_xlsx_structures
+    from xlsxopc import read_xlsx_structures
 
     records = read_xlsx_structures(path)
     by_name = {}
@@ -104,7 +104,7 @@ def test_sheet_structure_catalog_keeps_merges_hyperlinks_and_row_column_properti
 
 
 def test_opc_relationship_catalog_preserves_source_and_external_targets(tmp_path):
-    from olecore import read_xlsx_relationships
+    from xlsxopc import read_xlsx_relationships
 
     path = tmp_path / "relationships.xlsx"
     workbook = openpyxl.Workbook()
@@ -130,7 +130,7 @@ def test_opc_relationship_catalog_preserves_source_and_external_targets(tmp_path
 
 
 def test_opc_relationship_catalog_reports_missing_duplicate_and_invalid_targets(tmp_path):
-    from olecore import read_xlsx_relationships
+    from xlsxopc import read_xlsx_relationships
 
     path = tmp_path / "broken-relationships.xlsx"
     workbook = openpyxl.Workbook()
@@ -176,7 +176,7 @@ def test_opc_relationship_catalog_reports_missing_duplicate_and_invalid_targets(
 
 def test_cell_reference_parser_rejects_malformed_or_out_of_grid_coordinates():
     import pytest
-    from olecore.xlsx_catalog import XlsxCatalogError, _cell_coordinates
+    from xlsxopc.package_catalog import XlsxCatalogError, _cell_coordinates
 
     assert _cell_coordinates("XFD1048576") == (1_048_576, 16_384)
     for reference in ("A0", "A1048577", "XFE1", "A1B2", "A-1", "Å1"):
@@ -186,7 +186,7 @@ def test_cell_reference_parser_rejects_malformed_or_out_of_grid_coordinates():
 
 def test_structure_catalog_rejects_boolean_resource_limits(tmp_path):
     import pytest
-    from olecore import read_xlsx_structures
+    from xlsxopc import read_xlsx_structures
 
     path = tmp_path / "structure-limits.xlsx"
     _workbook(path)

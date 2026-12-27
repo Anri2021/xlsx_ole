@@ -35,11 +35,9 @@ _TOKEN_RE = re.compile(r"^OLE_[0-9]{4,}$")
 _CSV_FIELDS = [
     "id", "link_id", "unique_prefix", "subfolder", "rel_path",
     "sheet_idx", "sheet_name", "r", "c", "row_off", "col_off", "ord",
-    "file_name_text", "file_name_emf", "display_name", "ext",
-    "declared_ext", "magic_ext", "format_id", "extractor",
-    "payload_status", "parser_status", "prog_id", "relationship_type",
-    "source_entry", "icon_entry", "external_target", "is_external",
-    "data_size", "data_sha256", "raw_size", "raw_sha256", "read_error",
+    "display_name", "ext", "prog_id", "relationship_type", "target_part",
+    "icon_part", "external_target", "is_external", "data_size",
+    "data_sha256", "read_status", "read_error",
 ]
 
 
@@ -720,100 +718,52 @@ def _resolve_output_path(output_dir: Path, relative_path: str) -> Path:
 
 
 def _raw_attachment_payload(obj):
-    """Expose only the original OPC target bytes; never inspect embedded formats."""
+    """Expose the exact original OPC target bytes without format inspection."""
     if obj.is_external:
-        return SimpleNamespace(
-            data=None, display_name=None, format_id=None, extension=".url",
-            extractor="external_relationship", status="external_reference",
-            source_stream_path=None, emf_name=None, text_name=None,
-            declared_extension=None, magic_extension=None,
-        )
+        return SimpleNamespace(data=None, display_name=None, extension=".url", read_status="external_reference")
     raw = obj.raw_blob if isinstance(obj.raw_blob, (bytes, bytearray, memoryview)) else None
     part_name = str(obj.embedding_part or "")
     suffix = PurePosixPath(part_name).suffix.lower()
-    if not (1 <= len(suffix) <= 16 and suffix[1:].isalnum()):
-        suffix = ".bin"
-    return SimpleNamespace(
-        data=bytes(raw) if raw is not None else None,
-        display_name=PurePosixPath(part_name).name or None,
-        format_id=None, extension=suffix, extractor="raw_opc_part",
-        status="raw_preserved" if raw is not None else "missing_embedding",
-        source_stream_path=None, emf_name=None, text_name=None,
-        declared_extension=suffix if raw is not None else None,
-        magic_extension=None,
-    )
-
+    if not (1 <= len(suffix) <= 16 and suffix[1:].isalnum()): suffix = ".bin"
+    return SimpleNamespace(data=bytes(raw) if raw is not None else None, display_name=PurePosixPath(part_name).name or None, extension=suffix, read_status="raw_preserved" if raw is not None else "missing_target_part")
 
 def _build_records(output_dir: Path, manifest, attachments):
-    records = []
-    grouped = defaultdict(int)
-    exported = 0
-    external = 0
-    unplaced = 0
-    for aid, (obj, parsed) in enumerate(attachments, 1):
+    records, exported, external, unplaced = [], 0, 0, 0
+    for aid, (obj, _unused) in enumerate(attachments, 1):
         selected = _raw_attachment_payload(obj)
         extension = _safe_extension(selected.extension)
         link_id = f"OLE_{aid:04d}"
         if obj.row is None or obj.column is None:
             unplaced += 1
-            subfolder = f"attachments/unplaced"
+            subfolder = "attachments/unplaced"
         else:
             subfolder = f"attachments/s{obj.sheet_index:02d}/r{obj.row:04d}/c{obj.column:02d}"
-        grouped[(obj.sheet_index, obj.row, obj.column)] += 1
         rel_path = f"{subfolder}/{aid:04d}{extension}" if selected.data is not None else ""
         if selected.data is not None:
             disk_path = _resolve_output_path(output_dir, rel_path)
             disk_path.parent.mkdir(parents=True, exist_ok=True)
-            # Re-resolve after mkdir in case a pre-existing symlink was in
-            # the path hierarchy.
             disk_path = _resolve_output_path(output_dir, rel_path)
             disk_path.write_bytes(selected.data)
             exported += 1
-        if obj.is_external:
-            external += 1
-        raw_blob = obj.raw_blob or b""
+        if obj.is_external: external += 1
         data = selected.data or b""
-        record = {
-            "id": aid,
-            "link_id": link_id,
+        records.append({
+            "id": aid, "link_id": link_id,
             "unique_prefix": f"s{obj.sheet_index:02d}_r{(obj.row or 0):04d}_c{(obj.column or 0):02d}_{aid:04d}",
-            "subfolder": subfolder,
-            "rel_path": rel_path,
-            "sheet_idx": obj.sheet_index,
-            "sheet_name": obj.sheet_name,
-            "r": obj.row or "",
-            "c": obj.column or "",
-            "row_off": obj.row_offset,
-            "col_off": obj.column_offset,
-            "ord": obj.ordinal,
-            "file_name_text": selected.text_name or "",
-            "file_name_emf": selected.emf_name or "",
-            "display_name": selected.display_name or f"{aid:04d}{extension}",
-            "ext": extension,
-            "declared_ext": selected.declared_extension or "",
-            "magic_ext": selected.magic_extension or "",
-            "format_id": selected.format_id or "",
-            "extractor": selected.extractor,
-            "payload_status": selected.status,
-            "parser_status": getattr(parsed, "status", "not_parsed") if parsed is not None else "not_parsed",
-            "prog_id": obj.program_id or "",
-            "relationship_type": obj.relationship_type or "",
-            "source_entry": obj.embedding_part or "",
-            "icon_entry": obj.icon_part or "",
-            "external_target": obj.external_target or "",
-            "is_external": bool(obj.is_external),
+            "subfolder": subfolder, "rel_path": rel_path,
+            "sheet_idx": obj.sheet_index, "sheet_name": obj.sheet_name,
+            "r": obj.row or "", "c": obj.column or "",
+            "row_off": obj.row_offset, "col_off": obj.column_offset, "ord": obj.ordinal,
+            "display_name": selected.display_name or f"{aid:04d}{extension}", "ext": extension,
+            "prog_id": obj.program_id or "", "relationship_type": obj.relationship_type or "",
+            "target_part": obj.embedding_part or "", "icon_part": obj.icon_part or "",
+            "external_target": obj.external_target or "", "is_external": bool(obj.is_external),
             "data_size": len(data) if selected.data is not None else 0,
             "data_sha256": hashlib.sha256(data).hexdigest() if selected.data is not None else "",
-            "raw_size": len(raw_blob),
-            "raw_sha256": hashlib.sha256(raw_blob).hexdigest() if raw_blob else "",
-            "read_error": obj.read_error or "",
+            "read_status": selected.read_status, "read_error": obj.read_error or "",
             "_data": selected.data,
-            "_raw": raw_blob,
-            "_source_stream_path": "/".join(selected.source_stream_path or ()),
-        }
-        records.append(record)
+        })
     return records, exported, external, unplaced
-
 
 def _write_csv(path: Path, records: list[dict[str, Any]]) -> None:
     """Write the CSV atomically so interrupted runs do not leave a partial map."""
@@ -848,13 +798,10 @@ def _append_application_tables(db_path: Path, records: list[dict[str, Any]], man
                 id BIGINT PRIMARY KEY, link_id VARCHAR UNIQUE, unique_prefix VARCHAR,
                 subfolder VARCHAR, rel_path VARCHAR, sheet_idx INTEGER, sheet_name VARCHAR,
                 row_num INTEGER, column_num INTEGER, row_offset BIGINT, column_offset BIGINT,
-                ordinal INTEGER, file_name_text VARCHAR, file_name_emf VARCHAR,
-                display_name VARCHAR, extension VARCHAR, declared_ext VARCHAR, magic_ext VARCHAR,
-                format_id VARCHAR, extractor VARCHAR, payload_status VARCHAR, parser_status VARCHAR,
-                program_id VARCHAR, relationship_type VARCHAR, source_entry VARCHAR, icon_entry VARCHAR,
+                ordinal INTEGER, display_name VARCHAR, extension VARCHAR, program_id VARCHAR,
+                relationship_type VARCHAR, target_part VARCHAR, icon_part VARCHAR,
                 external_target VARCHAR, is_external BOOLEAN, data_size UBIGINT,
-                data_sha256 VARCHAR, raw_size UBIGINT, raw_sha256 VARCHAR, read_error VARCHAR,
-                source_stream_path VARCHAR, data_blob BLOB, raw_blob BLOB
+                data_sha256 VARCHAR, read_status VARCHAR, read_error VARCHAR
             )"""
         )
         connection.execute(
@@ -863,45 +810,32 @@ def _append_application_tables(db_path: Path, records: list[dict[str, Any]], man
                 ordinal INTEGER, link_id VARCHAR
             )"""
         )
-        rows = []
-        links = []
+        rows, links = [], []
         for record in records:
             rows.append([
-                record["id"], record["link_id"], record["unique_prefix"], record["subfolder"],
-                record["rel_path"], record["sheet_idx"], record["sheet_name"],
-                record["r"] or None, record["c"] or None, record["row_off"], record["col_off"],
-                record["ord"], record["file_name_text"] or None, record["file_name_emf"] or None,
-                record["display_name"], record["ext"], record["declared_ext"] or None,
-                record["magic_ext"] or None, record["format_id"] or None, record["extractor"],
-                record["payload_status"], record["parser_status"], record["prog_id"] or None,
-                record["relationship_type"] or None, record["source_entry"] or None,
-                record["icon_entry"] or None, record["external_target"] or None,
+                record["id"], record["link_id"], record["unique_prefix"],
+                record["subfolder"], record["rel_path"], record["sheet_idx"],
+                record["sheet_name"], record["r"] or None, record["c"] or None,
+                record["row_off"], record["col_off"], record["ord"],
+                record["display_name"], record["ext"], record["prog_id"] or None,
+                record["relationship_type"] or None, record["target_part"] or None,
+                record["icon_part"] or None, record["external_target"] or None,
                 record["is_external"], record["data_size"], record["data_sha256"] or None,
-                record["raw_size"], record["raw_sha256"] or None, record["read_error"] or None,
-                record["_source_stream_path"] or None, record["_data"], record["_raw"],
+                record["read_status"], record["read_error"] or None,
             ])
             if record["r"] and record["c"]:
-                links.append([
-                    record["sheet_idx"], record["sheet_name"], record["r"], record["c"],
-                    record["ord"], record["link_id"],
-                ])
+                links.append([record["sheet_idx"], record["sheet_name"], record["r"], record["c"], record["ord"], record["link_id"]])
         if rows:
-            connection.executemany(
-                "INSERT INTO _internal.ole_map VALUES (" + ",".join(["?"] * 36) + ")",
-                rows,
-            )
+            connection.executemany("INSERT INTO _internal.ole_map VALUES (" + ",".join(["?"] * 24) + ")", rows)
         if links:
-            connection.executemany(
-                "INSERT INTO _internal.cell_links VALUES (?,?,?,?,?,?)",
-                links,
-            )
+            connection.executemany("INSERT INTO _internal.cell_links VALUES (?,?,?,?,?,?)", links)
         connection.execute(
             """CREATE OR REPLACE VIEW _internal.v_cell_attachments AS
             SELECT l.sheet_idx, l.sheet_name, l.row_num, l.column_num, l.ordinal,
                    l.link_id, m.display_name, m.rel_path, m.extension, m.data_size,
-                   m.data_sha256, m.data_blob, m.raw_blob, m.payload_status
-            FROM _internal.cell_links l
-            JOIN _internal.ole_map m USING (link_id)"""
+                   m.data_sha256, m.target_part, p.raw_blob, m.read_status
+            FROM _internal.cell_links l JOIN _internal.ole_map m USING (link_id)
+            LEFT JOIN _internal.xlsx_package_parts p ON p.part_name = m.target_part"""
         )
         connection.execute(
             """CREATE TABLE _internal.application_outputs(
@@ -967,7 +901,7 @@ def _verify_csv_map(csv_path: Path, records: list[dict[str, Any]]) -> list[str]:
         return errors
     for expected, actual in zip(records, rows):
         for field in ("id", "link_id", "rel_path", "sheet_idx", "sheet_name", "r", "c",
-                      "data_size", "data_sha256", "raw_size", "raw_sha256"):
+                      "target_part", "data_size", "data_sha256", "read_status", "read_error"):
             expected_value = "" if expected.get(field) is None else str(expected.get(field, ""))
             if actual.get(field, "") != expected_value:
                 errors.append(
@@ -1069,26 +1003,35 @@ def _verify_duckdb(
             if source_row[1] != source_sha256:
                 errors.append("DuckDB: source XLSX hash differs from conversion input")
         map_rows = connection.execute(
-            "SELECT link_id, data_size, data_sha256, data_blob, raw_size, raw_sha256, raw_blob "
-            "FROM _internal.ole_map ORDER BY id"
+            "SELECT m.link_id, m.data_size, m.data_sha256, m.target_part, m.read_status, "
+            "p.raw_blob, p.read_status "
+            "FROM _internal.ole_map m LEFT JOIN _internal.xlsx_package_parts p "
+            "ON p.part_name = m.target_part ORDER BY m.id"
         ).fetchall()
         if len(map_rows) != len(records):
             errors.append(f"DuckDB: ole_map row count {len(map_rows)} != expected {len(records)}")
         for expected, actual in zip(records, map_rows):
-            link_id, data_size, data_sha, data_blob, raw_size, raw_sha, raw_blob = actual
+            link_id, data_size, data_sha, target_part, read_status, package_blob, part_read_status = actual
             if link_id != expected["link_id"]:
                 errors.append(f"DuckDB: unexpected map ID {link_id!r}")
                 continue
+            if target_part != (expected["target_part"] or None):
+                errors.append(f"DuckDB: target part reference mismatch for {link_id}")
             if expected["_data"] is not None:
-                if data_blob is None or len(data_blob) != data_size or hashlib.sha256(data_blob).hexdigest() != data_sha:
-                    errors.append(f"DuckDB: payload BLOB integrity mismatch for {link_id}")
-                elif data_blob != expected["_data"]:
-                    errors.append(f"DuckDB: payload BLOB differs from exported file for {link_id}")
-            if expected["_raw"]:
-                if raw_blob is None or len(raw_blob) != raw_size or hashlib.sha256(raw_blob).hexdigest() != raw_sha:
-                    errors.append(f"DuckDB: raw embedding BLOB integrity mismatch for {link_id}")
-                elif raw_blob != expected["_raw"]:
-                    errors.append(f"DuckDB: raw embedding BLOB differs from XLSX object for {link_id}")
+                original = expected["_data"]
+                if part_read_status is None:
+                    errors.append(f"DuckDB: package-part catalog row missing for {link_id}")
+                elif part_read_status == "read":
+                    if package_blob is None:
+                        errors.append(f"DuckDB: original package-part BLOB missing for {link_id}")
+                    elif len(package_blob) != data_size or hashlib.sha256(package_blob).hexdigest() != data_sha:
+                        errors.append(f"DuckDB: package-part BLOB size/hash mismatch for {link_id}")
+                    elif package_blob != original:
+                        errors.append(f"DuckDB: package-part BLOB differs from exported file for {link_id}")
+                elif package_blob is not None:
+                    errors.append(f"DuckDB: skipped package part unexpectedly contains a BLOB for {link_id}")
+            elif package_blob is not None and read_status == "external_reference":
+                errors.append(f"DuckDB: external reference unexpectedly resolved to a package part for {link_id}")
         actual_links = connection.execute(
             "SELECT sheet_idx, row_num, column_num, ordinal, link_id "
             "FROM _internal.cell_links ORDER BY sheet_idx, row_num, column_num, ordinal"
@@ -1125,20 +1068,13 @@ def run_conversion(
     output_directory: str | Path,
     *,
     header_row: int | None = 1,
-    ansi_encoding: str | None = None,
     max_blob_size: int = 64 * 1024 * 1024,
     max_entries: int = 100_000,
     max_total_uncompressed: int = 512 * 1024 * 1024,
     max_xml_size: int = 16 * 1024 * 1024,
     max_structure_elements: int = 2_000_000,
     max_projection_cells: int = 5_000_000,
-    max_stream_bytes: int | None = None,
-    max_total_stream_bytes: int | None = None,
-    max_directory_entries: int | None = 100_000,
     max_part_size: int | None = None,
-    include_stream_blobs: bool = True,
-    registry=None,
-    signature_registry=None,
 ) -> ApplicationReport:
     """Run extraction, link-workbook creation, CSV generation and DuckDB export."""
     source_path = Path(source_xlsx).expanduser().resolve()
@@ -1163,9 +1099,6 @@ def run_conversion(
             raise ValueError(f"{limit_name} must be a positive integer")
     optional_limits = {
         "max_part_size": max_part_size,
-        "max_stream_bytes": max_stream_bytes,
-        "max_total_stream_bytes": max_total_stream_bytes,
-        "max_directory_entries": max_directory_entries,
     }
     for limit_name, limit_value in optional_limits.items():
         if limit_value is not None and (
@@ -1220,10 +1153,6 @@ def run_conversion(
             _NamedBytesIO(source_blob, source_path.name),
             temporary_db_path,
             header_row=header_row,
-            registry=registry,
-            signature_registry=signature_registry,
-            ansi_encoding=ansi_encoding,
-            include_stream_blobs=include_stream_blobs,
             max_blob_size=max_blob_size,
             max_part_size=max_part_size,
             max_entries=max_entries,
@@ -1231,11 +1160,7 @@ def run_conversion(
             max_xml_size=max_xml_size,
             max_structure_elements=max_structure_elements,
             max_projection_cells=max_projection_cells,
-            max_stream_bytes=max_stream_bytes,
-            max_total_stream_bytes=max_total_stream_bytes,
-            max_directory_entries=max_directory_entries,
             manifest=manifest,
-            attachments=attachments,
         )
         _append_application_tables(temporary_db_path, records, manifest, fixed_path, csv_path)
         source_sha256 = hashlib.sha256(source_blob).hexdigest()

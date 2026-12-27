@@ -199,9 +199,20 @@ def test_unified_application_extracts_links_csv_and_duckdb(tmp_path):
         assert links == 2
 
         file_blobs = connection.execute(
-            "SELECT data_blob FROM _internal.ole_map ORDER BY id"
+            "SELECT p.raw_blob FROM _internal.ole_map m "
+            "JOIN _internal.xlsx_package_parts p ON p.part_name = m.target_part "
+            "ORDER BY m.id"
         ).fetchall()
         assert [row[0] for row in file_blobs] == list(payloads.values())
+        map_columns = {
+            row[0] for row in connection.execute(
+                "SELECT column_name FROM information_schema.columns "
+                "WHERE table_schema='_internal' AND table_name='ole_map'"
+            ).fetchall()
+        }
+        assert "target_part" in map_columns
+        assert "data_blob" not in map_columns and "raw_blob" not in map_columns
+        assert not {"parser_status", "format_id", "magic_ext"}.intersection(map_columns)
     finally:
         connection.close()
 
@@ -368,3 +379,37 @@ def test_fixed_workbook_opens_and_roundtrips_in_libreoffice(tmp_path):
         assert "E1:F1" in {str(item) for item in sheet.merged_cells.ranges}
     finally:
         workbook.close()
+
+
+def test_application_keeps_single_blob_owner_when_package_part_limit_skips_blob(tmp_path):
+    pytest.importorskip("duckdb")
+    source = tmp_path / "limited-parts.xlsx"
+    output = tmp_path / "limited-parts-output"
+    payloads = _xlsx_with_two_ole_objects(source)
+
+    report = run_conversion(source, output, max_part_size=8)
+
+    assert report.exported_payload_count == 2
+    assert report.conversion_complete is False
+    assert report.verification_errors == ()
+    import duckdb
+    connection = duckdb.connect(report.duckdb_file, read_only=True)
+    try:
+        rows = connection.execute(
+            "SELECT m.target_part, p.read_status, p.raw_blob "
+            "FROM _internal.ole_map m JOIN _internal.xlsx_package_parts p "
+            "ON p.part_name=m.target_part ORDER BY m.id"
+        ).fetchall()
+        assert [row[0] for row in rows] == [
+            "xl/embeddings/oleObject1.bin", "xl/embeddings/oleObject2.bin"
+        ]
+        assert all(status == "skipped_size_limit" and blob is None for _, status, blob in rows)
+        columns = {
+            row[0] for row in connection.execute(
+                "SELECT column_name FROM information_schema.columns "
+                "WHERE table_schema='_internal' AND table_name='ole_map'"
+            ).fetchall()
+        }
+        assert not {"data_blob", "raw_blob", "payload_blob"}.intersection(columns)
+    finally:
+        connection.close()

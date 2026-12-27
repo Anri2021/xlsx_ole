@@ -4,8 +4,7 @@ import zipfile
 
 import pytest
 
-from olecore.attachments import read_attachments
-from olecore.xlsx import read_xlsx_manifest
+from xlsxopc import XlsxPackageError, read_xlsx_manifest, read_xlsx_object_blobs
 
 
 REL_NS = "http://schemas.openxmlformats.org/package/2006/relationships"
@@ -89,43 +88,26 @@ def test_manifest_uses_legacy_vml_anchor_and_keeps_external_object(tmp_path):
     assert manifest.external_object_count == 1
 
 
-def test_read_attachments_keeps_original_embedding_and_icon(tmp_path):
+def test_object_blob_reader_returns_original_target_parts_only(tmp_path):
     path = tmp_path / "objects.xlsx"
     _package(path)
     manifest = read_xlsx_manifest(path)
-    attachments = read_attachments(path, manifest.objects)
-    obj, parsed = attachments[0]
-    assert obj.raw_blob == b"%PDF-1.7 embedded one"
-    assert obj.icon_blob == b"PNG icon bytes"
-    assert parsed is not None
-    assert parsed.format_id == "pdf"
-    assert parsed.payload_blob == obj.raw_blob
+    assert manifest.objects[0].raw_blob == b"%PDF-1.7 embedded one"
+    blobs = {item.target_part: item.raw_blob for item in read_xlsx_object_blobs(path)}
+    assert blobs["xl/embeddings/oleObject1.bin"] == b"%PDF-1.7 embedded one"
+    assert blobs["xl/embeddings/oleObject2.bin"] == b"unknown embedded two"
+    assert blobs["xl/media/image1.png"] == b"PNG icon bytes"
+    assert all("linked.bin" not in name for name in blobs)
 
 
-def test_manifest_and_attachment_reader_do_not_bypass_blob_limit(tmp_path):
+def test_manifest_and_object_blob_reader_enforce_blob_limits(tmp_path):
     path = tmp_path / "objects-limited.xlsx"
     _package(path)
     manifest = read_xlsx_manifest(path, max_blob_size=5)
     first = manifest.objects[0]
     assert first.raw_blob is None
     assert "configured size limit" in first.read_error
-
-    attachments = read_attachments(path, manifest.objects, max_blob_size=5)
-    limited_obj, parsed = attachments[0]
-    assert limited_obj.raw_blob is None
-    assert parsed is None
-    assert "max_blob_size" in limited_obj.read_error
-
-    # A previously materialized manifest must not bypass a stricter
-    # downstream read_attachments() limit.
-    preloaded_manifest = read_xlsx_manifest(path)
-    preloaded, parsed = read_attachments(
-        path, preloaded_manifest.objects, max_blob_size=5
-    )[0]
-    assert preloaded.raw_blob is None
-    assert parsed is None
-    assert "max_blob_size" in preloaded.read_error
-
+    assert read_xlsx_object_blobs(path, max_object_size=5) == ()
 
 def test_manifest_rejects_noncanonical_zip_member_paths(tmp_path):
     path = tmp_path / "traversal.xlsx"
@@ -159,6 +141,5 @@ def test_manifest_rejects_duplicate_relationship_ids(tmp_path):
     with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as target:
         for member, data in entries.items():
             target.writestr(member, data)
-    from olecore.xlsx import XlsxPackageError
     with pytest.raises(XlsxPackageError, match="duplicate relationship Id"):
         read_xlsx_manifest(path)
