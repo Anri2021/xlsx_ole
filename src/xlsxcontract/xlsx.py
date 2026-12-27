@@ -75,7 +75,7 @@ def write_xlsx_inventory(
         raise TypeError("options must be an InventoryOptions instance")
     source_blob, file_name = _snapshot_source(source)
     source_sha256 = hashlib.sha256(source_blob).hexdigest()
-    stable_source_id = source_id or source_sha256
+    stable_source_id = source_sha256 if source_id is None else source_id
     if not isinstance(stable_source_id, str) or not stable_source_id.strip():
         raise ValueError("source_id must be a non-empty string")
     common = {
