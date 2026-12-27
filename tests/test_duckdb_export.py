@@ -84,19 +84,6 @@ def test_xlsx_to_duckdb_keeps_typed_values_and_ole_list(tmp_path):
     assert report.placed_attachment_count == 1
     assert report.control_count == 0
     assert report.orphan_relationship_count == 0
-    assert report.stream_count == 0
-    assert report.storage_count == 0
-    assert report.decoded_format_count == 0
-    assert report.directory_entry_count == 0
-    assert report.sector_chain_anomaly_count == 0
-    assert report.sector_chain_overlap_anomaly_count == 0
-    assert report.sector_chain_overallocated_count == 0
-    assert report.sector_chain_orphan_allocated_fat_sector_count == 0
-    assert report.sector_chain_orphan_allocated_mini_sector_count == 0
-    assert report.allocation_anomaly_count == 0
-    assert report.directory_link_anomaly_count == 0
-    assert report.directory_tree_anomaly_count == 0
-    assert report.directory_record_validation_anomaly_count == 0
     connection = duckdb.connect(str(destination), read_only=True)
     try:
         row = connection.execute(

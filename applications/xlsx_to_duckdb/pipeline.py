@@ -1125,20 +1125,13 @@ def run_conversion(
     output_directory: str | Path,
     *,
     header_row: int | None = 1,
-    ansi_encoding: str | None = None,
     max_blob_size: int = 64 * 1024 * 1024,
     max_entries: int = 100_000,
     max_total_uncompressed: int = 512 * 1024 * 1024,
     max_xml_size: int = 16 * 1024 * 1024,
     max_structure_elements: int = 2_000_000,
     max_projection_cells: int = 5_000_000,
-    max_stream_bytes: int | None = None,
-    max_total_stream_bytes: int | None = None,
-    max_directory_entries: int | None = 100_000,
     max_part_size: int | None = None,
-    include_stream_blobs: bool = True,
-    registry=None,
-    signature_registry=None,
 ) -> ApplicationReport:
     """Run extraction, link-workbook creation, CSV generation and DuckDB export."""
     source_path = Path(source_xlsx).expanduser().resolve()
@@ -1163,9 +1156,6 @@ def run_conversion(
             raise ValueError(f"{limit_name} must be a positive integer")
     optional_limits = {
         "max_part_size": max_part_size,
-        "max_stream_bytes": max_stream_bytes,
-        "max_total_stream_bytes": max_total_stream_bytes,
-        "max_directory_entries": max_directory_entries,
     }
     for limit_name, limit_value in optional_limits.items():
         if limit_value is not None and (
@@ -1220,10 +1210,6 @@ def run_conversion(
             _NamedBytesIO(source_blob, source_path.name),
             temporary_db_path,
             header_row=header_row,
-            registry=registry,
-            signature_registry=signature_registry,
-            ansi_encoding=ansi_encoding,
-            include_stream_blobs=include_stream_blobs,
             max_blob_size=max_blob_size,
             max_part_size=max_part_size,
             max_entries=max_entries,
@@ -1231,11 +1217,7 @@ def run_conversion(
             max_xml_size=max_xml_size,
             max_structure_elements=max_structure_elements,
             max_projection_cells=max_projection_cells,
-            max_stream_bytes=max_stream_bytes,
-            max_total_stream_bytes=max_total_stream_bytes,
-            max_directory_entries=max_directory_entries,
             manifest=manifest,
-            attachments=attachments,
         )
         _append_application_tables(temporary_db_path, records, manifest, fixed_path, csv_path)
         source_sha256 = hashlib.sha256(source_blob).hexdigest()
