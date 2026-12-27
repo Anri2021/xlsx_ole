@@ -3,7 +3,7 @@
 This module knows only the CFB container structure. It does not interpret
 CompObj, Ole, Ole10Native, Property Sets, Office documents, or vendor streams.
 All Storage/Stream directory entries are catalogued; semantic parsers are
-layered on top by parser.py and the optional registry.
+layered on top by the standard CFB/OLE readers.
 """
 from __future__ import annotations
 

@@ -95,7 +95,7 @@ def test_xlsx_to_duckdb_keeps_typed_values_and_ole_list(tmp_path):
         assert row[1] == "embedded here"
         assert row[2] == 1
         assert row[3] == "xl/embeddings/oleObject1.bin"
-        assert row[4] == "package"
+        assert row[4] == "ole_object"
         stored_object_blob = connection.execute(
             "SELECT raw_blob FROM _internal.xlsx_package_parts "
             "WHERE part_name = 'xl/embeddings/oleObject1.bin'"
