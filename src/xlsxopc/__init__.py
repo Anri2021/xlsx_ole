@@ -20,6 +20,10 @@ from .model import (
     XlsxSheet,
     XlsxSheetRecord,
 )
+from .semantics import (
+    ExcelNumberFormat, ExcelSemanticsContext, ExcelTypedValue,
+    classify_excel_number_format, interpret_excel_cell, read_xlsx_semantics_context,
+)
 from .package_catalog import (
     XlsxCatalogError,
     XlsxCellRecord,
@@ -35,6 +39,8 @@ from .package_catalog import (
 )
 
 __all__ = [
+    "ExcelNumberFormat", "ExcelSemanticsContext", "ExcelTypedValue",
+    "classify_excel_number_format", "interpret_excel_cell", "read_xlsx_semantics_context",
     "CellAddress", "XlsxControl", "XlsxManifest", "XlsxObjectBlob",
     "XlsxObjectRecord", "XlsxOleObject", "XlsxSheet", "XlsxSheetRecord",
     "XlsxCatalogError", "XlsxOpcError", "XlsxPackageError",
