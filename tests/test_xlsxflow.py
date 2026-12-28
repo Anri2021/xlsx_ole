@@ -2249,3 +2249,62 @@ def test_sliced_map_nested_nullability_uses_absolute_child_offsets():
     full_batch = pa.RecordBatch.from_arrays([maps], names=["metadata"])
     with pytest.raises(ValueError, match="non-nullable nested field documents.metadata\\{value\\}.city"):
         target.validate_batch("documents", full_batch)
+
+
+def test_file_backed_inventory_uses_unique_snapshot_and_never_overwrites_input(tmp_path):
+    from pathlib import Path
+
+    from xlsxcontract import InventoryOptions, write_xlsx_inventory
+
+    source_bytes, _ = _minimal_xlsx()
+    # This deliberately collides with the old fixed snapshot filename.
+    original_path = tmp_path / "source_snapshot.xlsx"
+    original_path.write_bytes(source_bytes)
+
+    class CapturingSink:
+        def __init__(self):
+            self.source = None
+            self.begun = False
+            self.committed = False
+
+        def begin(self, source):
+            self.source = source
+            self.begun = True
+
+        def write(self, record):
+            pass
+
+        def commit(self):
+            self.committed = True
+
+        def rollback(self):
+            self.begun = False
+
+    first_sink = CapturingSink()
+    write_xlsx_inventory(
+        original_path,
+        first_sink,
+        options=InventoryOptions(include_package_part_blobs=False),
+        source_storage="file",
+        source_directory=tmp_path,
+    )
+    assert first_sink.begun and first_sink.committed
+    assert original_path.read_bytes() == source_bytes
+    first_snapshot = Path(first_sink.source.source_path)
+    assert first_snapshot != original_path
+    assert first_snapshot.is_file()
+    assert first_snapshot.read_bytes() == source_bytes
+
+    second_sink = CapturingSink()
+    write_xlsx_inventory(
+        original_path,
+        second_sink,
+        options=InventoryOptions(include_package_part_blobs=False),
+        source_storage="file",
+        source_directory=tmp_path,
+    )
+    second_snapshot = Path(second_sink.source.source_path)
+    assert second_snapshot != first_snapshot
+    assert second_snapshot.is_file()
+    assert second_snapshot.read_bytes() == source_bytes
+    assert original_path.read_bytes() == source_bytes

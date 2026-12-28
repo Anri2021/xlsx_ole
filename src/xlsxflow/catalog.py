@@ -17,12 +17,13 @@ from .model import ParquetRelation
 
 @dataclass(frozen=True)
 class ArrowCatalog:
-    """Arrow view of XLSX/OPC metadata plus the exact original source bytes.
+    """Arrow view of XLSX/OPC metadata plus the exact original source.
 
-    In memory mode, each relation is a pyarrow.Table. In Parquet mode, each
-    relation is a ParquetRelation registered lazily by DataFusion. The original
-    XLSX is retained exactly once in source.raw_blob; package-part BLOB columns
-    are omitted by default and can be fetched lazily with read_part_bytes().
+    In memory source mode, source.raw_blob holds the exact XLSX bytes. In
+    file-backed mode, source.source_path points to a catalog-owned snapshot
+    that is removed by close(). In memory relation mode, relations are Arrow
+    tables; in Parquet mode they are lazily registered Parquet descriptors.
+    Package-part BLOB columns are omitted by default and can be fetched on demand.
     """
 
     source: SourceRecord
