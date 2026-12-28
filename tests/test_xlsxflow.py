@@ -1555,3 +1555,51 @@ def test_sqlite_reference_sink_rejects_nested_arrow_types_explicitly():
         with pytest.raises(TypeError, match="does not support nested/parameterized"):
             sink.begin(source, target)
         assert not connection.in_transaction
+
+
+def test_nested_struct_nullability_is_checked_in_schema_and_batches():
+    pytest.importorskip("pyarrow")
+    import pyarrow as pa
+
+    from xlsxflow import TargetContract
+
+    target = TargetContract.from_dict({
+        "contract_version": "1",
+        "relations": [{
+            "name": "documents",
+            "columns": [{
+                "name": "payload",
+                "type": {
+                    "kind": "struct",
+                    "fields": [{"name": "city", "type": "utf8", "nullable": False}],
+                },
+            }],
+        }],
+    })
+
+    nullable_city = pa.struct([pa.field("city", pa.string(), nullable=True)])
+    with pytest.raises(TypeError, match="Arrow type mismatch"):
+        target.validate_schema(
+            "documents",
+            pa.schema([pa.field("payload", nullable_city)]),
+        )
+
+    nonnullable_city = pa.field("city", pa.string(), nullable=False)
+    schema = pa.schema([pa.field("payload", pa.struct([nonnullable_city]))])
+    target.validate_schema("documents", schema)
+
+    invalid_struct = pa.StructArray.from_arrays(
+        [pa.array(["Haifa", None], type=pa.string())],
+        fields=[nonnullable_city],
+    )
+    invalid_batch = pa.RecordBatch.from_arrays([invalid_struct], names=["payload"])
+    with pytest.raises(ValueError, match="non-nullable nested field documents.payload.city"):
+        target.validate_batch("documents", invalid_batch)
+
+    parent_null_struct = pa.StructArray.from_arrays(
+        [pa.array(["Haifa", None], type=pa.string())],
+        fields=[nonnullable_city],
+        mask=pa.array([False, True]),
+    )
+    parent_null_batch = pa.RecordBatch.from_arrays([parent_null_struct], names=["payload"])
+    target.validate_batch("documents", parent_null_batch)

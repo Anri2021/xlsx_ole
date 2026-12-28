@@ -136,9 +136,14 @@ class TargetContract:
         self.validate_schema(relation_name, batch.schema)
         relation = self.relation(relation_name)
         for index, column in enumerate(relation.columns):
-            if not column.nullable and batch.column(index).null_count:
+            array = batch.column(index)
+            if not column.nullable and array.null_count:
                 raise ValueError(
                     f"non-null target column {relation_name}.{column.name} contains nulls"
+                )
+            if isinstance(column.logical_type, DataTypeSpec):
+                _validate_nested_nullability(
+                    array, column.logical_type, f"{relation_name}.{column.name}"
                 )
 
 
@@ -349,6 +354,25 @@ def logical_type_to_value(value: str | DataTypeSpec) -> str | dict[str, Any]:
     raise ValueError(f"unsupported structured logical type kind {value.kind!r}")
 
 
+def _validate_nested_nullability(array: Any, logical_type: DataTypeSpec, label: str) -> None:
+    """Validate non-nullable fields inside nested Arrow struct arrays."""
+    if logical_type.kind == "struct":
+        import pyarrow.compute as pc
+
+        for index, field in enumerate(logical_type.fields):
+            child = array.field(index)
+            if array.null_count:
+                child = pc.filter(child, array.is_valid())
+            if not field.nullable and child.null_count:
+                raise ValueError(f"non-nullable nested field {label}.{field.name} contains nulls")
+            if isinstance(field.logical_type, DataTypeSpec):
+                _validate_nested_nullability(child, field.logical_type, f"{label}.{field.name}")
+    elif logical_type.kind == "list" and isinstance(logical_type.element_type, DataTypeSpec):
+        _validate_nested_nullability(array.values, logical_type.element_type, f"{label}[]")
+    elif logical_type.kind == "map" and isinstance(logical_type.value_type, DataTypeSpec):
+        _validate_nested_nullability(array.items, logical_type.value_type, f"{label}{{value}}")
+
+
 def _arrow_type_matches(pa: Any, logical_type: str | DataTypeSpec, data_type: Any) -> bool:
     if isinstance(logical_type, DataTypeSpec):
         if logical_type.kind == "decimal":
@@ -368,6 +392,7 @@ def _arrow_type_matches(pa: Any, logical_type: str | DataTypeSpec, data_type: An
                 return False
             return all(
                 data_type.field(index).name == field.name
+                and (field.nullable or not data_type.field(index).nullable)
                 and _arrow_type_matches(pa, field.logical_type, data_type.field(index).type)
                 for index, field in enumerate(logical_type.fields)
             )
