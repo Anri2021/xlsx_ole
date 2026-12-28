@@ -8,6 +8,7 @@ from xlsxflow import (
     TargetCapabilityError,
     check_database_contract_capabilities,
     compare_database_contracts,
+    write_database_plan_results,
 )
 
 
@@ -84,6 +85,17 @@ def test_capabilities_accept_supported_contract_and_report_all_missing_features(
     assert any(item.feature == "referential_integrity" for item in failed.issues)
 
 
+def test_database_writer_rejects_an_incapable_adapter_before_opening_catalog():
+    contract = _contract()
+
+    class Sink:
+        def capabilities(self):
+            return {"adapter_id": "no-graph-support"}
+
+    with pytest.raises(TargetCapabilityError, match="model_kind"):
+        write_database_plan_results(None, contract, None, Sink())
+
+
 def test_capability_error_is_actionable():
     contract = DatabaseContract.from_dict(_contract())
     with pytest.raises(TargetCapabilityError, match="cannot satisfy database contract"):
@@ -142,6 +154,22 @@ def test_key_relationship_and_unique_constraint_changes_are_breaking():
     report = compare_database_contracts(before, after)
     assert not report.backward_compatible
     assert any(item.change == "relationship_changed" for item in report.breaking_changes)
+
+
+def test_primary_key_and_unique_constraint_changes_are_breaking():
+    before = _contract()
+    after = _contract(fields=[
+        {"name": "id", "type": "int32", "nullable": False},
+        {"name": "name", "type": "utf8", "nullable": False},
+        {"name": "email", "type": "utf8", "nullable": False},
+    ])
+    after["entities"][0]["primary_key"] = ["name"]
+    after["entities"][0]["unique_constraints"] = [["email"]]
+    report = compare_database_contracts(before, after)
+    assert not report.backward_compatible
+    assert {item.change for item in report.breaking_changes} >= {
+        "primary_key_changed", "unique_constraint_added", "unique_constraint_removed"
+    }
 
 
 def test_decimal_widening_requires_preserving_scale_and_integer_digits():
