@@ -3,9 +3,13 @@ from __future__ import annotations
 import hashlib
 import zipfile
 
+import pytest
+
 from xlsxopc import (
+    XlsxPackageError,
     read_xlsx_manifest, read_xlsx_object_blobs, read_xlsx_objects, read_xlsx_sheets,
 )
+from xlsxopc.package_catalog import iter_xlsx_cells, iter_xlsx_structures
 
 
 REL_NS = "http://schemas.openxmlformats.org/package/2006/relationships"
@@ -121,3 +125,109 @@ def test_object_catalog_size_limit_preserves_metadata_without_hashing_payload(tm
     assert item.read_status == "skipped_size_limit"
     assert "max_object_size" in item.read_error
     assert read_xlsx_object_blobs(path, max_object_size=4) == ()
+
+
+def _large_worksheet(path, rows: int = 4_000):
+    entries = _workbook(path)
+    row_parts = [
+        (
+            f'<row r="{index}">'
+            f'<c r="A{index}" t="n"><v>{index}</v></c>'
+            f'<c r="B{index}" t="inlineStr"><is><t>row-{index}</t></is></c>'
+            '</row>'
+        )
+        for index in range(1, rows + 1)
+    ]
+    sheet = entries["xl/worksheets/sheet1.xml"]
+    sheet = sheet.replace(
+        b"</worksheet>",
+        ("<sheetData>" + "".join(row_parts) + "</sheetData></worksheet>").encode(),
+    )
+    entries["xl/worksheets/sheet1.xml"] = sheet
+    with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as package:
+        for name, data in entries.items():
+            package.writestr(name, data)
+    return entries
+
+
+def test_large_worksheet_manifest_scans_descriptors_without_metadata_xml_limit(tmp_path):
+    path = tmp_path / "large-manifest.xlsx"
+    entries = _large_worksheet(path)
+    assert len(entries["xl/worksheets/sheet1.xml"]) > 16 * 1024
+
+    manifest = read_xlsx_manifest(
+        path,
+        max_xml_size=1024,
+        max_worksheet_xml_size=2 * 1024 * 1024,
+        include_blobs=False,
+    )
+    assert len(manifest.sheets) == 1
+    assert len(manifest.objects) == 1
+    assert manifest.objects[0].relationship_id == "rOle"
+    assert manifest.objects[0].target_part == "xl/embeddings/object.bin"
+
+
+def test_large_worksheet_cells_and_structures_use_separate_size_limit(tmp_path):
+    path = tmp_path / "large-catalog.xlsx"
+    entries = _large_worksheet(path)
+    manifest = read_xlsx_manifest(
+        path,
+        max_xml_size=1024,
+        max_worksheet_xml_size=2 * 1024 * 1024,
+        include_blobs=False,
+    )
+
+    cells = list(iter_xlsx_cells(
+        path,
+        manifest.sheets,
+        max_xml_size=1024,
+        max_worksheet_xml_size=2 * 1024 * 1024,
+    ))
+    assert len(cells) == 8_000
+    assert cells[0].cell_ref == "A1"
+    assert cells[-1].cell_ref == "B4000"
+
+    structures = list(iter_xlsx_structures(
+        path,
+        max_xml_size=1024,
+        max_worksheet_xml_size=2 * 1024 * 1024,
+        max_elements=20_000,
+        max_total_elements=30_000,
+    ))
+    assert any(
+        record.source_part == "xl/worksheets/sheet1.xml"
+        and record.element_name == "sheetData"
+        for record in structures
+    )
+    assert not any(
+        record.source_part == "xl/worksheets/sheet1.xml"
+        and record.element_name == "xml_part_skipped_size_limit"
+        for record in structures
+    )
+
+
+def test_large_worksheet_limit_is_enforced_separately(tmp_path):
+    path = tmp_path / "large-limit.xlsx"
+    _large_worksheet(path)
+
+    with pytest.raises(XlsxPackageError, match="max_worksheet_xml_size"):
+        read_xlsx_manifest(
+            path,
+            max_xml_size=1024,
+            max_worksheet_xml_size=1024,
+            include_blobs=False,
+        )
+
+    manifest = read_xlsx_manifest(
+        path,
+        max_xml_size=1024,
+        max_worksheet_xml_size=2 * 1024 * 1024,
+        include_blobs=False,
+    )
+    with pytest.raises(ValueError, match="max_worksheet_xml_size"):
+        list(iter_xlsx_cells(
+            path,
+            manifest.sheets,
+            max_xml_size=1024,
+            max_worksheet_xml_size=1024,
+        ))

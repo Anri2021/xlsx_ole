@@ -202,3 +202,11 @@ List and map contracts also declare element/value nullability:
 - `map`: `value_nullable` (defaults to true).
 
 These settings are checked against Arrow's nested field metadata and actual values in each RecordBatch. The validator walks child offsets and parent-validity masks without materializing filtered nested arrays, so null containers do not make hidden child buffers appear as visible values.
+
+### Worksheet XML size limits and large-sheet streaming
+
+Worksheet parts are handled separately from small metadata XML. The default `max_xml_size` (16 MiB) applies to workbook, relationships, drawing, and property XML. Worksheet XML is streamed and has a separate optional `max_worksheet_xml_size`; by default this is `None`, meaning the already-enforced `max_total_uncompressed` package budget (512 MiB).
+
+`read_xlsx_manifest()` streams each worksheet to capture only complete `oleObject` and `control` descriptor subtrees. It does not construct a full worksheet XML tree. `iter_xlsx_cells()` and `iter_xlsx_structures()` also use incremental XML parsing and release completed nodes. Shared strings and individual descriptor subtrees still require bounded lookup memory.
+
+The synthetic large-workbook benchmark accepts `--max-worksheet-xml-size` for an explicit per-worksheet cap; by default it uses the total package budget.

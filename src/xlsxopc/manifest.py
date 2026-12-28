@@ -363,9 +363,11 @@ def read_xlsx_manifest(
     image or vendor-specific payloads. When include_blobs is enabled, eligible
     payloads are returned as opaque bytes without interpretation.
 
-    Limits are checked against ZIP central-directory metadata before parts are
-    read. Oversized embedded/control payloads remain catalogued with read_error
-    and are not loaded into memory.
+    The workbook, relationships, drawings and other metadata XML are limited
+    by max_xml_size. Worksheet parts are scanned with iterparse and retain only
+    the current object/control descriptor subtree; max_worksheet_xml_size is a
+    separate optional cap (None uses max_total_uncompressed). Embedded/control
+    payloads remain opaque and are bounded by max_blob_size.
     """
     max_entries = _positive_limit("max_entries", max_entries)
     max_total_uncompressed = _positive_limit("max_total_uncompressed", max_total_uncompressed)

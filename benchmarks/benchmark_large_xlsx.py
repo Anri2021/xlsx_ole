@@ -79,11 +79,13 @@ def peak_rss_megabytes() -> float | None:
 
 
 def run_benchmark(args: argparse.Namespace, workbook: Path) -> dict[str, Any]:
-    from xlsxflow import read_xlsx_arrow
+    from xlsxflow import InventoryOptions, read_xlsx_arrow
 
     started = time.perf_counter()
+    options = InventoryOptions(max_worksheet_xml_size=args.max_worksheet_xml_size)
     with read_xlsx_arrow(
         workbook,
+        options=options,
         storage=args.storage,
         source_storage=args.source_storage,
         batch_size=args.batch_size,
@@ -100,6 +102,7 @@ def run_benchmark(args: argparse.Namespace, workbook: Path) -> dict[str, Any]:
             "storage": args.storage,
             "source_storage": args.source_storage,
             "batch_size": args.batch_size,
+            "max_worksheet_xml_size": args.max_worksheet_xml_size,
         }
     result["elapsed_seconds"] = round(time.perf_counter() - started, 3)
     result["peak_rss_megabytes"] = peak_rss_megabytes()
@@ -112,6 +115,12 @@ def main() -> int:
     parser.add_argument("--storage", choices=("memory", "parquet"), default="parquet")
     parser.add_argument("--source-storage", choices=("memory", "file"), default="file")
     parser.add_argument("--batch-size", type=int, default=32_768)
+    parser.add_argument(
+        "--max-worksheet-xml-size",
+        type=int,
+        default=None,
+        help="Optional uncompressed size cap per worksheet XML part (default: total package budget)",
+    )
     parser.add_argument("--staging-directory", type=Path)
     parser.add_argument("--output-xlsx", type=Path)
     args = parser.parse_args()
@@ -120,6 +129,8 @@ def main() -> int:
         parser.error("--rows must be positive")
     if args.batch_size < 1:
         parser.error("--batch-size must be positive")
+    if args.max_worksheet_xml_size is not None and args.max_worksheet_xml_size < 1:
+        parser.error("--max-worksheet-xml-size must be positive")
 
     if args.output_xlsx is not None:
         workbook = args.output_xlsx.expanduser()

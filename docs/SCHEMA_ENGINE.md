@@ -147,3 +147,8 @@ Explicit mapping casts support all scalar logical types plus parameterized decim
 ## Nullability של איברי list ו־map
 
 חוזה list יכול להגדיר `element_nullable` וחוזה map יכול להגדיר `value_nullable`; ברירת המחדל לשניהם היא true. המאמת בודק את ה־Arrow child-field metadata וגם את הערכים בכל RecordBatch. הוא עובר על offsets ועל parent-validity masks של מערכים מקוננים בלי ליצור עותקי Arrow מסוננים, וכך מתעלם מערכי child שמאוחסנים מאחורי container null.
+
+ 
+## מגבלת גודל XML של worksheet
+
+`InventoryOptions.max_xml_size` מגבילה קובצי metadata קטנים (workbook, relationships, drawings ו־properties). `max_worksheet_xml_size` היא מגבלה נפרדת ל־worksheet; ברירת המחדל `None` משתמשת ב־`max_total_uncompressed`. סריקת manifest של worksheet נעשית ב־iterparse ושומרת רק subtree של descriptor נוכחי (`oleObject` או `control`), במקום לטעון עץ worksheet מלא. גם קטלוג תאים ומבני XML פועל בזרימה ומשחרר nodes אחרי עיבודם.

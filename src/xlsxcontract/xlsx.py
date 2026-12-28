@@ -161,11 +161,18 @@ def write_xlsx_inventory(
     stable_source_id = source_sha256 if source_id is None else source_id
     if not isinstance(stable_source_id, str) or not stable_source_id.strip():
         raise ValueError("source_id must be a non-empty string")
+    if options.max_worksheet_xml_size is not None and (
+        not isinstance(options.max_worksheet_xml_size, int)
+        or isinstance(options.max_worksheet_xml_size, bool)
+        or options.max_worksheet_xml_size < 1
+    ):
+        raise ValueError("max_worksheet_xml_size must be a positive integer or None")
     common = {
         "max_entries": options.max_entries,
         "max_total_uncompressed": options.max_total_uncompressed,
         "max_xml_size": options.max_xml_size,
     }
+    worksheet_limit = {"max_worksheet_xml_size": options.max_worksheet_xml_size}
 
     # Complete the source-side inventory before opening a destination transaction.
     parts = read_xlsx_package_parts(
@@ -173,14 +180,16 @@ def write_xlsx_inventory(
         include_blobs=options.include_package_part_blobs,
     )
     manifest = read_xlsx_manifest(
-        io.BytesIO(source_blob) if source_blob is not None else parser_source, **common, include_blobs=False,
+        io.BytesIO(source_blob) if source_blob is not None else parser_source,
+        **common, **worksheet_limit, include_blobs=False,
     )
     sheets = read_xlsx_sheets(parser_source, **common)
     # Keep the large worksheet and XML catalogs lazy. Each record is emitted
     # to the destination as its underlying XML element closes.
-    cells = iter_xlsx_cells(parser_source, manifest.sheets, **common)
+    cells = iter_xlsx_cells(parser_source, manifest.sheets, **common, **worksheet_limit)
     structures = iter_xlsx_structures(
-        parser_source, **common, max_total_elements=options.max_structure_elements,
+        parser_source, **common, **worksheet_limit,
+        max_total_elements=options.max_structure_elements,
     )
     relationships = read_xlsx_relationships(parser_source, **common)
     objects = read_xlsx_objects(
