@@ -1,0 +1,139 @@
+#!/usr/bin/env python3
+"""Generate and benchmark a large standard XLSX package without loading it whole."""
+from __future__ import annotations
+
+import argparse
+import json
+import platform
+import tempfile
+import time
+import zipfile
+from pathlib import Path
+from typing import Any
+
+try:
+    import resource
+except ImportError:  # pragma: no cover - Windows
+    resource = None
+
+
+_CONTENT_TYPES = b"""<?xml version="1.0" encoding="UTF-8"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
+  <Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
+</Types>"""
+_ROOT_RELS = b"""<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>
+</Relationships>"""
+_WORKBOOK = b"""<?xml version="1.0" encoding="UTF-8"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+          xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <sheets><sheet name="Data" sheetId="1" r:id="rId1"/></sheets>
+</workbook>"""
+_WORKBOOK_RELS = b"""<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
+</Relationships>"""
+
+
+def write_synthetic_xlsx(path: Path, rows: int) -> None:
+    """Write a valid one-sheet workbook using a streaming ZIP member writer."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(
+        path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=1
+    ) as archive:
+        archive.writestr("[Content_Types].xml", _CONTENT_TYPES)
+        archive.writestr("_rels/.rels", _ROOT_RELS)
+        archive.writestr("xl/workbook.xml", _WORKBOOK)
+        archive.writestr("xl/_rels/workbook.xml.rels", _WORKBOOK_RELS)
+        sheet_info = zipfile.ZipInfo("xl/worksheets/sheet1.xml")
+        sheet_info.compress_type = zipfile.ZIP_DEFLATED
+        with archive.open(sheet_info, "w") as sheet:
+            sheet.write(
+                b'<?xml version="1.0" encoding="UTF-8"?>'
+                b'<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+                b"<sheetData>"
+            )
+            for index in range(1, rows + 1):
+                sheet.write(
+                    (
+                        f'<row r="{index}">'
+                        f'<c r="A{index}" t="inlineStr"><is><t>row-{index}</t></is></c>'
+                        f'<c r="B{index}"><v>{index}</v></c>'
+                        f"</row>"
+                    ).encode("ascii")
+                )
+            sheet.write(b"</sheetData></worksheet>")
+
+
+def peak_rss_megabytes() -> float | None:
+    if resource is None:
+        return None
+    value = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    if platform.system() == "Darwin":
+        return round(value / (1024 * 1024), 2)
+    return round(value / 1024, 2)
+
+
+def run_benchmark(args: argparse.Namespace, workbook: Path) -> dict[str, Any]:
+    from xlsxflow import read_xlsx_arrow
+
+    started = time.perf_counter()
+    with read_xlsx_arrow(
+        workbook,
+        storage=args.storage,
+        source_storage=args.source_storage,
+        batch_size=args.batch_size,
+        staging_directory=args.staging_directory,
+    ) as catalog:
+        relation = catalog.tables["cells"]
+        cell_rows = relation.row_count if hasattr(relation, "row_count") else relation.num_rows
+        report = catalog.report
+        result = {
+            "rows_generated": args.rows,
+            "cell_rows": cell_rows,
+            "reported_cells": report.cell_count,
+            "source_size_bytes": report.source_size_bytes,
+            "storage": args.storage,
+            "source_storage": args.source_storage,
+            "batch_size": args.batch_size,
+        }
+    result["elapsed_seconds"] = round(time.perf_counter() - started, 3)
+    result["peak_rss_megabytes"] = peak_rss_megabytes()
+    return result
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--rows", type=int, default=250_000)
+    parser.add_argument("--storage", choices=("memory", "parquet"), default="parquet")
+    parser.add_argument("--source-storage", choices=("memory", "file"), default="file")
+    parser.add_argument("--batch-size", type=int, default=32_768)
+    parser.add_argument("--staging-directory", type=Path)
+    parser.add_argument("--output-xlsx", type=Path)
+    args = parser.parse_args()
+
+    if args.rows < 1:
+        parser.error("--rows must be positive")
+    if args.batch_size < 1:
+        parser.error("--batch-size must be positive")
+
+    if args.output_xlsx is not None:
+        workbook = args.output_xlsx.expanduser()
+        write_synthetic_xlsx(workbook, args.rows)
+        result = run_benchmark(args, workbook)
+    else:
+        with tempfile.TemporaryDirectory(prefix="xlsxflow-benchmark-") as directory:
+            workbook = Path(directory) / "synthetic.xlsx"
+            write_synthetic_xlsx(workbook, args.rows)
+            result = run_benchmark(args, workbook)
+
+    print(json.dumps(result, indent=2, sort_keys=True))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
