@@ -142,7 +142,7 @@ class SQLiteArrowSink:
         self._require_active()
         assert self._target is not None
         target = self._target.relation(relation)
-        target.validate_batch(relation, batch)
+        self._target.validate_batch(relation, batch)
         if batch.num_rows == 0:
             return
         names = [column.name for column in target.columns]

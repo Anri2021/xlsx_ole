@@ -119,9 +119,10 @@ def read_xlsx_arrow(
     if not isinstance(effective_options, InventoryOptions):
         raise TypeError("options must be an InventoryOptions instance")
     if include_part_blobs is None:
-        include_part_blobs = (
-            effective_options.include_package_part_blobs if options is not None else False
-        )
+        # The Arrow adapter uses the original ZIP as canonical BLOB storage.
+        # Explicitly request include_part_blobs=True to duplicate package
+        # members into Arrow columns.
+        include_part_blobs = False
     if not isinstance(include_part_blobs, bool):
         raise TypeError("include_part_blobs must be boolean")
     effective_options = replace(

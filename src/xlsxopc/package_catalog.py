@@ -212,12 +212,25 @@ def read_xlsx_package_parts(
                 ))
                 continue
             try:
-                raw = package.read(info)
-                if len(raw) != info.file_size:
+                digest_builder = hashlib.sha256()
+                chunks = [] if include_blobs else None
+                bytes_read = 0
+                # Decompress in bounded chunks. Keep only the digest when the
+                # caller has chosen the original ZIP as canonical BLOB owner.
+                with package.open(info, "r") as member:
+                    while True:
+                        chunk = member.read(1024 * 1024)
+                        if not chunk:
+                            break
+                        bytes_read += len(chunk)
+                        digest_builder.update(chunk)
+                        if chunks is not None:
+                            chunks.append(chunk)
+                if bytes_read != info.file_size:
                     raise XlsxCatalogError(
-                        f"part length mismatch for {info.filename}: {len(raw)} != {info.file_size}"
+                        f"part length mismatch for {info.filename}: {bytes_read} != {info.file_size}"
                     )
-                digest = hashlib.sha256(raw).hexdigest()
+                raw = b"".join(chunks) if chunks is not None else None
                 records.append(XlsxPackagePart(
                     part_name=info.filename,
                     content_type=content_types.get(info.filename),
@@ -225,7 +238,7 @@ def read_xlsx_package_parts(
                     compressed_size=info.compress_size,
                     size=info.file_size,
                     crc32=info.CRC,
-                    sha256=digest,
+                    sha256=digest_builder.hexdigest(),
                     raw_blob=raw,
                 ))
             except (zipfile.BadZipFile, OSError, RuntimeError, KeyError, XlsxCatalogError) as exc:

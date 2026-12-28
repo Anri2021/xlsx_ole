@@ -7,7 +7,14 @@ import zipfile
 
 import pytest
 
-from xlsxflow import MappingPlan, TargetContract, compile_mapping_queries, cue_schema_path
+from xlsxflow import (
+    ExecutionPlan,
+    MappingPlan,
+    TargetContract,
+    compile_execution_plan_queries,
+    compile_mapping_queries,
+    cue_schema_path,
+)
 
 
 REL_NS = "http://schemas.openxmlformats.org/package/2006/relationships"
@@ -63,6 +70,63 @@ def _minimal_xlsx() -> tuple[bytes, bytes]:
         for name, data in entries.items():
             archive.writestr(name, data)
     return output.getvalue(), opaque_payload
+
+
+def _dag_plan():
+    return {
+        "plan_version": "1",
+        "nodes": [
+            {"id": "scan_customers", "op": "scan", "relation": "customers"},
+            {"id": "scan_orders", "op": "scan", "relation": "orders"},
+            {
+                "id": "joined",
+                "op": "join",
+                "left": "scan_customers",
+                "right": "scan_orders",
+                "kind": "inner",
+                "on": [{"left_column": "id", "right_column": "customer_id"}],
+                "select": [
+                    {"name": "customer", "side": "left", "column": "name"},
+                    {"name": "amount", "side": "right", "column": "total"},
+                ],
+            },
+            {
+                "id": "projected",
+                "op": "project",
+                "input": "joined",
+                "columns": [
+                    {"name": "customer", "expr": {"column": "customer"}},
+                    {"name": "amount", "expr": {"column": "amount"}},
+                ],
+            },
+            {
+                "id": "filtered",
+                "op": "filter",
+                "input": "projected",
+                "predicate": {
+                    "op": "gt",
+                    "args": [{"column": "amount"}, {"literal": 20}],
+                },
+            },
+            {
+                "id": "grouped",
+                "op": "aggregate",
+                "input": "filtered",
+                "group_by": [{"name": "customer", "expr": {"column": "customer"}}],
+                "measures": [
+                    {"name": "total_amount", "function": "sum", "expr": {"column": "amount"}}
+                ],
+            },
+            {
+                "id": "ordered",
+                "op": "sort",
+                "input": "grouped",
+                "order_by": [{"column": "total_amount", "direction": "desc"}],
+            },
+            {"id": "top_customers", "op": "limit", "input": "ordered", "limit": 10},
+        ],
+        "outputs": [{"relation": "customer_totals", "node": "top_customers"}],
+    }
 
 
 def test_target_contract_rejects_duplicates_and_invalid_types():
@@ -143,6 +207,95 @@ def test_mapping_cast_must_match_target_logical_type():
         compile_mapping_queries(tables, _target(), mapping)
 
 
+def test_execution_plan_compiles_multiple_relational_operators_to_dag_ctes():
+    tables = {
+        "customers": SimpleNamespace(column_names=["id", "name"]),
+        "orders": SimpleNamespace(column_names=["customer_id", "total"]),
+    }
+    target = TargetContract.from_dict({
+        "contract_version": "1",
+        "relations": [{
+            "name": "customer_totals",
+            "columns": [
+                {"name": "customer", "type": "utf8"},
+                {"name": "total_amount", "type": "int64"},
+            ],
+        }],
+    })
+    queries = compile_execution_plan_queries(tables, target, _dag_plan())
+    sql = queries["customer_totals"]
+    assert 'INNER JOIN "scan_orders"' in sql
+    assert "WHERE" in sql and "SUM(" in sql
+    assert "GROUP BY" in sql and "ORDER BY" in sql and "LIMIT 10" in sql
+
+
+def test_execution_plan_rejects_cycles_missing_inputs_and_unsafe_expressions():
+    cycle = {
+        "plan_version": "1",
+        "nodes": [
+            {"id": "a", "op": "filter", "input": "b", "predicate": {"literal": True}},
+            {"id": "b", "op": "filter", "input": "a", "predicate": {"literal": True}},
+        ],
+        "outputs": [{"relation": "out", "node": "a"}],
+    }
+    with pytest.raises(ValueError, match="cycle"):
+        ExecutionPlan.from_dict(cycle)
+
+    missing = {
+        "plan_version": "1",
+        "nodes": [{"id": "a", "op": "filter", "input": "absent", "predicate": {"literal": True}}],
+        "outputs": [{"relation": "out", "node": "a"}],
+    }
+    with pytest.raises(ValueError, match="missing inputs"):
+        ExecutionPlan.from_dict(missing)
+
+    tables = {"cells": SimpleNamespace(column_names=["value"])}
+    target = TargetContract.from_dict({
+        "contract_version": "1",
+        "relations": [{"name": "out", "columns": [{"name": "value", "type": "utf8"}]}],
+    })
+    injection = {
+        "plan_version": "1",
+        "nodes": [
+            {"id": "source", "op": "scan", "relation": "cells"},
+            {
+                "id": "filter",
+                "op": "filter",
+                "input": "source",
+                "predicate": {"op": "eq", "args": [
+                    {"column": "value"}, {"literal": "x' OR TRUE --"}
+                ]},
+            },
+        ],
+        "outputs": [{"relation": "out", "node": "filter"}],
+    }
+    query = compile_execution_plan_queries(tables, target, injection)["out"]
+    assert "x'' OR TRUE --" in query
+
+
+def test_execution_plan_distinct_and_union_all():
+    tables = {
+        "a": SimpleNamespace(column_names=["value"]),
+        "b": SimpleNamespace(column_names=["value"]),
+    }
+    target = TargetContract.from_dict({
+        "contract_version": "1",
+        "relations": [{"name": "values", "columns": [{"name": "value", "type": "utf8"}]}],
+    })
+    plan = {
+        "plan_version": "1",
+        "nodes": [
+            {"id": "left", "op": "scan", "relation": "a"},
+            {"id": "right", "op": "scan", "relation": "b"},
+            {"id": "left_distinct", "op": "distinct", "input": "left"},
+            {"id": "combined", "op": "union_all", "inputs": ["left_distinct", "right"]},
+        ],
+        "outputs": [{"relation": "values", "node": "combined"}],
+    }
+    sql = compile_execution_plan_queries(tables, target, plan)["values"]
+    assert "SELECT DISTINCT" in sql and "UNION ALL" in sql
+
+
 def test_arrow_path_rejects_cfb_inspection_even_without_engine_dependency():
     from xlsxcontract import InventoryOptions
     from xlsxflow import read_xlsx_arrow
@@ -151,7 +304,7 @@ def test_arrow_path_rejects_cfb_inspection_even_without_engine_dependency():
         read_xlsx_arrow(b"not-read", options=InventoryOptions(inspect_cfb_parts=True))
 
 
-def test_read_xlsx_arrow_builds_catalog_and_preserves_embedded_bytes_as_opaque_part():
+def test_read_xlsx_arrow_catalogs_standard_parts_and_lazily_reads_opaque_payloads():
     pytest.importorskip("pyarrow")
     from xlsxflow import read_xlsx_arrow
 
@@ -164,25 +317,40 @@ def test_read_xlsx_arrow_builds_catalog_and_preserves_embedded_bytes_as_opaque_p
     cell = catalog.tables["cells"].to_pylist()[0]
     assert cell["cell_reference"] == "A1"
 
-    part_rows = catalog.tables["package_parts"].to_pylist()
-    embedded_part = next(row for row in part_rows if row["part_name"] == "xl/embeddings/object.bin")
-    assert embedded_part["raw_blob"] == opaque_payload
+    assert "raw_blob" not in catalog.tables["sources"].column_names
+    assert "raw_blob" not in catalog.tables["package_parts"].column_names
+    assert catalog.read_part_bytes("xl/embeddings/object.bin") == opaque_payload
 
     objects = catalog.tables["embedded_objects"]
     assert objects.num_rows == 1
     assert "raw_blob" not in objects.column_names
     assert objects.to_pylist()[0]["target_part"] == "xl/embeddings/object.bin"
+    with pytest.raises(FileNotFoundError):
+        catalog.read_part_bytes("xl/embeddings/missing.bin")
+
+
+def test_arrow_can_include_package_part_blobs_explicitly():
+    pytest.importorskip("pyarrow")
+    from xlsxflow import read_xlsx_arrow
+
+    source_bytes, opaque_payload = _minimal_xlsx()
+    catalog = read_xlsx_arrow(source_bytes, include_part_blobs=True)
+    assert "raw_blob" in catalog.tables["package_parts"].column_names
+    part = next(
+        row for row in catalog.tables["package_parts"].to_pylist()
+        if row["part_name"] == "xl/embeddings/object.bin"
+    )
+    assert part["raw_blob"] == opaque_payload
 
 
 def test_cue_schema_resources_are_packaged():
-    for name in ("catalog", "target", "mapping"):
-        resource = cue_schema_path(name)
-        assert resource.is_file()
+    for name in ("catalog", "target", "mapping", "plan"):
+        assert cue_schema_path(name).is_file()
     with pytest.raises(ValueError, match="unknown CUE schema"):
         cue_schema_path("unknown")
 
 
-def test_cue_cli_validates_target_and_mapping_contracts():
+def test_cue_cli_validates_target_mapping_and_execution_plan_contracts():
     if shutil.which("cue") is None:
         pytest.skip("CUE CLI is not installed")
     from xlsxflow import validate_with_cue
@@ -190,13 +358,12 @@ def test_cue_cli_validates_target_and_mapping_contracts():
     target = {
         "contract_version": "1",
         "relations": [{
-            "name": "sheet_cells",
+            "name": "customer_totals",
             "columns": [
-                {"name": "sheet_name", "type": "utf8", "nullable": False},
-                {"name": "cell_ref", "type": "utf8", "nullable": False},
-                {"name": "value", "type": "utf8", "nullable": True},
+                {"name": "customer", "type": "utf8", "nullable": False},
+                {"name": "total_amount", "type": "int64", "nullable": False},
             ],
-            "primary_key": ["sheet_name", "cell_ref"],
+            "primary_key": ["customer"],
         }],
     }
     mapping = {
@@ -204,16 +371,16 @@ def test_cue_cli_validates_target_and_mapping_contracts():
         "lossy_conversion_policy": "reject",
         "relations": [{
             "source_relation": "cells",
-            "target_relation": "sheet_cells",
+            "target_relation": "customer_totals",
             "projections": [
-                {"target_column": "sheet_name", "source_column": "sheet_name"},
-                {"target_column": "cell_ref", "source_column": "cell_reference"},
-                {"target_column": "value", "source_column": "value_text"},
+                {"target_column": "customer", "source_column": "sheet_name"},
+                {"target_column": "total_amount", "source_column": "row", "cast_to": "int64"},
             ],
         }],
     }
     validate_with_cue(target, "target", "#TargetContract")
     validate_with_cue(mapping, "mapping", "#MappingPlan")
+    validate_with_cue(_dag_plan(), "plan", "#ExecutionPlan")
     invalid_target = {
         "contract_version": "1",
         "relations": [{
@@ -225,7 +392,83 @@ def test_cue_cli_validates_target_and_mapping_contracts():
         validate_with_cue(invalid_target, "target", "#TargetContract")
 
 
-def test_datafusion_exports_substrait_and_streams_to_transactional_sink():
+def test_datafusion_dag_executes_join_filter_project_aggregate_sort_and_limit():
+    pytest.importorskip("datafusion")
+    import pyarrow as pa
+
+    from xlsxflow import ArrowCatalog, DataFusionEngine, write_execution_plan_results
+    from xlsxcontract import InventoryReport, SourceRecord
+
+    source = SourceRecord(
+        source_id="source-1", file_name="source.xlsx", byte_size=1,
+        sha256="0" * 64, raw_blob=b"x",
+    )
+    report = InventoryReport(
+        source_id="source-1", file_name="source.xlsx", source_size_bytes=1,
+        source_sha256="0" * 64, package_part_count=0, sheet_count=0,
+        relationship_count=0, cell_count=0, structure_count=0,
+        embedded_object_count=0, control_count=0, cfb_container_count=0,
+        records_written=0, diagnostic_count=0, complete=True, incomplete_reasons=(),
+    )
+    catalog = ArrowCatalog(
+        source=source,
+        tables={
+            "customers": pa.table({
+                "id": pa.array([1, 2], type=pa.int64()),
+                "name": ["Ada", "Bob"],
+            }),
+            "orders": pa.table({
+                "customer_id": pa.array([1, 1, 2, 2], type=pa.int64()),
+                "total": pa.array([10, 35, 50, 12], type=pa.int64()),
+            }),
+        },
+        report=report,
+    )
+    target = TargetContract.from_dict({
+        "contract_version": "1",
+        "relations": [{
+            "name": "customer_totals",
+            "columns": [
+                {"name": "customer", "type": "utf8", "nullable": False},
+                {"name": "total_amount", "type": "int64", "nullable": False},
+            ],
+        }],
+    })
+
+    class Sink:
+        def __init__(self):
+            self.rows = []
+            self.started = False
+            self.committed = False
+            self.rolled_back = False
+
+        def begin(self, received_source, target_contract):
+            self.started = True
+
+        def write_batch(self, relation, batch):
+            self.rows.extend(batch.to_pylist())
+
+        def commit(self):
+            self.committed = True
+
+        def rollback(self):
+            self.rolled_back = True
+            self.rows.clear()
+
+    sink = Sink()
+    result = write_execution_plan_results(
+        catalog, target, _dag_plan(), sink, engine=DataFusionEngine()
+    )
+    assert sink.started and sink.committed and not sink.rolled_back
+    assert result.row_counts == {"customer_totals": 2}
+    assert sorted(sink.rows, key=lambda row: row["customer"]) == [
+        {"customer": "Ada", "total_amount": 35},
+        {"customer": "Bob", "total_amount": 50},
+    ]
+    assert "relations" in result.substrait_plans["customer_totals"]
+
+
+def test_datafusion_exports_substrait_and_rolls_back_failed_arrow_sink():
     pytest.importorskip("datafusion")
     import pyarrow as pa
 
@@ -233,11 +476,8 @@ def test_datafusion_exports_substrait_and_streams_to_transactional_sink():
     from xlsxcontract import InventoryReport, SourceRecord
 
     source = SourceRecord(
-        source_id="source-1",
-        file_name="source.xlsx",
-        byte_size=1,
-        sha256="0" * 64,
-        raw_blob=b"x",
+        source_id="source-1", file_name="source.xlsx", byte_size=1,
+        sha256="0" * 64, raw_blob=b"x",
     )
     report = InventoryReport(
         source_id="source-1", file_name="source.xlsx", source_size_bytes=1,
@@ -255,42 +495,7 @@ def test_datafusion_exports_substrait_and_streams_to_transactional_sink():
         })},
         report=report,
     )
-
-    class Sink:
-        def __init__(self, fail=False):
-            self.rows = []
-            self.started = False
-            self.committed = False
-            self.rolled_back = False
-            self.fail = fail
-
-        def begin(self, received_source, target):
-            assert received_source.source_id == "source-1"
-            self.started = True
-
-        def write_batch(self, relation, batch):
-            if self.fail:
-                raise RuntimeError("target write failed")
-            self.rows.extend(batch.to_pylist())
-
-        def commit(self):
-            self.committed = True
-
-        def rollback(self):
-            self.rolled_back = True
-            self.rows.clear()
-
-    target = TargetContract.from_dict({
-        "contract_version": "1",
-        "relations": [{
-            "name": "sheet_cells",
-            "columns": [
-                {"name": "sheet_name", "type": "utf8", "nullable": False},
-                {"name": "cell_ref", "type": "utf8", "nullable": False},
-                {"name": "value", "type": "utf8", "nullable": False},
-            ],
-        }],
-    })
+    target = _target()
     mapping = MappingPlan.from_dict({
         "mapping_version": "1",
         "relations": [{
@@ -303,24 +508,31 @@ def test_datafusion_exports_substrait_and_streams_to_transactional_sink():
             ],
         }],
     })
-    engine = DataFusionEngine()
-    sink = Sink()
-    result = write_datafusion_results(catalog, target, mapping, sink, engine=engine)
-    assert sink.started and sink.committed and not sink.rolled_back
-    assert result.row_counts["sheet_cells"] == 2
-    assert result.batch_counts["sheet_cells"] >= 1
-    assert "relations" in result.substrait_plans["sheet_cells"]
-    assert sorted(sink.rows, key=lambda row: row["cell_ref"]) == [
-        {"sheet_name": "Data", "cell_ref": "A1", "value": "17"},
-        {"sheet_name": "Data", "cell_ref": "A2", "value": "23"},
-    ]
 
-    failing_sink = Sink(fail=True)
+    class Sink:
+        def __init__(self):
+            self.started = False
+            self.committed = False
+            self.rolled_back = False
+
+        def begin(self, received_source, target_contract):
+            self.started = True
+
+        def write_batch(self, relation, batch):
+            raise RuntimeError("target write failed")
+
+        def commit(self):
+            self.committed = True
+
+        def rollback(self):
+            self.rolled_back = True
+
+    sink = Sink()
     with pytest.raises(RuntimeError, match="target write failed"):
-        write_datafusion_results(catalog, target, mapping, failing_sink, engine=engine)
-    assert failing_sink.started
-    assert failing_sink.rolled_back
-    assert not failing_sink.committed
+        write_datafusion_results(
+            catalog, target, mapping, sink, engine=DataFusionEngine()
+        )
+    assert sink.started and sink.rolled_back and not sink.committed
 
 
 def test_sqlite_arrow_sink_persists_source_and_target_rows_transactionally():
@@ -330,7 +542,7 @@ def test_sqlite_arrow_sink_persists_source_and_target_rows_transactionally():
     from xlsxflow import read_xlsx_arrow, write_datafusion_results
     from examples.sqlite_arrow_sink import SQLiteArrowSink
 
-    source_bytes, opaque_payload = _minimal_xlsx()
+    source_bytes, _ = _minimal_xlsx()
     catalog = read_xlsx_arrow(source_bytes)
     target = TargetContract.from_dict({
         "contract_version": "1",
@@ -395,8 +607,17 @@ def test_sqlite_arrow_sink_rolls_back_source_schema_and_rows_after_failure():
         "nodes": [
             {"id": "cells", "op": "scan", "relation": "cells"},
             {"id": "duplicate_rows", "op": "union_all", "inputs": ["cells", "cells"]},
+            {
+                "id": "target_shape",
+                "op": "project",
+                "input": "duplicate_rows",
+                "columns": [
+                    {"name": "cell_reference", "expr": {"column": "cell_reference"}},
+                    {"name": "value_raw", "expr": {"column": "value_raw"}},
+                ],
+            },
         ],
-        "outputs": [{"relation": "cell_values", "node": "duplicate_rows"}],
+        "outputs": [{"relation": "cell_values", "node": "target_shape"}],
     })
 
     with sqlite3.connect(":memory:") as connection:
@@ -409,3 +630,13 @@ def test_sqlite_arrow_sink_rolls_back_source_schema_and_rows_after_failure():
             "AND name IN ('_xlsxflow_sources', 'cell_values')"
         ).fetchall()
         assert remaining == []
+
+
+def test_arrow_default_omits_part_blobs_even_when_inventory_options_are_supplied():
+    pytest.importorskip("pyarrow")
+    from xlsxcontract import InventoryOptions
+    from xlsxflow import read_xlsx_arrow
+
+    source_bytes, _ = _minimal_xlsx()
+    catalog = read_xlsx_arrow(source_bytes, options=InventoryOptions(max_entries=100))
+    assert "raw_blob" not in catalog.tables["package_parts"].column_names
