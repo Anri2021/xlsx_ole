@@ -186,3 +186,12 @@ Worksheet cell iteration has a separate `max_shared_strings_size` cap (default: 
 `max_xml_size` remains dedicated to small workbook/relationship metadata. This avoids rejecting large shared-string parts merely because they exceed the metadata XML limit. `InventoryOptions.max_shared_strings_size` exposes the independent cap through the database-neutral inventory pipeline.
 
 The disk-backed lookup bounds the *lookup index* memory; it does not override `include_package_part_blobs`. When package-part BLOB retention is enabled, the caller has explicitly requested those decompressed parts to be retained in the sink. For lower peak memory use `include_package_part_blobs=False` and preserve the original XLSX through the source snapshot.
+
+
+Benchmark the disk-backed Shared Strings path with:
+
+```bash
+python benchmarks/benchmark_large_xlsx.py --rows 1000000 --shared-strings --storage parquet --source-storage file
+```
+
+This generates one distinct shared string per row, writes the synthetic SST incrementally, and reports peak RSS and ingestion time. Run it in a separate process from the inline-string benchmark when comparing peak memory.
