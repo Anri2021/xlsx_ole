@@ -60,7 +60,7 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -e ".[engine-test]"
       - name: Run CUE, Arrow, Substrait and DataFusion integration tests
-        run: python -m pytest -q tests/test_xlsxflow.py
+        run: python -m pytest -q tests/test_xlsxflow.py tests/test_schema_evolution.py
 
   libreoffice-compat:
     runs-on: ubuntu-latest
