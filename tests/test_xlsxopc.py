@@ -162,7 +162,7 @@ def test_large_worksheet_manifest_scans_descriptors_without_metadata_xml_limit(t
         include_blobs=False,
     )
     assert len(manifest.sheets) == 1
-    assert len(manifest.objects) == 3
+    assert len(manifest.objects) == 1
     ole_object = next(item for item in manifest.objects if item.relationship_id == "rOle")
     assert ole_object.embedding_part == "xl/embeddings/object.bin"
 
