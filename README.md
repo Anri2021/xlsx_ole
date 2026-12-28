@@ -207,7 +207,7 @@ These settings are checked against Arrow's nested field metadata and actual valu
 
 Worksheet parts are handled separately from small metadata XML. The default `max_xml_size` (16 MiB) applies to workbook, relationships, drawing, and property XML. Worksheet XML is streamed and has a separate optional `max_worksheet_xml_size`; by default this is `None`, meaning the already-enforced `max_total_uncompressed` package budget (512 MiB).
 
-`read_xlsx_manifest()` streams each worksheet to capture only complete `oleObject` and `control` descriptor subtrees. It does not construct a full worksheet XML tree. `iter_xlsx_cells()` and `iter_xlsx_structures()` also use incremental XML parsing and release completed nodes. Shared strings and individual descriptor subtrees still require bounded lookup memory.
+`read_xlsx_manifest()` streams each worksheet to capture only complete `oleObject` and `control` descriptor subtrees. It does not construct a full worksheet XML tree. `iter_xlsx_cells()` and `iter_xlsx_structures()` also use incremental XML parsing and release completed nodes. Large Shared Strings are indexed in a temporary SQLite file; only small tables and current descriptor subtrees remain in memory.
 
 The synthetic large-workbook benchmark accepts `--max-worksheet-xml-size` for an explicit per-worksheet cap; by default it uses the total package budget.
 
