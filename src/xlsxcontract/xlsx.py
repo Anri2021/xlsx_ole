@@ -160,6 +160,12 @@ def write_xlsx_inventory(
         or options.max_worksheet_xml_size < 1
     ):
         raise ValueError("max_worksheet_xml_size must be a positive integer or None")
+    if options.max_shared_strings_size is not None and (
+        not isinstance(options.max_shared_strings_size, int)
+        or isinstance(options.max_shared_strings_size, bool)
+        or options.max_shared_strings_size < 1
+    ):
+        raise ValueError("max_shared_strings_size must be a positive integer or None")
     source_blob, file_name, source_size, source_sha256, source_path = _snapshot_source(
         source, storage=source_storage, directory=source_directory
     )
@@ -173,6 +179,7 @@ def write_xlsx_inventory(
         "max_xml_size": options.max_xml_size,
     }
     worksheet_limit = {"max_worksheet_xml_size": options.max_worksheet_xml_size}
+    shared_string_limit = {"max_shared_strings_size": options.max_shared_strings_size}
 
     # Complete the source-side inventory before opening a destination transaction.
     parts = read_xlsx_package_parts(
@@ -186,7 +193,9 @@ def write_xlsx_inventory(
     sheets = read_xlsx_sheets(parser_source, **common)
     # Keep the large worksheet and XML catalogs lazy. Each record is emitted
     # to the destination as its underlying XML element closes.
-    cells = iter_xlsx_cells(parser_source, manifest.sheets, **common, **worksheet_limit)
+    cells = iter_xlsx_cells(
+        parser_source, manifest.sheets, **common, **worksheet_limit, **shared_string_limit
+    )
     structures = iter_xlsx_structures(
         parser_source, **common, **worksheet_limit,
         max_total_elements=options.max_structure_elements,
