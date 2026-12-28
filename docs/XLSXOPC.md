@@ -52,3 +52,7 @@ For a database-independent transfer contract and sink protocol see
 `iter_xlsx_cells(source, sheets=None, ...)` הוא iterator שמנתח את worksheet XML דרך `ZipFile.open()` ו־`ElementTree.iterparse()`. תאי XML ושורות שכבר עובדו מנוקים מהעץ, ולכן אין צורך לטעון את כל XML של כל גיליון לעץ ElementTree או לשמור את כל רשומות התאים בזיכרון. טבלת shared strings נשארת lookup table בגודל מוגבל על ידי `max_xml_size`.
 
 `read_xlsx_cells()` נשארת פונקציית נוחות תואמת שמחזירה tuple ממוין. לקבצים גדולים יש להעדיף את iterator ולבנות batches ביעד.
+
+## Streaming של מבני XML
+
+`iter_xlsx_structures(source, ...)` מנתחת חלקי XML דרך `ElementTree.iterparse()` ומנקה nodes לאחר השלמתם. היא מחזירה records עם `ordinal` בסדר preorder המקורי, אך ה־iterator עצמו מפיק אותם כשהאלמנט נסגר (postorder) כדי לשמור על text מלא. `read_xlsx_structures()` נשאר wrapper תואם שממיין לפי סדר החבילה וה־ordinal ומחזיר tuple.
