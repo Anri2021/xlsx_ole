@@ -125,7 +125,7 @@ ArrowSink הוא הממשק היחיד שהמנוע דורש מהיעד: begin, 
 
 xlsxopc.iter_xlsx_cells() ו־xlsxopc.iter_xlsx_structures() קוראים worksheet/XML בהדרגה ומנקים nodes שכבר עובדו. write_xlsx_inventory() מזרים את הרשומות האלה ישירות ל־CatalogSink, בלי לבנות tuple של כל התאים או המבנים. במצב storage="parquet", הרשומות נכתבות לקובצי Parquet במנות, ו־DataFusion קורא אותן מהדיסק.
 
-המקור המקורי נשמר כ־bytes אחד ב־SourceRecord כדי להבטיח שימור byte-for-byte וקריאה עצלה של חלקים בינאריים. לכן עדיין יש עלות זיכרון בגודל קובץ ה־XLSX המקורי ובטבלאות lookup מוגבלות (למשל shared strings). אין לטעון שזרם הבתים המקורי מועבר ללא buffering כלל. הזרמת רשומות הקטלוג וה־relations ל־Parquet, עם זאת, אינה תלויה עוד במספר התאים כגודל אובייקט Python יחיד.
+שימור המקור byte-for-byte נעשה באחת משתי דרכים: ב־source_storage="memory" המקור נמצא פעם אחת ב־SourceRecord.raw_blob; ב־source_storage="file" המקור נשמר בקובץ snapshot זמני, וקוראי ZIP/XML עובדים ישירות ממנו בלי להחזיק עותק מלא של ה־XLSX בזיכרון. בשני המצבים נדרשת עדיין זיכרון לטבלאות lookup מוגבלות כגון shared strings. הזרמת רשומות הקטלוג וה־relations ל־Parquet אינה תלויה עוד במספר התאים כגודל אובייקט Python יחיד.
 
 ראו docs/ARCHITECTURE.md, docs/SCHEMA_ENGINE.md, docs/DATABASE_CONTRACT.md, docs/XLSXOPC.md, ומתאם SQLite ב־examples/sqlite_arrow_sink.py.
 
