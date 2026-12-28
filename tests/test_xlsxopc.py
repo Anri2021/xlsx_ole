@@ -383,3 +383,21 @@ def test_shared_strings_use_separate_xml_structure_catalog_limit(tmp_path):
         and item.element_name == "xml_part_skipped_size_limit"
     )
     assert "max_shared_strings_size" in skipped.attributes
+
+
+def test_large_workbook_benchmark_can_generate_disk_backed_shared_strings(tmp_path, monkeypatch):
+    import xlsxopc.package_catalog as package_catalog
+    from benchmarks.benchmark_large_xlsx import write_synthetic_xlsx
+
+    monkeypatch.setattr(package_catalog, "_SHARED_STRINGS_MEMORY_THRESHOLD", 64)
+    path = tmp_path / "benchmark-shared-strings.xlsx"
+    write_synthetic_xlsx(path, rows=5, shared_strings=True)
+
+    cells = list(iter_xlsx_cells(
+        path,
+        max_xml_size=2_048,
+        max_shared_strings_size=8_192,
+    ))
+    assert [item.value_text for item in cells if item.cell_type == "s"] == [
+        "row-1", "row-2", "row-3", "row-4", "row-5"
+    ]
