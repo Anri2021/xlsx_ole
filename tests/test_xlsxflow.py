@@ -1132,6 +1132,7 @@ def test_database_contract_requires_relationships_to_reference_candidate_keys():
                 "fields": [
                     {"name": "id", "type": "int64", "nullable": False},
                     {"name": "external_id", "type": "utf8", "nullable": False},
+                    {"name": "unindexed_name", "type": "utf8", "nullable": False},
                 ],
                 "primary_key": ["id"],
                 "unique_constraints": [["external_id"]],
@@ -1158,6 +1159,7 @@ def test_database_contract_requires_relationships_to_reference_candidate_keys():
     contract = DatabaseContract.from_dict(value)
     assert contract.relationships[0].source_key == ("external_id",)
 
-    value["relationships"][0]["source_key"] = ["id", "external_id"]
+    value["relationships"][0]["source_key"] = ["unindexed_name"]
+    value["relationships"][0]["target_key"] = ["unindexed_name"]
     with pytest.raises(ValueError, match="source_key must reference a declared"):
         DatabaseContract.from_dict(value)
