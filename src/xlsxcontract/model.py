@@ -1,7 +1,6 @@
 """Versioned, database-neutral records emitted by the XLSX helper libraries."""
 from __future__ import annotations
 from dataclasses import dataclass
-from datetime import datetime
 import io
 from pathlib import Path
 from typing import Any, Iterator, Mapping, Protocol, TypeAlias, runtime_checkable
@@ -188,60 +187,9 @@ class DiagnosticRecord:
     code: str
     message: str
 
-@dataclass(frozen=True)
-class CfbContainerRecord:
-    source_id: str
-    part_name: str
-    byte_size: int
-    sha256: str | None
-    status: str
-    container_info: Mapping[str, Any]
-    metadata: Mapping[str, Any]
-    errors: tuple[str, ...]
-
-@dataclass(frozen=True)
-class CfbDirectoryRecord:
-    source_id: str
-    container_part: str
-    directory_id: int
-    path: tuple[str, ...] | None
-    name: str | None
-    entry_type: int
-    entry_type_name: str
-    clsid: str | None
-    stream_size: int
-    fields: Mapping[str, Any]
-
-@dataclass(frozen=True)
-class CfbStorageRecord:
-    source_id: str
-    container_part: str
-    path: tuple[str, ...]
-    clsid: str | None
-    created: datetime | None
-    modified: datetime | None
-    directory_id: int | None
-
-@dataclass(frozen=True)
-class CfbStreamRecord:
-    """A stream reference; raw_blob is opt-in to avoid duplicating container bytes."""
-    source_id: str
-    container_part: str
-    path: tuple[str, ...]
-    size: int
-    sha256: str | None
-    read_status: str
-    read_error: str | None
-    clsid: str | None
-    created: datetime | None
-    modified: datetime | None
-    directory_id: int | None
-    raw_blob: bytes | None = None
-
 CatalogRecord: TypeAlias = (
     PackagePartRecord | SheetRecord | RelationshipRecord | CellRecord
     | StructureRecord | EmbeddedObjectRecord | ControlRecord | DiagnosticRecord
-    | CfbContainerRecord | CfbDirectoryRecord | CfbStorageRecord | CfbStreamRecord
 )
 
 @runtime_checkable
@@ -265,11 +213,6 @@ class InventoryOptions:
     max_part_size: int | None = None
     max_object_size: int | None = 64 * 1024 * 1024
     max_structure_elements: int = 2_000_000
-    inspect_cfb_parts: bool = False
-    include_cfb_stream_blobs: bool = False
-    max_cfb_stream_bytes: int | None = 64 * 1024 * 1024
-    max_cfb_total_stream_bytes: int | None = 256 * 1024 * 1024
-    max_cfb_directory_entries: int | None = 100_000
     include_package_part_blobs: bool = True
 
 @dataclass(frozen=True)
@@ -285,7 +228,6 @@ class InventoryReport:
     structure_count: int
     embedded_object_count: int
     control_count: int
-    cfb_container_count: int
     records_written: int
     diagnostic_count: int
     complete: bool
@@ -294,7 +236,6 @@ class InventoryReport:
 __all__ = [
     "CONTRACT_VERSION", "SourceRecord", "PackagePartRecord", "SheetRecord",
     "RelationshipRecord", "CellRecord", "StructureRecord", "EmbeddedObjectRecord",
-    "ControlRecord", "DiagnosticRecord", "CfbContainerRecord", "CfbDirectoryRecord",
-    "CfbStorageRecord", "CfbStreamRecord", "CatalogRecord", "CatalogSink",
+    "ControlRecord", "DiagnosticRecord", "CatalogRecord", "CatalogSink",
     "InventoryOptions", "InventoryReport",
 ]

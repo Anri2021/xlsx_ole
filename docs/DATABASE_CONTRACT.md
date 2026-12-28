@@ -35,7 +35,7 @@ read_xlsx_arrow() תומכת בשני מצבים:
 
 ## בעלות על BLOB ודיוק המקור
 
-- SourceRecord.raw_blob הוא קובץ XLSX המקורי byte-for-byte ונשמר פעם אחת ב־ArrowCatalog.source.
+- SourceRecord שומר את קובץ המקור byte-for-byte: ב־raw_blob במצב memory, או ב־source_path לקובץ snapshot זמני במצב file.
 - PackagePartRecord.raw_blob הוא אופציונלי. ב־xlsxflow הוא מושמט כברירת מחדל ומוחזר לפי דרישה באמצעות catalog.read_part_bytes(part_name).
 - EmbeddedObjectRecord, ControlRecord ורשומות Relationship מכילות מטא־נתונים והפניות לחלקי OPC; הן אינן משכפלות BLOB.
 - יעדים חיצוניים נשמרים כמחרוזת ואינם נשלפים מהרשת.
@@ -44,7 +44,7 @@ read_xlsx_arrow() תומכת בשני מצבים:
 
 ## גבולות התוכן
 
-החוזה מתאר את מבנה XLSX/OPC. אובייקט מוטמע מזוהה לפי הקשר OPC, Content Type, מיקום והפניה לחלק. הבתים עצמם נשמרים אטומים. אין פענוח של פורמטים מוטמעים במסלול xlsxflow.
+החוזה מתאר את מבנה XLSX/OPC בלבד. אובייקט מוטמע מזוהה לפי הקשר OPC, Content Type, מיקום והפניה לחלק. הבתים נשמרים אטומים. אין פענוח של פורמטים מוטמעים או תתי־פורמטים בינאריים בשכבת xlsxcontract/xlsxflow.
 
 olecore נשאר חבילת תאימות מבודדת ואינו חלק ממסלול XLSX/OPC הרגיל. הקורא ומנוע ההמרה החדשים אינם תלויים בו.
 

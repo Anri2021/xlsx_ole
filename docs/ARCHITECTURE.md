@@ -78,7 +78,7 @@ storage="memory" מחזיר pyarrow.Tables כפי שהיה. storage="parquet" מ
 
 ## שמירת בינאריים וגבולות נאמנות
 
-- ה־XLSX המקורי נשמר ב־SourceRecord.raw_blob ללא שינוי.
+- ה־XLSX המקורי נשמר ב־SourceRecord ללא שינוי: ב־raw_blob במצב memory או בקובץ snapshot במצב file.
 - במסלול xlsxcontract, אפשר לשמור כל חלק OPC פעם אחת ב־PackagePartRecord.raw_blob או להשאיר אותו כחלק מה־ZIP המקורי באמצעות include_package_part_blobs=False.
 - במסלול xlsxflow, ברירת המחדל היא לא להעתיק את הבינאריים לעמודות Arrow/Parquet. ArrowCatalog.read_part_bytes(part_name) שולף חלק לפי דרישה מתוך קובץ המקור השמור.
 - רשומות אובייקט ובקרה מחזיקות הפניות לחלק OPC; מנוע DataFusion אינו ממיר אוטומטית קבצים מוטמעים, תמונות או תוכן בינארי.
