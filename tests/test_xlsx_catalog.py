@@ -310,3 +310,29 @@ def test_object_inventory_hashes_large_opaque_target_without_returning_payload(t
     assert record.size_bytes == len(payload)
     assert record.sha256 == hashlib.sha256(payload).hexdigest()
     assert not hasattr(record, "raw_blob")
+
+
+def test_iter_xlsx_structures_preserves_parent_attributes_while_clearing_children(tmp_path):
+    from xlsxopc import iter_xlsx_structures
+
+    path = tmp_path / "structure-parent-metadata.xlsx"
+    _workbook(path)
+    with zipfile.ZipFile(path, "r") as archive:
+        entries = {name: archive.read(name) for name in archive.namelist()}
+
+    root = ET.fromstring(entries["xl/worksheets/sheet1.xml"])
+    sheet_data = next(
+        node for node in root
+        if node.tag.rsplit("}", 1)[-1] == "sheetData"
+    )
+    sheet_data.set("catalogMarker", "keep-me")
+    entries["xl/worksheets/sheet1.xml"] = ET.tostring(
+        root, encoding="utf-8", xml_declaration=True
+    )
+    with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        for name, value in entries.items():
+            archive.writestr(name, value)
+
+    records = list(iter_xlsx_structures(path))
+    record = next(item for item in records if item.element_name == "sheetData")
+    assert record.attributes["catalogMarker"] == "keep-me"

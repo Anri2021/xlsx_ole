@@ -752,3 +752,24 @@ def test_parquet_staging_rejects_invalid_batch_size_and_storage(tmp_path):
         read_xlsx_arrow(source_bytes, storage="unknown")
     with pytest.raises(ValueError, match="batch_size must be"):
         read_xlsx_arrow(source_bytes, storage="parquet", batch_size=0)
+
+
+def test_mapping_rejects_non_finite_numeric_literals():
+    tables = {"cells": SimpleNamespace(column_names=["value"])}
+    target = TargetContract.from_dict({
+        "contract_version": "1",
+        "relations": [{
+            "name": "numbers",
+            "columns": [{"name": "result", "type": "float64"}],
+        }],
+    })
+    mapping = MappingPlan.from_dict({
+        "mapping_version": "1",
+        "relations": [{
+            "source_relation": "cells",
+            "target_relation": "numbers",
+            "projections": [{"target_column": "result", "literal": float("nan")}],
+        }],
+    })
+    with pytest.raises(ValueError, match="must be finite"):
+        compile_mapping_queries(tables, target, mapping)

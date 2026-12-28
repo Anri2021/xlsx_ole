@@ -36,10 +36,14 @@ def _quote_identifier(value: str) -> str:
 
 
 def _sql_literal(value: Any) -> str:
+    import math
+
     if value is None:
         return "NULL"
     if isinstance(value, bool):
         return "TRUE" if value else "FALSE"
+    if isinstance(value, float) and not math.isfinite(value):
+        raise ValueError("numeric mapping literals must be finite")
     if isinstance(value, (int, float)) and not isinstance(value, bool):
         return repr(value)
     if isinstance(value, str):
