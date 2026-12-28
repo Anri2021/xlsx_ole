@@ -351,8 +351,9 @@ def iter_xlsx_cells(
 
     Each worksheet part is parsed incrementally with ElementTree iterparse.
     Completed cell/row elements are cleared as soon as their values have been
-    copied into immutable records. Shared strings remain a bounded lookup
-    table subject to max_xml_size. The original ZIP is not modified.
+    copied into immutable records. max_worksheet_xml_size (None uses the total
+    uncompressed package budget) limits worksheet XML; max_xml_size applies to
+    workbook/relationship metadata and the shared-string lookup table.
     """
     from .manifest import read_xlsx_manifest
 
@@ -544,7 +545,9 @@ def iter_xlsx_structures(
 
     Cell elements themselves are excluded, as are formula/value nodes. Rich
     text, inline strings, extension lists and other non-cell XML structures
-    remain represented. Processed element nodes are cleared as they complete.
+    remain represented. Worksheet parts use max_worksheet_xml_size (None uses
+    the total package budget); other XML parts use max_xml_size. Nodes are
+    cleared as they complete.
     """
     from .manifest import read_xlsx_manifest
 

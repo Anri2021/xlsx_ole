@@ -154,6 +154,12 @@ def write_xlsx_inventory(
         raise TypeError("options must be an InventoryOptions instance")
     if not isinstance(options.include_package_part_blobs, bool):
         raise TypeError("include_package_part_blobs must be boolean")
+    if options.max_worksheet_xml_size is not None and (
+        not isinstance(options.max_worksheet_xml_size, int)
+        or isinstance(options.max_worksheet_xml_size, bool)
+        or options.max_worksheet_xml_size < 1
+    ):
+        raise ValueError("max_worksheet_xml_size must be a positive integer or None")
     source_blob, file_name, source_size, source_sha256, source_path = _snapshot_source(
         source, storage=source_storage, directory=source_directory
     )
@@ -161,12 +167,6 @@ def write_xlsx_inventory(
     stable_source_id = source_sha256 if source_id is None else source_id
     if not isinstance(stable_source_id, str) or not stable_source_id.strip():
         raise ValueError("source_id must be a non-empty string")
-    if options.max_worksheet_xml_size is not None and (
-        not isinstance(options.max_worksheet_xml_size, int)
-        or isinstance(options.max_worksheet_xml_size, bool)
-        or options.max_worksheet_xml_size < 1
-    ):
-        raise ValueError("max_worksheet_xml_size must be a positive integer or None")
     common = {
         "max_entries": options.max_entries,
         "max_total_uncompressed": options.max_total_uncompressed,

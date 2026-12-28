@@ -152,6 +152,59 @@ def _anchor_cell(node, object_properties):
     return row, column, roff, coff
 
 
+
+
+
+def _iter_worksheet_descriptors(
+    package: zipfile.ZipFile,
+    part_name: str,
+    target_names: set[str],
+    *,
+    max_size: int,
+):
+    """Yield complete object/control subtrees without retaining the worksheet tree.
+
+    Only the current descriptor subtree is retained. Every other completed XML
+    node is detached and cleared as soon as it closes.
+    """
+    try:
+        info = package.getinfo(part_name)
+    except KeyError as exc:
+        raise XlsxPackageError(f"worksheet part missing: {part_name}") from exc
+    if info.file_size > max_size:
+        raise XlsxPackageError(
+            f"worksheet XML exceeds max_worksheet_xml_size: {part_name} "
+            f"({info.file_size} > {max_size} bytes)"
+        )
+
+    stack = []
+    captured = None
+    try:
+        with package.open(info, "r") as member:
+            for event, node in ET.iterparse(member, events=("start", "end")):
+                if event == "start":
+                    stack.append(node)
+                    if captured is None and local(node.tag) in target_names:
+                        captured = node
+                    continue
+
+                parent = stack[-2] if len(stack) > 1 else None
+                if node is captured:
+                    yield node
+                    if parent is not None:
+                        parent.remove(node)
+                    node.clear()
+                    captured = None
+                elif captured is None:
+                    if parent is not None:
+                        parent.remove(node)
+                    node.clear()
+                stack.pop()
+    except XlsxPackageError:
+        raise
+    except (ET.ParseError, KeyError, OSError, RuntimeError, zipfile.BadZipFile) as exc:
+        raise XlsxPackageError(f"invalid worksheet XML: {part_name}") from exc
+
 def _normalise_shape_id(value: str | None) -> str | None:
     """Normalize Excel ids such as '_x0000_s1025' and '1025'."""
     if not value:
@@ -353,6 +406,7 @@ def read_xlsx_manifest(
     source, *, max_entries: int = _DEFAULT_MAX_ENTRIES,
     max_total_uncompressed: int = _DEFAULT_MAX_TOTAL_UNCOMPRESSED,
     max_xml_size: int = _DEFAULT_MAX_XML_PART,
+    max_worksheet_xml_size: int | None = None,
     max_blob_size: int = _DEFAULT_MAX_BLOB_PART,
     include_blobs: bool = True,
 ) -> XlsxManifest:
@@ -364,14 +418,19 @@ def read_xlsx_manifest(
     payloads are returned as opaque bytes without interpretation.
 
     The workbook, relationships, drawings and other metadata XML are limited
-    by max_xml_size. Worksheet parts are scanned with iterparse and retain only
-    the current object/control descriptor subtree; max_worksheet_xml_size is a
+    by max_xml_size. Worksheet parts are scanned incrementally; only the current
+    object/control descriptor subtree is retained. max_worksheet_xml_size is a
     separate optional cap (None uses max_total_uncompressed). Embedded/control
     payloads remain opaque and are bounded by max_blob_size.
     """
     max_entries = _positive_limit("max_entries", max_entries)
     max_total_uncompressed = _positive_limit("max_total_uncompressed", max_total_uncompressed)
     max_xml_size = _positive_limit("max_xml_size", max_xml_size)
+    worksheet_xml_limit = (
+        max_total_uncompressed
+        if max_worksheet_xml_size is None
+        else _positive_limit("max_worksheet_xml_size", max_worksheet_xml_size)
+    )
     max_blob_size = _positive_limit("max_blob_size", max_blob_size)
     if not isinstance(include_blobs, bool):
         raise ValueError("include_blobs must be a boolean")
@@ -451,200 +510,197 @@ def read_xlsx_manifest(
         for sheet in sheets:
             if sheet.part_name not in names:
                 raise XlsxPackageError(f"worksheet part missing: {sheet.part_name}")
-            try:
-                sheet_xml = ET.fromstring(_read_part(
-                    package, sheet.part_name, max_size=max_xml_size, purpose="worksheet XML"
-                ))
-            except XlsxPackageError:
-                raise
-            except ET.ParseError as exc:
-                raise XlsxPackageError(f"invalid worksheet XML: {sheet.part_name}") from exc
+            # Worksheet descriptors are scanned incrementally; a full
+            # worksheet ElementTree is never materialized.
             relationships = rels(package, sheet.part_name, max_xml_size=max_xml_size)
             drawing_anchors = _drawing_anchors(
                 package, sheet.part_name, relationships, names, max_xml_size=max_xml_size
             )
             used_relationship_ids = set()
             active_x_control_shape_ids = set()
-            for node in sheet_xml.iter():
-                if local(node.tag) != "oleObject":
-                    continue
-                ordinal += 1
-                rel_id = _relationship_id(node)
-                if rel_id:
-                    used_relationship_ids.add(rel_id)
-                relationship = relationships.get(rel_id)
-                relationship_type = None
-                embedding_part = icon_part = external_target = None
-                is_external = False
-                if relationship:
-                    relationship_type, target, is_external = relationship
-                    if is_external:
-                        external_count += 1
-                        external_target = target
-                    elif relationship_type in {"oleObject", "package"}:
-                        embedding_part = target
+            for node in _iter_worksheet_descriptors(
+                package, sheet.part_name, {"oleObject", "control"},
+                max_size=worksheet_xml_limit,
+            ):
+                descriptor_type = local(node.tag)
+                if descriptor_type == "oleObject":
+                    ordinal += 1
+                    rel_id = _relationship_id(node)
+                    if rel_id:
+                        used_relationship_ids.add(rel_id)
+                    relationship = relationships.get(rel_id)
+                    relationship_type = None
+                    embedding_part = icon_part = external_target = None
+                    is_external = False
+                    if relationship:
+                        relationship_type, target, is_external = relationship
+                        if is_external:
+                            external_count += 1
+                            external_target = target
+                        elif relationship_type in {"oleObject", "package"}:
+                            embedding_part = target
 
-                object_properties = next((item for item in node.iter() if local(item.tag) == "objectPr"), None)
-                row, column, row_offset, column_offset = _anchor_cell(node, object_properties)
-                shape_id = node.get("shapeId")
-                icon_rel_id = _relationship_id(object_properties) if object_properties is not None else None
-                icon_relationship = relationships.get(icon_rel_id)
-                if icon_relationship and icon_relationship[0] == "image" and not icon_relationship[2]:
-                    icon_part = icon_relationship[1]
+                    object_properties = next((item for item in node.iter() if local(item.tag) == "objectPr"), None)
+                    row, column, row_offset, column_offset = _anchor_cell(node, object_properties)
+                    shape_id = node.get("shapeId")
+                    icon_rel_id = _relationship_id(object_properties) if object_properties is not None else None
+                    icon_relationship = relationships.get(icon_rel_id)
+                    if icon_relationship and icon_relationship[0] == "image" and not icon_relationship[2]:
+                        icon_part = icon_relationship[1]
 
-                anchor_node = child(object_properties, "anchor") if object_properties is not None else child(node, "anchor")
-                anchor_type = local(anchor_node.tag) if anchor_node is not None else None
-                if anchor_node is not None:
-                    anchor_coordinates = _anchor_coordinates(anchor_node)
-                    end_row = anchor_coordinates[4]
-                    end_column = anchor_coordinates[5]
-                    end_row_offset = anchor_coordinates[6]
-                    end_column_offset = anchor_coordinates[7]
-                else:
-                    end_row = end_column = None
-                    end_row_offset = end_column_offset = 0
-                if anchor_node is None or row is None or column is None:
-                    fallback_anchor = drawing_anchors.get(_normalise_shape_id(shape_id))
-                    if fallback_anchor:
-                        row = row if row is not None else fallback_anchor[0]
-                        column = column if column is not None else fallback_anchor[1]
-                        if anchor_node is None:
-                            row_offset = fallback_anchor[2]
-                            column_offset = fallback_anchor[3]
-                            end_row = end_row if end_row is not None else fallback_anchor[4]
-                            end_column = end_column if end_column is not None else fallback_anchor[5]
-                            end_row_offset = end_row_offset or fallback_anchor[6]
-                            end_column_offset = end_column_offset or fallback_anchor[7]
-                        anchor_type = anchor_type or "drawingAnchor"
-                read_error = None
-                raw_blob = icon_blob = None
-                if include_blobs and embedding_part:
-                    try:
-                        raw_blob = _read_part(
-                            package, embedding_part, max_size=max_blob_size, purpose="embedding"
-                        )
-                    except XlsxPackageError as exc:
-                        read_error = str(exc)
-                if include_blobs and icon_part:
-                    try:
-                        icon_blob = _read_part(
-                            package, icon_part, max_size=max_blob_size, purpose="icon"
-                        )
-                    except XlsxPackageError as exc:
-                        read_error = (read_error + "; " if read_error else "") + str(exc)
-                if rel_id and relationship is None:
-                    read_error = (read_error + "; " if read_error else "") + f"relationship missing: {rel_id}"
+                    anchor_node = child(object_properties, "anchor") if object_properties is not None else child(node, "anchor")
+                    anchor_type = local(anchor_node.tag) if anchor_node is not None else None
+                    if anchor_node is not None:
+                        anchor_coordinates = _anchor_coordinates(anchor_node)
+                        end_row = anchor_coordinates[4]
+                        end_column = anchor_coordinates[5]
+                        end_row_offset = anchor_coordinates[6]
+                        end_column_offset = anchor_coordinates[7]
+                    else:
+                        end_row = end_column = None
+                        end_row_offset = end_column_offset = 0
+                    if anchor_node is None or row is None or column is None:
+                        fallback_anchor = drawing_anchors.get(_normalise_shape_id(shape_id))
+                        if fallback_anchor:
+                            row = row if row is not None else fallback_anchor[0]
+                            column = column if column is not None else fallback_anchor[1]
+                            if anchor_node is None:
+                                row_offset = fallback_anchor[2]
+                                column_offset = fallback_anchor[3]
+                                end_row = end_row if end_row is not None else fallback_anchor[4]
+                                end_column = end_column if end_column is not None else fallback_anchor[5]
+                                end_row_offset = end_row_offset or fallback_anchor[6]
+                                end_column_offset = end_column_offset or fallback_anchor[7]
+                            anchor_type = anchor_type or "drawingAnchor"
+                    read_error = None
+                    raw_blob = icon_blob = None
+                    if include_blobs and embedding_part:
+                        try:
+                            raw_blob = _read_part(
+                                package, embedding_part, max_size=max_blob_size, purpose="embedding"
+                            )
+                        except XlsxPackageError as exc:
+                            read_error = str(exc)
+                    if include_blobs and icon_part:
+                        try:
+                            icon_blob = _read_part(
+                                package, icon_part, max_size=max_blob_size, purpose="icon"
+                            )
+                        except XlsxPackageError as exc:
+                            read_error = (read_error + "; " if read_error else "") + str(exc)
+                    if rel_id and relationship is None:
+                        read_error = (read_error + "; " if read_error else "") + f"relationship missing: {rel_id}"
 
-                objects.append(XlsxOleObject(
-                    ordinal=ordinal,
-                    sheet_name=sheet.name,
-                    sheet_index=sheet.index,
-                    row=row,
-                    column=column,
-                    relationship_type=relationship_type,
-                    embedding_part=embedding_part,
-                    icon_part=icon_part,
-                    program_id=node.get("progId"),
-                    raw_blob=raw_blob,
-                    icon_blob=icon_blob,
-                    read_error=read_error,
-                    relationship_id=rel_id,
-                    external_target=external_target,
-                    is_external=is_external,
-                    row_offset=row_offset,
-                    column_offset=column_offset,
-                    shape_id=shape_id,
-                    object_kind=(
-                        "external_reference" if is_external else
-                        "ole_object" if relationship_type == "oleObject" else
-                        "embedded_package" if relationship_type == "package" else
-                        "unknown"
-                    ),
-                    anchor_type=anchor_type,
-                    end_row=end_row,
-                    end_column=end_column,
-                    end_row_offset=end_row_offset,
-                    end_column_offset=end_column_offset,
-                ))
+                    objects.append(XlsxOleObject(
+                        ordinal=ordinal,
+                        sheet_name=sheet.name,
+                        sheet_index=sheet.index,
+                        row=row,
+                        column=column,
+                        relationship_type=relationship_type,
+                        embedding_part=embedding_part,
+                        icon_part=icon_part,
+                        program_id=node.get("progId"),
+                        raw_blob=raw_blob,
+                        icon_blob=icon_blob,
+                        read_error=read_error,
+                        relationship_id=rel_id,
+                        external_target=external_target,
+                        is_external=is_external,
+                        row_offset=row_offset,
+                        column_offset=column_offset,
+                        shape_id=shape_id,
+                        object_kind=(
+                            "external_reference" if is_external else
+                            "ole_object" if relationship_type == "oleObject" else
+                            "embedded_package" if relationship_type == "package" else
+                            "unknown"
+                        ),
+                        anchor_type=anchor_type,
+                        end_row=end_row,
+                        end_column=end_column,
+                        end_row_offset=end_row_offset,
+                        end_column_offset=end_column_offset,
+                    ))
 
-            for node in sheet_xml.iter():
-                if local(node.tag) != "control":
-                    continue
-                control_ordinal += 1
-                rel_id = _relationship_id(node)
-                if rel_id:
-                    used_relationship_ids.add(rel_id)
-                relation = relationships.get(rel_id)
-                control_part = relation[1] if relation and not relation[2] else None
-                external_target = relation[1] if relation and relation[2] else None
-                related = rels(package, control_part, max_xml_size=max_xml_size) if control_part else {}
-                binary_part = next(
-                    (target for rel_type, target, external in related.values()
-                     if rel_type in {"activeXControlBinary", "activeXControl"} and not external),
-                    None,
-                )
-                properties_part = next(
-                    (target for rel_type, target, external in related.values()
-                     if rel_type in {"ctrlProp", "controlProperties"} and not external),
-                    None,
-                )
-                read_error = None
-                raw_control = raw_binary = raw_properties = None
-                control_xml_data = None
-                if control_part:
-                    try:
-                        control_xml_data = _read_part(
-                            package, control_part, max_size=max_xml_size, purpose="control XML"
-                        )
-                        if include_blobs:
-                            raw_control = control_xml_data
-                    except XlsxPackageError as exc:
-                        read_error = str(exc)
-                if include_blobs and binary_part:
-                    try:
-                        raw_binary = _read_part(
-                            package, binary_part, max_size=max_blob_size, purpose="ActiveX binary"
-                        )
-                    except XlsxPackageError as exc:
-                        read_error = (read_error + "; " if read_error else "") + str(exc)
-                if include_blobs and properties_part:
-                    try:
-                        raw_properties = _read_part(
-                            package, properties_part, max_size=max_xml_size, purpose="control properties XML"
-                        )
-                    except XlsxPackageError as exc:
-                        read_error = (read_error + "; " if read_error else "") + str(exc)
-                control_type = node.get("type")
-                if control_xml_data:
-                    try:
-                        control_xml = ET.fromstring(control_xml_data)
-                        control_type = control_type or control_xml.get("classid") or local(control_xml.tag)
-                    except ET.ParseError:
-                        pass
-                shape_id = node.get("shapeId")
-                normalized_shape_id = _normalise_shape_id(shape_id)
-                if normalized_shape_id:
-                    active_x_control_shape_ids.add(normalized_shape_id)
-                anchor = drawing_anchors.get(normalized_shape_id)
-                controls.append(XlsxControl(
-                    ordinal=control_ordinal,
-                    sheet_name=sheet.name,
-                    sheet_index=sheet.index,
-                    name=node.get("name"),
-                    shape_id=shape_id,
-                    relationship_id=rel_id,
-                    control_part=control_part,
-                    binary_part=binary_part,
-                    properties_part=properties_part,
-                    control_type=control_type,
-                    raw_control=raw_control,
-                    raw_binary=raw_binary,
-                    raw_properties=raw_properties,
-                    row=anchor[0] if anchor else None,
-                    column=anchor[1] if anchor else None,
-                    external_target=external_target,
-                    read_error=read_error,
-                ))
+
+                elif descriptor_type == "control":
+                    control_ordinal += 1
+                    rel_id = _relationship_id(node)
+                    if rel_id:
+                        used_relationship_ids.add(rel_id)
+                    relation = relationships.get(rel_id)
+                    control_part = relation[1] if relation and not relation[2] else None
+                    external_target = relation[1] if relation and relation[2] else None
+                    related = rels(package, control_part, max_xml_size=max_xml_size) if control_part else {}
+                    binary_part = next(
+                        (target for rel_type, target, external in related.values()
+                         if rel_type in {"activeXControlBinary", "activeXControl"} and not external),
+                        None,
+                    )
+                    properties_part = next(
+                        (target for rel_type, target, external in related.values()
+                         if rel_type in {"ctrlProp", "controlProperties"} and not external),
+                        None,
+                    )
+                    read_error = None
+                    raw_control = raw_binary = raw_properties = None
+                    control_xml_data = None
+                    if control_part:
+                        try:
+                            control_xml_data = _read_part(
+                                package, control_part, max_size=max_xml_size, purpose="control XML"
+                            )
+                            if include_blobs:
+                                raw_control = control_xml_data
+                        except XlsxPackageError as exc:
+                            read_error = str(exc)
+                    if include_blobs and binary_part:
+                        try:
+                            raw_binary = _read_part(
+                                package, binary_part, max_size=max_blob_size, purpose="ActiveX binary"
+                            )
+                        except XlsxPackageError as exc:
+                            read_error = (read_error + "; " if read_error else "") + str(exc)
+                    if include_blobs and properties_part:
+                        try:
+                            raw_properties = _read_part(
+                                package, properties_part, max_size=max_xml_size, purpose="control properties XML"
+                            )
+                        except XlsxPackageError as exc:
+                            read_error = (read_error + "; " if read_error else "") + str(exc)
+                    control_type = node.get("type")
+                    if control_xml_data:
+                        try:
+                            control_xml = ET.fromstring(control_xml_data)
+                            control_type = control_type or control_xml.get("classid") or local(control_xml.tag)
+                        except ET.ParseError:
+                            pass
+                    shape_id = node.get("shapeId")
+                    normalized_shape_id = _normalise_shape_id(shape_id)
+                    if normalized_shape_id:
+                        active_x_control_shape_ids.add(normalized_shape_id)
+                    anchor = drawing_anchors.get(normalized_shape_id)
+                    controls.append(XlsxControl(
+                        ordinal=control_ordinal,
+                        sheet_name=sheet.name,
+                        sheet_index=sheet.index,
+                        name=node.get("name"),
+                        shape_id=shape_id,
+                        relationship_id=rel_id,
+                        control_part=control_part,
+                        binary_part=binary_part,
+                        properties_part=properties_part,
+                        control_type=control_type,
+                        raw_control=raw_control,
+                        raw_binary=raw_binary,
+                        raw_properties=raw_properties,
+                        row=anchor[0] if anchor else None,
+                        column=anchor[1] if anchor else None,
+                        external_target=external_target,
+                        read_error=read_error,
+                    ))
+
             vml_controls = _vml_form_controls(
                 package, relationships, names,
                 sheet_name=sheet.name,
@@ -672,6 +728,7 @@ def read_xlsx_controls(
     source, *, max_entries: int = _DEFAULT_MAX_ENTRIES,
     max_total_uncompressed: int = _DEFAULT_MAX_TOTAL_UNCOMPRESSED,
     max_xml_size: int = _DEFAULT_MAX_XML_PART,
+    max_worksheet_xml_size: int | None = None,
     max_blob_size: int = _DEFAULT_MAX_BLOB_PART,
     include_blobs: bool = True,
 ) -> tuple[XlsxControl, ...]:
@@ -679,6 +736,7 @@ def read_xlsx_controls(
     return read_xlsx_manifest(
         source, max_entries=max_entries,
         max_total_uncompressed=max_total_uncompressed,
-        max_xml_size=max_xml_size, max_blob_size=max_blob_size,
-        include_blobs=include_blobs,
+        max_xml_size=max_xml_size,
+        max_worksheet_xml_size=max_worksheet_xml_size,
+        max_blob_size=max_blob_size, include_blobs=include_blobs,
     ).controls
