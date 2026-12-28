@@ -177,3 +177,12 @@ Example plan fragment:
 ```
 
 Window plans declare `partition_by`, `order_by`, and named functions; the compiler adds their outputs while preserving source columns. DataFusion validates the resulting Arrow schema against the declared target contract before a destination transaction begins.
+
+
+## Shared Strings and bounded-memory lookup
+
+Worksheet cell iteration has a separate `max_shared_strings_size` cap (default: `max_total_uncompressed`). Small `sharedStrings.xml` parts are indexed in memory; once the uncompressed XML exceeds the 1 MiB internal threshold, the part is parsed incrementally and the resulting index is stored in a temporary SQLite database. Only the current rich-text `si` item and a bounded insertion batch are held while indexing. The temporary database is closed and removed when iteration completes, fails, or the generator is closed early.
+
+`max_xml_size` remains dedicated to small workbook/relationship metadata. This avoids rejecting large shared-string parts merely because they exceed the metadata XML limit. `InventoryOptions.max_shared_strings_size` exposes the independent cap through the database-neutral inventory pipeline.
+
+The disk-backed lookup bounds the *lookup index* memory; it does not override `include_package_part_blobs`. When package-part BLOB retention is enabled, the caller has explicitly requested those decompressed parts to be retained in the sink. For lower peak memory use `include_package_part_blobs=False` and preserve the original XLSX through the source snapshot.
