@@ -17,6 +17,17 @@ _BINARY_OPS = {
     "and": "AND", "or": "OR", "like": "LIKE",
 }
 _AGGREGATES = {"count": "COUNT", "sum": "SUM", "avg": "AVG", "min": "MIN", "max": "MAX"}
+_WINDOW_RANKING = {"row_number": "ROW_NUMBER", "rank": "RANK", "dense_rank": "DENSE_RANK"}
+_WINDOW_AGGREGATES = {"count": "COUNT", "sum": "SUM", "avg": "AVG", "min": "MIN", "max": "MAX"}
+_WINDOW_OFFSETS = {"lag": "LAG", "lead": "LEAD"}
+_CAST_SQL_TYPES = {
+    "bool": "BOOLEAN",
+    "int8": "TINYINT", "int16": "SMALLINT", "int32": "INTEGER", "int64": "BIGINT",
+    "uint8": "UTINYINT", "uint16": "USMALLINT", "uint32": "UINTEGER", "uint64": "UBIGINT",
+    "float32": "FLOAT", "float64": "DOUBLE",
+    "utf8": "VARCHAR", "binary": "BINARY", "date32": "DATE", "timestamp": "TIMESTAMP",
+    "json": "VARCHAR",
+}
 
 
 @dataclass(frozen=True)
@@ -52,7 +63,7 @@ class ExecutionPlan:
             op = raw.get("op")
             if op not in {
                 "scan", "filter", "project", "join", "aggregate",
-                "sort", "limit", "distinct", "union_all",
+                "sort", "limit", "distinct", "union_all", "explode", "window",
             }:
                 raise ValueError(f"unsupported DAG operation: {op!r}")
             nodes.append(dict(raw))
@@ -141,7 +152,7 @@ def _dependencies(node: Mapping[str, Any]) -> tuple[str, ...]:
     op = node["op"]
     if op == "scan":
         return ()
-    if op in {"filter", "project", "aggregate", "sort", "limit", "distinct"}:
+    if op in {"filter", "project", "aggregate", "sort", "limit", "distinct", "explode", "window"}:
         return (_identifier(node.get("input"), f"{op} input"),)
     if op == "join":
         return (
@@ -187,6 +198,19 @@ def _compile_expr(value: Any) -> str:
         raise TypeError(f"expression {op!r} requires an args list")
     compiled = [_compile_expr(arg) for arg in args]
 
+    if op == "if_else":
+        _arity(op, compiled, 3)
+        return f"(CASE WHEN {compiled[0]} THEN {compiled[1]} ELSE {compiled[2]} END)"
+    if op in {"cast", "try_cast"}:
+        _arity(op, compiled, 2)
+        target = args[1]
+        if not isinstance(target, Mapping) or set(target) != {"literal"}:
+            raise TypeError(f"{op} requires its second argument to be a literal logical type name")
+        logical_type = target["literal"]
+        if not isinstance(logical_type, str) or logical_type not in _CAST_SQL_TYPES:
+            raise ValueError(f"unsupported {op} target type: {logical_type!r}")
+        function = "TRY_CAST" if op == "try_cast" else "CAST"
+        return f"{function}({compiled[0]} AS {_CAST_SQL_TYPES[logical_type]})"
     if op in _BINARY_OPS:
         minimum = 2 if op in {"and", "or"} else 2
         if len(compiled) < minimum or (op not in {"and", "or"} and len(compiled) != 2):
@@ -253,6 +277,17 @@ def _node_columns(
         if len(set(all_names)) != len(all_names):
             raise ValueError("aggregate output names must be unique")
         return all_names
+    if op == "explode":
+        source = columns_by_node[node["input"]]
+        source_column = _identifier(node.get("column"), "explode column")
+        if source_column not in source:
+            raise KeyError(f"explode input has no column {source_column!r}")
+        output_column = _identifier(node.get("output_column", source_column), "explode output column")
+        if output_column in source and output_column != source_column:
+            raise ValueError(f"explode output column {output_column!r} collides with an existing column")
+        return tuple(output_column if name == source_column else name for name in source)
+    if op == "window":
+        return _window_output_columns(node, columns_by_node[node["input"]])
     if op == "union_all":
         inputs = _dependencies(node)
         first = columns_by_node[inputs[0]]
@@ -295,6 +330,109 @@ def _named_selection(
     if len(set(names)) != len(names):
         raise ValueError(f"{label} names must be unique")
     return tuple(names)
+
+
+def _window_output_columns(
+    node: Mapping[str, Any], source_columns: tuple[str, ...]
+) -> tuple[str, ...]:
+    """Validate window specifications and return source plus computed columns."""
+    items = node.get("columns")
+    if not isinstance(items, list) or not items:
+        raise ValueError("window must define a non-empty columns list")
+    names: list[str] = []
+    for item in items:
+        if not isinstance(item, Mapping):
+            raise TypeError("each window column must be a mapping")
+        name = _identifier(item.get("name"), "window column name")
+        function = item.get("function")
+        if function not in set(_WINDOW_RANKING) | set(_WINDOW_AGGREGATES) | set(_WINDOW_OFFSETS):
+            raise ValueError(f"unsupported window function: {function!r}")
+        if function in _WINDOW_RANKING:
+            if "column" in item or "offset" in item or "default" in item:
+                raise ValueError(f"{function} does not accept column, offset or default")
+        else:
+            column = _identifier(item.get("column"), f"{function} column")
+            if column not in source_columns:
+                raise KeyError(f"window input has no column {column!r}")
+            if function in _WINDOW_OFFSETS:
+                offset = item.get("offset", 1)
+                if not isinstance(offset, int) or isinstance(offset, bool) or offset < 0:
+                    raise ValueError(f"{function} offset must be a non-negative integer")
+                if "default" in item:
+                    _compile_expr(item["default"])
+        names.append(name)
+    if len(set(names)) != len(names):
+        raise ValueError("window column names must be unique")
+    collisions = set(names) & set(source_columns)
+    if collisions:
+        raise ValueError(f"window output columns collide with input columns: {sorted(collisions)}")
+
+    partition_by = node.get("partition_by", [])
+    if not isinstance(partition_by, list):
+        raise TypeError("window partition_by must be a list")
+    for column in partition_by:
+        if _identifier(column, "window partition column") not in source_columns:
+            raise KeyError(f"window input has no partition column {column!r}")
+
+    order_by = node.get("order_by", [])
+    if not isinstance(order_by, list):
+        raise TypeError("window order_by must be a list")
+    for item in order_by:
+        if not isinstance(item, Mapping):
+            raise TypeError("each window order key must be a mapping")
+        column = _identifier(item.get("column"), "window order column")
+        if column not in source_columns:
+            raise KeyError(f"window input has no order column {column!r}")
+        if item.get("direction", "asc") not in {"asc", "desc"}:
+            raise ValueError("window order direction must be asc or desc")
+        if item.get("nulls") is not None and item.get("nulls") not in {"first", "last"}:
+            raise ValueError("window order nulls must be first or last")
+    if any(item.get("function") in set(_WINDOW_RANKING) | set(_WINDOW_OFFSETS) for item in items) and not order_by:
+        raise ValueError("ranking, lag and lead window functions require order_by")
+    return tuple(source_columns) + tuple(names)
+
+
+def _compile_window_sql(node: Mapping[str, Any], source_columns: tuple[str, ...]) -> str:
+    """Compile a safe set of window-function expressions over one source relation."""
+    output_columns = _window_output_columns(node, source_columns)
+    alias = _quote("input_rows")
+    partition_by = node.get("partition_by", [])
+    order_by = node.get("order_by", [])
+    over_parts: list[str] = []
+    if partition_by:
+        over_parts.append("PARTITION BY " + ", ".join(
+            f"{alias}.{_quote(_identifier(item, 'window partition column'))}"
+            for item in partition_by
+        ))
+    if order_by:
+        terms = []
+        for item in order_by:
+            column = f"{alias}.{_quote(_identifier(item.get('column'), 'window order column'))}"
+            term = f"{column} {item.get('direction', 'asc').upper()}"
+            if item.get("nulls") is not None:
+                term += f" NULLS {item['nulls'].upper()}"
+            terms.append(term)
+        over_parts.append("ORDER BY " + ", ".join(terms))
+    over = " OVER (" + " ".join(over_parts) + ")"
+
+    projections = [f"{alias}.{_quote(name)}" for name in source_columns]
+    for item in node["columns"]:
+        name = _identifier(item.get("name"), "window column name")
+        function = item["function"]
+        if function in _WINDOW_RANKING:
+            expression = _WINDOW_RANKING[function] + "()"
+        elif function in _WINDOW_AGGREGATES:
+            column = _identifier(item.get("column"), f"{function} column")
+            expression = f"{_WINDOW_AGGREGATES[function]}({alias}.{_quote(column)})"
+        else:
+            column = _identifier(item.get("column"), f"{function} column")
+            offset = item.get("offset", 1)
+            args = [f"{alias}.{_quote(column)}", str(offset)]
+            if "default" in item:
+                args.append(_compile_expr(item["default"]))
+            expression = f"{_WINDOW_OFFSETS[function]}({', '.join(args)})"
+        projections.append(f"{expression}{over} AS {_quote(name)}")
+    return "SELECT " + ", ".join(projections)
 
 
 def compile_execution_plan_queries(
@@ -399,6 +537,37 @@ def compile_execution_plan_queries(
                 group_sql = ", ".join(_compile_expr(item["expr"]) for item in groups)
                 sql += f" GROUP BY {group_sql}"
             columns_by_node[node_id] = output_columns
+        elif op == "explode":
+            source = _quote(deps[0])
+            source_columns = columns_by_node[deps[0]]
+            column = _identifier(node.get("column"), "explode column")
+            if column not in source_columns:
+                raise KeyError(f"explode input has no column {column!r}")
+            output_column = _identifier(node.get("output_column", column), "explode output column")
+            if output_column in source_columns and output_column != column:
+                raise ValueError(f"explode output column {output_column!r} collides with an existing column")
+            outer = node.get("outer", False)
+            if not isinstance(outer, bool):
+                raise TypeError("explode outer must be boolean")
+            function = "UNNEST_OUTER" if outer else "UNNEST"
+            projections = [
+                (
+                    f"{function}({_quote('input_rows')}.{_quote(column)}) AS {_quote(output_column)}"
+                    if name == column
+                    else f"{_quote('input_rows')}.{_quote(name)}"
+                )
+                for name in source_columns
+            ]
+            sql = f"SELECT {', '.join(projections)} FROM {source} AS {_quote('input_rows')}"
+            columns_by_node[node_id] = tuple(
+                output_column if name == column else name for name in source_columns
+            )
+        elif op == "window":
+            source = _quote(deps[0])
+            source_columns = columns_by_node[deps[0]]
+            _window_output_columns(node, source_columns)
+            sql = _compile_window_sql(node, source_columns) + f" FROM {source} AS {_quote('input_rows')}"
+            columns_by_node[node_id] = _window_output_columns(node, source_columns)
         elif op == "sort":
             source = _quote(deps[0])
             order_by = node.get("order_by")
