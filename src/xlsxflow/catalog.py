@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import asdict, dataclass, field, fields, is_dataclass, replace
+from dataclasses import asdict, dataclass, field, fields, is_dataclass
 from datetime import date, datetime
 from io import BytesIO
 import json
@@ -157,18 +157,26 @@ def _arrow_type(annotation: Any, pa: Any) -> Any:
     return pa.string()
 
 
-def _record_schema(record: Any, pa: Any) -> Any:
+def _record_schema(record: Any, pa: Any, *, exclude_fields: set[str] | None = None) -> Any:
     hints = get_type_hints(type(record))
+    excluded = exclude_fields or set()
     return pa.schema([
         pa.field(item.name, _arrow_type(hints.get(item.name, Any), pa), nullable=True)
         for item in fields(record)
+        if item.name not in excluded
     ])
 
 
 class _ParquetCollector:
     """Transactional CatalogSink that writes bounded record batches to Parquet."""
 
-    def __init__(self, directory: str | Path, *, batch_size: int) -> None:
+    def __init__(
+        self,
+        directory: str | Path,
+        *,
+        batch_size: int,
+        include_part_blobs: bool = False,
+    ) -> None:
         import pyarrow as pa
         import pyarrow.parquet as pq
 
@@ -176,6 +184,7 @@ class _ParquetCollector:
         self.pq = pq
         self.directory = Path(directory)
         self.batch_size = batch_size
+        self.include_part_blobs = include_part_blobs
         self.source: SourceRecord | None = None
         self.buffers: dict[str, list[dict[str, Any]]] = {}
         self.schemas: dict[str, Any] = {}
@@ -216,7 +225,12 @@ class _ParquetCollector:
             raise TypeError(f"inventory emitted unsupported record type: {type(record)!r}")
         name = _table_name(record)
         if name not in self.schemas:
-            schema = _record_schema(record, self.pa)
+            excluded = (
+                {"raw_blob"}
+                if name == "package_parts" and not self.include_part_blobs
+                else set()
+            )
+            schema = _record_schema(record, self.pa, exclude_fields=excluded)
             self.schemas[name] = schema
             self.buffers[name] = []
             self.row_counts[name] = 0
@@ -227,6 +241,8 @@ class _ParquetCollector:
                 use_dictionary=True,
             )
         row = {key: _arrow_value(value) for key, value in asdict(record).items()}
+        if name == "package_parts" and not self.include_part_blobs:
+            row.pop("raw_blob", None)
         self.buffers[name].append(row)
         if len(self.buffers[name]) >= self.batch_size:
             self._flush(name)
@@ -335,7 +351,11 @@ def read_xlsx_arrow(
             prefix="xlsxflow-parquet-",
             dir=str(staging_parent) if staging_parent is not None else None,
         )
-        collector = _ParquetCollector(temporary.name, batch_size=batch_size)
+        collector = _ParquetCollector(
+            temporary.name,
+            batch_size=batch_size,
+            include_part_blobs=include_part_blobs,
+        )
         try:
             report = write_xlsx_inventory(
                 source, collector, options=effective_options, source_id=source_id
