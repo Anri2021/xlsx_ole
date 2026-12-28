@@ -118,3 +118,27 @@ The adapter uses restrictive semantics (no implicit cascade, nullification or or
 - `{"kind":"map","key_type":"utf8","value_type":"int64","value_nullable":false}`
 
 ברירת המחדל היא true. סכמת CUE, מודל Python ואימות Arrow שומרים על אותה סמנטיקה. null בתוך container תקין שאינו null נדחה כאשר האיברים הוגדרו כ־non-nullable; תוכן child שמאוחסן מאחורי parent list/map שהוא null אינו נחשב לערך גלוי. האימות משתמש ב־offsets וב־parent-validity masks ואינו יוצר מערכי Arrow מסוננים.
+
+
+## יכולות יעד (TargetCapabilities)
+
+חוזה הנתונים מתאר את הדרישות הלוגיות; הוא אינו מניח שכל מתאם מסוגל לאכוף כל דרישה. מתאם יכול לפרסם `TargetCapabilities` עם:
+- סוגי המודלים הנתמכים (relational/document/graph/key_value/columnar/hybrid).
+- טיפוסים לוגיים נתמכים, כולל רכיבים רקורסיביים של list/struct/map ו־decimal.
+- cardinalities נתמכות לקשרים.
+- תמיכה באכיפת מפתחות, unique constraints, referential integrity, טרנזקציות ושימור מקור.
+
+`check_database_contract_capabilities(contract, capabilities)` מחזירה את כל הפערים לפני כתיבה. `require_database_contract_capabilities()` זורקת `TargetCapabilityError` אם קיים פער. מתאם שאינו מפרסם יכולות ממשיך לעבוד לפי ההתנהגות הקיימת; מתאם שמפרסם אותן מקבל בדיקת preflight אוטומטית ב־`write_database_plan_results()` וב־`write_database_mapping_results()`.
+
+מתאם SQLite לדוגמה מפרסם במפורש את הטיפוסים והאילוצים שהוא אוכף. הוא אינו מצהיר על תמיכה ב־decimal או בטיפוסים מקוננים, ולכן חוזה כזה נדחה לפני פתיחת טרנזקציה במקום להיכשל באמצע יצירת הסכמה.
+
+## Schema Evolution
+
+ל־`DatabaseContract` יש `model_version` אופציונלי, שנבדל מ־`contract_version`: הראשון מזהה גרסת מודל עסקי; השני מזהה את מבנה פורמט החוזה עצמו.
+
+`compare_database_contracts(previous, current)` מחזירה דו"ח שינויים:
+- הוספת שדה nullable והרחבת int/uint/float או decimal עשויות להיות backward-compatible.
+- הוספת שדה required, הסרת שדה, צמצום nullability, שינוי מפתח או שינוי קשר/cardinality מסווגים כ-breaking.
+- שינוי טיפוס מקונן מסווג בזהירות כ-breaking אלא אם הוא זהה לחלוטין.
+
+הדו"ח הוא ניתוח תאימות, לא מיגרציה אוטומטית. מתאם היעד אחראי לתכנון והרצת DDL/מיגרציה; כך הליבה אינה מניחה שפעולות migration זהות בין SQL, graph ו־document stores.
