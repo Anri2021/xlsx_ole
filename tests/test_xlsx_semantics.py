@@ -97,6 +97,7 @@ def test_1900_date_system_handles_leap_year_compatibility_and_cached_formula(tmp
     _styled_workbook(path, date1904=False)
     context = ExcelSemanticsContext.from_xlsx(path)
     assert context.date_system == "1900"
+    assert context.number_formats_by_style[1].format_id == 164
     assert [item.kind for item in context.number_formats_by_style] == [
         "number", "date", "time", "duration", "datetime"
     ]
@@ -140,6 +141,9 @@ def test_strings_booleans_errors_iso_dates_and_empty_cells():
     assert interpret_excel_cell(_cell(cell_type="e", raw="#DIV/0!"), context).logical_type == "error"
     iso = interpret_excel_cell(_cell(cell_type="d", raw="2024-05-06T12:30:00"), context)
     assert iso.value == datetime(2024, 5, 6, 12, 30)
+    iso_date = interpret_excel_cell(_cell(cell_type="d", raw="2024-05-06"), context)
+    assert iso_date.value == date(2024, 5, 6)
+    assert iso_date.logical_type == "date32"
     assert interpret_excel_cell(_cell(), context).logical_type == "null"
     assert interpret_excel_cell(_cell(raw="123.4500"), context).value == Decimal("123.4500")
 
