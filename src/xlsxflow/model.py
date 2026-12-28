@@ -12,9 +12,21 @@ LOGICAL_TYPES = frozenset({
 
 
 @dataclass(frozen=True)
+class DataTypeSpec:
+    """Recursive logical type for Arrow-native nested and parameterized values."""
+    kind: str
+    precision: int | None = None
+    scale: int | None = None
+    element_type: str | "DataTypeSpec" | None = None
+    key_type: str | None = None
+    value_type: str | "DataTypeSpec" | None = None
+    fields: tuple["ColumnContract", ...] = ()
+
+
+@dataclass(frozen=True)
 class ColumnContract:
     name: str
-    logical_type: str
+    logical_type: str | DataTypeSpec
     nullable: bool = True
 
 
@@ -60,11 +72,9 @@ class TargetContract:
                 if not isinstance(raw_column, Mapping):
                     raise TypeError("each column contract must be a mapping")
                 column_name = _identifier(raw_column.get("name"), "column name")
-                logical_type = raw_column.get("type")
-                if logical_type not in LOGICAL_TYPES:
-                    raise ValueError(
-                        f"unsupported logical type {logical_type!r} for {name}.{column_name}"
-                    )
+                logical_type = parse_logical_type(
+                    raw_column.get("type"), f"{name}.{column_name}"
+                )
                 if column_name in column_names:
                     raise ValueError(f"duplicate target column: {name}.{column_name}")
                 column_names.add(column_name)
@@ -78,6 +88,12 @@ class TargetContract:
             if any(key not in column_names for key in primary_key):
                 raise ValueError(f"primary_key contains an unknown column in relation {name}")
             nullable_by_name = {column.name: column.nullable for column in columns}
+            types_by_name = {column.name: column.logical_type for column in columns}
+            complex_keys = [key for key in primary_key if not isinstance(types_by_name[key], str)]
+            if complex_keys:
+                raise ValueError(
+                    f"primary_key columns must have scalar types in relation {name}: {complex_keys}"
+                )
             nullable_keys = [key for key in primary_key if nullable_by_name[key]]
             if nullable_keys:
                 raise ValueError(
@@ -248,7 +264,121 @@ def _identifier(value: Any, label: str) -> str:
     return value
 
 
-def _arrow_type_matches(pa: Any, logical_type: str, data_type: Any) -> bool:
+def parse_logical_type(value: Any, label: str = "field") -> str | DataTypeSpec:
+    """Parse a scalar or recursive logical type descriptor."""
+    if isinstance(value, str):
+        if value not in LOGICAL_TYPES:
+            raise ValueError(f"unsupported logical type {value!r} for {label}")
+        return value
+    if not isinstance(value, Mapping):
+        raise TypeError(f"logical type for {label} must be a scalar name or type mapping")
+
+    kind = value.get("kind")
+    if kind == "decimal":
+        if set(value) != {"kind", "precision", "scale"}:
+            raise ValueError(f"decimal type for {label} requires only kind, precision and scale")
+        precision, scale = value.get("precision"), value.get("scale")
+        if (
+            not isinstance(precision, int) or isinstance(precision, bool)
+            or not 1 <= precision <= 38
+            or not isinstance(scale, int) or isinstance(scale, bool)
+            or not 0 <= scale <= precision
+        ):
+            raise ValueError(f"decimal precision/scale is invalid for {label}")
+        return DataTypeSpec("decimal", precision=precision, scale=scale)
+    if kind == "list":
+        if set(value) != {"kind", "element_type"}:
+            raise ValueError(f"list type for {label} requires kind and element_type")
+        return DataTypeSpec("list", element_type=parse_logical_type(value["element_type"], f"{label}[]"))
+    if kind == "struct":
+        if set(value) != {"kind", "fields"}:
+            raise ValueError(f"struct type for {label} requires kind and fields")
+        raw_fields = value.get("fields")
+        if not isinstance(raw_fields, list) or not raw_fields:
+            raise ValueError(f"struct type for {label} must define non-empty fields")
+        fields: list[ColumnContract] = []
+        seen: set[str] = set()
+        for raw_field in raw_fields:
+            if not isinstance(raw_field, Mapping):
+                raise TypeError(f"struct field in {label} must be a mapping")
+            name = _identifier(raw_field.get("name"), f"struct field in {label}")
+            if name in seen:
+                raise ValueError(f"duplicate struct field {label}.{name}")
+            seen.add(name)
+            nullable = raw_field.get("nullable", True)
+            if not isinstance(nullable, bool):
+                raise TypeError(f"nullable must be boolean for struct field {label}.{name}")
+            fields.append(ColumnContract(
+                name, parse_logical_type(raw_field.get("type"), f"{label}.{name}"), nullable
+            ))
+        return DataTypeSpec("struct", fields=tuple(fields))
+    if kind == "map":
+        if set(value) != {"kind", "key_type", "value_type"}:
+            raise ValueError(f"map type for {label} requires kind, key_type and value_type")
+        key_type = value.get("key_type")
+        if not isinstance(key_type, str) or key_type not in LOGICAL_TYPES or key_type == "json":
+            raise ValueError(f"map key type for {label} must be a supported non-JSON scalar type")
+        return DataTypeSpec(
+            "map", key_type=key_type,
+            value_type=parse_logical_type(value["value_type"], f"{label}{{value}}")
+        )
+    raise ValueError(f"unsupported structured logical type kind {kind!r} for {label}")
+
+
+def logical_type_to_value(value: str | DataTypeSpec) -> str | dict[str, Any]:
+    """Serialize a parsed logical type to its declarative representation."""
+    if isinstance(value, str):
+        return value
+    if value.kind == "decimal":
+        return {"kind": "decimal", "precision": value.precision, "scale": value.scale}
+    if value.kind == "list":
+        return {"kind": "list", "element_type": logical_type_to_value(value.element_type)}
+    if value.kind == "struct":
+        return {
+            "kind": "struct",
+            "fields": [
+                {"name": field.name, "type": logical_type_to_value(field.logical_type), "nullable": field.nullable}
+                for field in value.fields
+            ],
+        }
+    if value.kind == "map":
+        return {
+            "kind": "map", "key_type": value.key_type,
+            "value_type": logical_type_to_value(value.value_type),
+        }
+    raise ValueError(f"unsupported structured logical type kind {value.kind!r}")
+
+
+def _arrow_type_matches(pa: Any, logical_type: str | DataTypeSpec, data_type: Any) -> bool:
+    if isinstance(logical_type, DataTypeSpec):
+        if logical_type.kind == "decimal":
+            return (
+                pa.types.is_decimal(data_type)
+                and data_type.precision == logical_type.precision
+                and data_type.scale == logical_type.scale
+            )
+        if logical_type.kind == "list":
+            is_list = (
+                pa.types.is_list(data_type) or pa.types.is_large_list(data_type)
+                or pa.types.is_fixed_size_list(data_type)
+            )
+            return is_list and _arrow_type_matches(pa, logical_type.element_type, data_type.value_type)
+        if logical_type.kind == "struct":
+            if not pa.types.is_struct(data_type) or len(data_type) != len(logical_type.fields):
+                return False
+            return all(
+                data_type.field(index).name == field.name
+                and _arrow_type_matches(pa, field.logical_type, data_type.field(index).type)
+                for index, field in enumerate(logical_type.fields)
+            )
+        if logical_type.kind == "map":
+            return (
+                pa.types.is_map(data_type)
+                and _arrow_type_matches(pa, logical_type.key_type, data_type.key_type)
+                and _arrow_type_matches(pa, logical_type.value_type, data_type.item_type)
+            )
+        return False
+
     checks = {
         "bool": pa.types.is_boolean,
         "int8": pa.types.is_int8,

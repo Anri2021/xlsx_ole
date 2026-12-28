@@ -89,3 +89,14 @@ The adapter is a reference implementation of the generic sink contract; other da
 
 
 The SQLite reference adapter also verifies that pre-existing tables have the exact declared primary-key order and that previously created unique indexes still belong to the expected table, cover the expected columns, and are full (non-partial) unique indexes. It rejects stale or conflicting schema objects rather than silently treating an old index as satisfying a changed contract.
+
+
+## טיפוסים מורכבים
+
+שדה entity או relationship יכול להגדיר טיפוס רקורסיבי:
+- `{"kind":"decimal","precision":18,"scale":4}`
+- `{"kind":"list","element_type":"utf8"}`
+- `{"kind":"struct","fields":[{"name":"city","type":"utf8"}]}`
+- `{"kind":"map","key_type":"utf8","value_type":"int64"}`
+
+אפשר לשלב את המבנים זה בתוך זה. הם מונמכים ל־Arrow DataTypes ומאומתים לפני פתיחת טרנזקציה. שדות מפתח חייבים להישאר סקלריים. JSON נשאר אפשרות נפרדת למסמכים שרוצים לשמור כמחרוזת JSON.

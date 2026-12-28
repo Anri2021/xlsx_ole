@@ -1374,3 +1374,184 @@ def test_sqlite_database_sink_rejects_stale_unique_index_with_wrong_columns():
         with pytest.raises(ValueError, match="index.*columns"):
             sink.begin(source, contract)
         assert not connection.in_transaction
+
+
+def test_recursive_target_types_validate_against_arrow_schema():
+    pytest.importorskip("pyarrow")
+    import pyarrow as pa
+
+    from xlsxflow import TargetContract
+
+    target = TargetContract.from_dict({
+        "contract_version": "1",
+        "relations": [{
+            "name": "documents",
+            "columns": [
+                {"name": "id", "type": "int64", "nullable": False},
+                {
+                    "name": "payload",
+                    "type": {
+                        "kind": "struct",
+                        "fields": [
+                            {"name": "city", "type": "utf8", "nullable": False},
+                            {"name": "scores", "type": {"kind": "list", "element_type": "int32"}},
+                            {
+                                "name": "metadata",
+                                "type": {
+                                    "kind": "map",
+                                    "key_type": "utf8",
+                                    "value_type": {"kind": "decimal", "precision": 10, "scale": 2},
+                                },
+                            },
+                        ],
+                    },
+                },
+            ],
+        }],
+    })
+    payload_type = pa.struct([
+        pa.field("city", pa.string(), nullable=False),
+        pa.field("scores", pa.list_(pa.int32())),
+        pa.field("metadata", pa.map_(pa.string(), pa.decimal128(10, 2))),
+    ])
+    target.validate_schema(
+        "documents",
+        pa.schema([
+            pa.field("id", pa.int64(), nullable=False),
+            pa.field("payload", payload_type),
+        ]),
+    )
+    with pytest.raises(TypeError, match="Arrow type mismatch"):
+        target.validate_schema(
+            "documents",
+            pa.schema([
+                pa.field("id", pa.int64(), nullable=False),
+                pa.field("payload", pa.struct([pa.field("city", pa.int64())])),
+            ]),
+        )
+
+
+def test_database_contract_preserves_nested_document_types():
+    from xlsxflow import DataTypeSpec, DatabaseContract
+
+    contract = DatabaseContract.from_dict({
+        "contract_version": "1",
+        "model_kind": "document",
+        "entities": [{
+            "name": "Document",
+            "fields": [
+                {"name": "id", "type": "int64", "nullable": False},
+                {
+                    "name": "body",
+                    "type": {
+                        "kind": "struct",
+                        "fields": [
+                            {"name": "title", "type": "utf8", "nullable": False},
+                            {"name": "tags", "type": {"kind": "list", "element_type": "utf8"}},
+                        ],
+                    },
+                },
+            ],
+            "primary_key": ["id"],
+        }],
+    })
+    target = contract.to_target_contract()
+    body_type = target.relation("Document").columns[1].logical_type
+    assert isinstance(body_type, DataTypeSpec)
+    assert body_type.kind == "struct"
+    assert body_type.fields[1].logical_type.kind == "list"
+
+
+def test_recursive_database_types_are_validated_by_cue():
+    if shutil.which("cue") is None:
+        pytest.skip("CUE CLI is not installed")
+    from xlsxflow import validate_with_cue
+
+    database = {
+        "contract_version": "1",
+        "model_kind": "document",
+        "entities": [{
+            "name": "Document",
+            "fields": [
+                {"name": "id", "type": "int64", "nullable": False},
+                {
+                    "name": "body",
+                    "type": {
+                        "kind": "struct",
+                        "fields": [
+                            {"name": "title", "type": "utf8"},
+                            {
+                                "name": "values",
+                                "type": {
+                                    "kind": "list",
+                                    "element_type": {
+                                        "kind": "decimal", "precision": 8, "scale": 2,
+                                    },
+                                },
+                            },
+                        ],
+                    },
+                },
+            ],
+            "primary_key": ["id"],
+        }],
+    }
+    target = {
+        "contract_version": "1",
+        "relations": [{
+            "name": "documents",
+            "columns": [{
+                "name": "payload",
+                "type": {
+                    "kind": "struct",
+                    "fields": [{"name": "title", "type": "utf8"}],
+                },
+            }],
+        }],
+    }
+    validate_with_cue(database, "database", "#DatabaseContract")
+    validate_with_cue(target, "target", "#TargetContract")
+
+
+def test_recursive_type_parser_rejects_invalid_decimal_scale():
+    from xlsxflow import TargetContract
+
+    with pytest.raises(ValueError, match="decimal precision/scale is invalid"):
+        TargetContract.from_dict({
+            "contract_version": "1",
+            "relations": [{
+                "name": "bad_decimal",
+                "columns": [{
+                    "name": "amount",
+                    "type": {"kind": "decimal", "precision": 4, "scale": 5},
+                }],
+            }],
+        })
+
+
+def test_sqlite_reference_sink_rejects_nested_arrow_types_explicitly():
+    import sqlite3
+
+    from xlsxcontract import SourceRecord
+    from xlsxflow import TargetContract
+    from examples.sqlite_arrow_sink import SQLiteArrowSink
+
+    target = TargetContract.from_dict({
+        "contract_version": "1",
+        "relations": [{
+            "name": "documents",
+            "columns": [{
+                "name": "payload",
+                "type": {
+                    "kind": "struct",
+                    "fields": [{"name": "title", "type": "utf8"}],
+                },
+            }],
+        }],
+    })
+    source = SourceRecord("nested-sqlite", "source.xlsx", 1, "0" * 64, b"x")
+    with sqlite3.connect(":memory:") as connection:
+        sink = SQLiteArrowSink(connection)
+        with pytest.raises(TypeError, match="does not support nested/parameterized"):
+            sink.begin(source, target)
+        assert not connection.in_transaction
