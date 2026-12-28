@@ -318,7 +318,7 @@ def test_large_shared_strings_have_an_independent_size_limit(tmp_path):
         list(iter_xlsx_cells(
             path,
             max_xml_size=8_192,
-            max_shared_strings_size=1_024,
+            max_shared_strings_size=4_096,
         ))
 
 
@@ -350,3 +350,36 @@ def test_shared_string_lookup_cleanup_when_cell_iteration_is_closed_early(tmp_pa
     assert created and Path(created[0].name).is_dir()
     records.close()
     assert not Path(created[0].name).exists()
+
+
+def test_shared_strings_use_separate_xml_structure_catalog_limit(tmp_path):
+    path = tmp_path / "shared-strings-structures.xlsx"
+    _shared_string_xlsx(path, ["large-" + ("x" * 4_000)])
+
+    records = list(iter_xlsx_structures(
+        path,
+        max_xml_size=2_048,
+        max_shared_strings_size=8_192,
+    ))
+    assert any(
+        item.source_part == "xl/sharedStrings.xml"
+        and item.element_name == "sst"
+        for item in records
+    )
+    assert not any(
+        item.source_part == "xl/sharedStrings.xml"
+        and item.element_name == "xml_part_skipped_size_limit"
+        for item in records
+    )
+
+    limited = list(iter_xlsx_structures(
+        path,
+        max_xml_size=8_192,
+        max_shared_strings_size=1_024,
+    ))
+    skipped = next(
+        item for item in limited
+        if item.source_part == "xl/sharedStrings.xml"
+        and item.element_name == "xml_part_skipped_size_limit"
+    )
+    assert "max_shared_strings_size" in skipped.attributes
