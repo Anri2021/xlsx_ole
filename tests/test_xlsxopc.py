@@ -231,3 +231,122 @@ def test_large_worksheet_limit_is_enforced_separately(tmp_path):
             max_xml_size=1024,
             max_worksheet_xml_size=1024,
         ))
+
+
+def _shared_string_xlsx(path, shared_strings: list[str]) -> None:
+    values = "".join(
+        f"<si><r><t>{value}</t></r></si>" for value in shared_strings
+    )
+    cells = "".join(
+        f'<c r="{chr(65 + index)}1" t="s"><v>{index}</v></c>'
+        for index in range(len(shared_strings))
+    )
+    entries = {
+        "[Content_Types].xml": f"""<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+          <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
+          <Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
+          <Override PartName="/xl/sharedStrings.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml"/>
+        </Types>""".encode(),
+        "_rels/.rels": f"""<Relationships xmlns="{REL_NS}">
+          <Relationship Id="rRoot" Type="{R_NS}/officeDocument" Target="xl/workbook.xml"/>
+        </Relationships>""".encode(),
+        "xl/workbook.xml": f"""<workbook xmlns="{MAIN_NS}" xmlns:r="{R_NS}">
+          <sheets><sheet name="Data" sheetId="1" r:id="rSheet"/></sheets>
+        </workbook>""".encode(),
+        "xl/_rels/workbook.xml.rels": f"""<Relationships xmlns="{REL_NS}">
+          <Relationship Id="rSheet" Type="{R_NS}/worksheet" Target="worksheets/sheet1.xml"/>
+          <Relationship Id="rStrings" Type="{R_NS}/sharedStrings" Target="sharedStrings.xml"/>
+        </Relationships>""".encode(),
+        "xl/worksheets/sheet1.xml": f"""<worksheet xmlns="{MAIN_NS}">
+          <sheetData><row r="1">{cells}</row></sheetData>
+        </worksheet>""".encode(),
+        "xl/sharedStrings.xml": (
+            f'<sst xmlns="{MAIN_NS}" count="{len(shared_strings)}" uniqueCount="{len(shared_strings)}">'
+            + values + "</sst>"
+        ).encode(),
+    }
+    with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        for name, payload in entries.items():
+            archive.writestr(name, payload)
+
+
+def test_large_shared_strings_use_temporary_disk_index_and_release_it(tmp_path, monkeypatch):
+    from pathlib import Path
+    import xlsxopc.package_catalog as package_catalog
+
+    path = tmp_path / "large-shared-strings.xlsx"
+    values = ["alpha-" + ("a" * 2_000), "beta-" + ("b" * 2_000)]
+    _shared_string_xlsx(path, values)
+
+    monkeypatch.setattr(package_catalog, "_SHARED_STRINGS_MEMORY_THRESHOLD", 64)
+    real_temporary_directory = package_catalog.tempfile.TemporaryDirectory
+    created = []
+
+    def tracking_temporary_directory(*args, **kwargs):
+        directory = real_temporary_directory(*args, **kwargs)
+        created.append(directory)
+        return directory
+
+    monkeypatch.setattr(
+        package_catalog.tempfile, "TemporaryDirectory", tracking_temporary_directory
+    )
+    records = list(package_catalog.iter_xlsx_cells(
+        path,
+        max_xml_size=2_048,
+        max_shared_strings_size=12_000,
+    ))
+
+    assert [item.value_text for item in records] == values
+    assert len(created) == 1
+    assert not Path(created[0].name).exists()
+
+
+def test_large_shared_strings_have_an_independent_size_limit(tmp_path):
+    path = tmp_path / "shared-strings-limit.xlsx"
+    _shared_string_xlsx(path, ["large-" + ("x" * 4_000)])
+
+    # The shared-string part is larger than max_xml_size, but it is accepted
+    # under its own cap; small workbook and relationship XML remain bounded.
+    cells = list(iter_xlsx_cells(
+        path,
+        max_xml_size=2_048,
+        max_shared_strings_size=8_192,
+    ))
+    assert cells[0].value_text == "large-" + ("x" * 4_000)
+
+    with pytest.raises(XlsxPackageError, match="max_shared_strings_size"):
+        list(iter_xlsx_cells(
+            path,
+            max_xml_size=8_192,
+            max_shared_strings_size=1_024,
+        ))
+
+
+def test_shared_string_lookup_cleanup_when_cell_iteration_is_closed_early(tmp_path, monkeypatch):
+    from pathlib import Path
+    import xlsxopc.package_catalog as package_catalog
+
+    path = tmp_path / "shared-strings-early-close.xlsx"
+    _shared_string_xlsx(path, ["alpha-" + ("a" * 2_000), "beta-" + ("b" * 2_000)])
+    monkeypatch.setattr(package_catalog, "_SHARED_STRINGS_MEMORY_THRESHOLD", 64)
+
+    real_temporary_directory = package_catalog.tempfile.TemporaryDirectory
+    created = []
+
+    def tracking_temporary_directory(*args, **kwargs):
+        directory = real_temporary_directory(*args, **kwargs)
+        created.append(directory)
+        return directory
+
+    monkeypatch.setattr(
+        package_catalog.tempfile, "TemporaryDirectory", tracking_temporary_directory
+    )
+    records = package_catalog.iter_xlsx_cells(
+        path,
+        max_xml_size=2_048,
+        max_shared_strings_size=12_000,
+    )
+    assert next(records).value_text.startswith("alpha-")
+    assert created and Path(created[0].name).is_dir()
+    records.close()
+    assert not Path(created[0].name).exists()
