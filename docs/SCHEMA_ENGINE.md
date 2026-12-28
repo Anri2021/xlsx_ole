@@ -137,3 +137,8 @@ Substrait מייצג תוכניות יחסיות. הוא אינו מחליף א�
 - `map`: מפתח סקלרי וערך רקורסיבי.
 
 הטיפוסים נשמרים בחוזה ומאומתים מול Arrow Schema לפני פתיחת טרנזקציית היעד. מיפוי פשוט יכול להעביר שדה מורכב ללא שינוי; cast מפורש נשאר מוגבל לטיפוסים הסקלריים הנתמכים. SQLite reference adapter דוחה טיפוסים מורכבים שאינו יודע לאחסן באופן נאמן, במקום לבצע המרה שקטה ל־TEXT.
+
+
+### Decimal casts
+
+Explicit mapping casts support all scalar logical types plus parameterized decimal types. A decimal cast is compiled to DataFusion `DECIMAL(precision, scale)`; the `null` lossy-conversion policy uses `TRY_CAST`. Lists, structs and maps can be passed through unchanged when source and target Arrow types match, but are not synthesized by a cast expression.
