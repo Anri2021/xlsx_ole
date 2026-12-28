@@ -144,3 +144,16 @@ with read_xlsx_arrow(
 ```
 
 במצב זה `catalog.source.raw_blob` הוא `None`, ו־`catalog.source.source_path`, `read_bytes()` ו־`iter_chunks()` מספקים גישה למקור. יש להשתמש ב־catalog כ־context manager כדי שקובץ ה־snapshot וקובצי Parquet יימחקו בסיום. מתאמי יעד יכולים להזרים את המקור ל־BLOB; מתאם SQLite לדוגמה משתמש ב־incremental BLOB I/O כשזמין.
+
+
+### SQLite reference adapter for DatabaseContract
+
+`examples/sqlite_arrow_sink.py` also includes `SQLiteDatabaseSink`, an adapter implementing the DatabaseArrowSink contract. It lowers entities and relationships to SQLite tables, persists the original source, creates unique indexes for declared entity candidate keys, and enforces relationship cardinality with unique indexes on the appropriate edge endpoints.
+
+For a graph relationship:
+- one_to_one: source and target endpoints are both unique.
+- one_to_many: target endpoint is unique.
+- many_to_one: source endpoint is unique.
+- many_to_many: no endpoint uniqueness is imposed.
+
+The adapter is a reference implementation of the generic sink contract; other database adapters can use the same logical DatabaseContract and choose native collections, nodes/edges or key/value operations instead of relational tables.

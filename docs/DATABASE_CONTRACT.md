@@ -73,3 +73,16 @@ olecore נשאר חבילת תאימות מבודדת ואינו חלק ממסל
 `read_xlsx_arrow(source_storage="file")` שומר את קובץ המקור המקורי בקובץ snapshot זמני, תוך hashing בחתיכות. `SourceRecord.raw_blob` אינו נטען לזיכרון; `source_path` מצביע לקובץ, ו־`open()`, `read_bytes()` ו־`iter_chunks()` מספקים ממשק אחיד. ה־snapshot שייך ל־ArrowCatalog ונמחק בעת `close()`.
 
 מתאמי יעד צריכים להעדיף `iter_chunks()` כאשר הם כותבים את ה־XLSX המקורי כ־BLOB. מתאם SQLite לדוגמה משתמש ב־`Connection.blobopen()` אם גרסת Python/SQLite תומכת בכך, וב־fallback קורא את המקור בשלמותו.
+
+
+### SQLite reference adapter for DatabaseContract
+
+`examples/sqlite_arrow_sink.py` also includes `SQLiteDatabaseSink`, an adapter implementing the DatabaseArrowSink contract. It lowers entities and relationships to SQLite tables, persists the original source, creates unique indexes for declared entity candidate keys, and enforces relationship cardinality with unique indexes on the appropriate edge endpoints.
+
+For a graph relationship:
+- one_to_one: source and target endpoints are both unique.
+- one_to_many: target endpoint is unique.
+- many_to_one: source endpoint is unique.
+- many_to_many: no endpoint uniqueness is imposed.
+
+The adapter is a reference implementation of the generic sink contract; other database adapters can use the same logical DatabaseContract and choose native collections, nodes/edges or key/value operations instead of relational tables.

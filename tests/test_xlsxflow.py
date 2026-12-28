@@ -1237,3 +1237,69 @@ def test_sqlite_arrow_sink_streams_file_backed_source_blob_when_available(tmp_pa
             ("file-source",),
         ).fetchone()[0]
         assert stored == source_bytes
+
+
+def test_sqlite_database_sink_maps_graph_entities_and_enforces_edge_cardinality():
+    import sqlite3
+    import pytest
+
+    pa = pytest.importorskip("pyarrow")
+    from xlsxcontract import SourceRecord
+    from xlsxflow import DatabaseContract
+    from examples.sqlite_arrow_sink import SQLiteDatabaseSink
+
+    contract = DatabaseContract.from_dict({
+        "contract_version": "1",
+        "model_kind": "graph",
+        "entities": [{
+            "name": "Person",
+            "fields": [
+                {"name": "id", "type": "int64", "nullable": False},
+                {"name": "name", "type": "utf8", "nullable": False},
+            ],
+            "primary_key": ["id"],
+        }],
+        "relationships": [{
+            "name": "follows",
+            "source_entity": "Person",
+            "target_entity": "Person",
+            "source_key": ["id"],
+            "target_key": ["id"],
+            "cardinality": "one_to_many",
+            "direction": "directed",
+        }],
+    })
+    source = SourceRecord(
+        source_id="sqlite-graph",
+        file_name="graph.xlsx",
+        byte_size=1,
+        sha256="0" * 64,
+        raw_blob=b"x",
+    )
+    people = pa.table({
+        "id": pa.array([1, 2, 3], type=pa.int64()),
+        "name": ["Ada", "Bob", "Cleo"],
+    }).to_batches()[0]
+    valid_edges = pa.table({
+        "source_id": pa.array([1], type=pa.int64()),
+        "target_id": pa.array([2], type=pa.int64()),
+    }).to_batches()[0]
+    duplicate_target_edges = pa.table({
+        "source_id": pa.array([1, 3], type=pa.int64()),
+        "target_id": pa.array([2, 2], type=pa.int64()),
+    }).to_batches()[0]
+
+    with sqlite3.connect(":memory:") as connection:
+        sink = SQLiteDatabaseSink(connection)
+        sink.begin(source, contract)
+        sink.write_batch("Person", people)
+        sink.write_batch("follows", valid_edges)
+        sink.commit()
+        assert connection.execute("SELECT COUNT(*) FROM Person").fetchone()[0] == 3
+        assert connection.execute("SELECT COUNT(*) FROM follows").fetchone()[0] == 1
+
+        sink.begin(source, contract)
+        with pytest.raises(sqlite3.IntegrityError):
+            sink.write_batch("follows", duplicate_target_edges)
+        sink.rollback()
+        assert connection.execute("SELECT COUNT(*) FROM follows").fetchone()[0] == 1
