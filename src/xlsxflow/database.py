@@ -54,6 +54,7 @@ class DatabaseContract:
     model_kind: str
     entities: tuple[EntityContract, ...]
     relationships: tuple[RelationshipContract, ...] = ()
+    model_version: str = "1"
 
     @classmethod
     def from_dict(cls, value: Mapping[str, Any]) -> "DatabaseContract":
@@ -235,7 +236,10 @@ class DatabaseContract:
                 cardinality, direction, attributes, primary_key,
             ))
 
-        return cls(str(version), model_kind, tuple(entities), tuple(relationships))
+        model_version = value.get("model_version", "1")
+        if not isinstance(model_version, str) or not model_version.strip():
+            raise ValueError("model_version must be a non-empty string")
+        return cls(str(version), model_kind, tuple(entities), tuple(relationships), model_version)
 
     def to_target_contract(self) -> TargetContract:
         """Lower the logical database model to the engine's Arrow relation contract."""
@@ -304,6 +308,19 @@ class _DatabaseSinkAdapter:
         self.sink.rollback()
 
 
+def _validate_sink_capabilities(sink: Any, contract: DatabaseContract) -> None:
+    provider = getattr(sink, "capabilities", None)
+    if provider is None:
+        return
+    advertised = provider() if callable(provider) else provider
+    from .capabilities import require_database_contract_capabilities
+    require_database_contract_capabilities(
+        contract,
+        advertised,
+        require_referential_integrity=bool(contract.relationships),
+    )
+
+
 def write_database_plan_results(
     catalog: Any,
     database_contract: DatabaseContract | Mapping[str, Any],
@@ -319,6 +336,7 @@ def write_database_plan_results(
         database_contract if isinstance(database_contract, DatabaseContract)
         else DatabaseContract.from_dict(database_contract)
     )
+    _validate_sink_capabilities(sink, contract)
     return write_execution_plan_results(
         catalog, contract.to_target_contract(), execution_plan,
         _DatabaseSinkAdapter(sink, contract), engine=engine, batch_size=batch_size,
@@ -340,6 +358,7 @@ def write_database_mapping_results(
         database_contract if isinstance(database_contract, DatabaseContract)
         else DatabaseContract.from_dict(database_contract)
     )
+    _validate_sink_capabilities(sink, contract)
     return write_datafusion_results(
         catalog, contract.to_target_contract(), mapping_plan,
         _DatabaseSinkAdapter(sink, contract), engine=engine, batch_size=batch_size,

@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.26.0 — 2026-12-28
+
+### Added
+- Add adapter TargetCapabilities with contract preflight checks for model kinds, logical types, keys, uniqueness, relationship cardinality and referential integrity.
+- Add model_version to DatabaseContract and backward-compatibility analysis for entity, field, key and relationship evolution.
+
+### Preserved
+- Adapter capability declarations are optional for custom sinks; existing custom adapters retain their prior behavior.
+- Schema evolution analysis is descriptive and does not apply vendor-specific migrations.
+
 ## 0.25.0 — 2026-12-28
 
 ### Added

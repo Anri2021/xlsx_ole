@@ -8,7 +8,7 @@ import sqlite3
 from datetime import date, datetime, time
 from typing import Any
 
-from xlsxflow import DatabaseContract, TargetContract
+from xlsxflow import DatabaseContract, TargetCapabilities, TargetContract
 
 
 _SQLITE_TYPES = {
@@ -231,6 +231,24 @@ class SQLiteDatabaseSink:
         self._inner = SQLiteArrowSink(connection)
         self.connection = connection
         self._contract: DatabaseContract | None = None
+
+    def capabilities(self) -> TargetCapabilities:
+        """Describe the exact logical features this reference adapter enforces."""
+        return TargetCapabilities(
+            adapter_id="sqlite-reference",
+            supported_model_kinds=frozenset({
+                "relational", "document", "graph", "key_value", "columnar", "hybrid",
+            }),
+            supported_logical_types=frozenset(_SQLITE_TYPES),
+            supported_relationship_cardinalities=frozenset({
+                "one_to_one", "one_to_many", "many_to_one", "many_to_many",
+            }),
+            supports_primary_keys=True,
+            supports_unique_constraints=True,
+            supports_referential_integrity=True,
+            supports_transactions=True,
+            supports_source_preservation=True,
+        )
 
     def begin(self, source: Any, contract: DatabaseContract) -> None:
         if not isinstance(contract, DatabaseContract):
