@@ -2389,8 +2389,8 @@ def test_execution_plan_compiles_explode_window_and_safe_conditional_cast_expres
                 {"name": "group_id", "type": "utf8"},
                 {"name": "amount", "type": "int64"},
                 {"name": "tag", "type": "utf8"},
-                {"name": "row_number", "type": "int64"},
-                {"name": "rank_value", "type": "int64"},
+                {"name": "row_number", "type": "uint64"},
+                {"name": "rank_value", "type": "uint64"},
                 {"name": "group_total", "type": "int64"},
                 {"name": "amount_text", "type": "utf8"},
                 {"name": "is_high", "type": "bool"},
@@ -2458,8 +2458,20 @@ def test_explode_outer_and_window_validation_are_explicit():
         ],
         "outputs": [{"relation": "out", "node": "windowed"}],
     }
+    bad_window_target = TargetContract.from_dict({
+        "contract_version": "1",
+        "relations": [{
+            "name": "out",
+            "columns": [
+                {"name": "id", "type": "int64"},
+                {"name": "tags", "type": {"kind": "list", "element_type": "utf8"}},
+                {"name": "amount", "type": "int64"},
+                {"name": "position", "type": "uint64"},
+            ],
+        }],
+    })
     with pytest.raises(ValueError, match="require order_by"):
-        ExecutionPlan.from_dict(bad_window)
+        compile_execution_plan_queries(tables, bad_window_target, bad_window)
 
     bad_cast = {
         "plan_version": "1",
