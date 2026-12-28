@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.27.0 — 2026-12-28
+
+### Added
+- Add optional Excel cell value semantics using workbook date-system and style number formats.
+- Preserve physical values/formulas while interpreting strings, booleans, errors, numeric decimals, dates, times and durations.
+- Handle the Excel 1900 date-system compatibility serial 60 explicitly and support the 1904 date system.
+
+
 ## 0.26.0 — 2026-12-28
 
 ### Added
