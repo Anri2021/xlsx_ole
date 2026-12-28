@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.30.0 — 2026-12-28
+
+### Added
+- Add a packaged CUE schema for adapter TargetCapabilities so capability profiles can be validated declaratively.
+- Require adapters that advertise capabilities to guarantee transactional writes before database conversion begins.
+- Clarify that the DAG explode operator currently expands list columns; map-specific key/value expansion is not claimed.
+
+
 ## 0.29.0 — 2026-12-28
 
 ### Added
@@ -12,7 +20,7 @@
 ## 0.28.0 — 2026-12-28
 
 ### Added
-- Extend declarative DAG execution with list/map explode (including outer semantics), window ranking/offset/aggregate functions, conditional expressions and whitelisted scalar casts.
+- Extend declarative DAG execution with list-column explode (including outer semantics), window ranking/offset/aggregate functions, conditional expressions and whitelisted scalar casts.
 - Add CUE schemas, compiler validation, DataFusion integration tests and documentation for the extended operators.
 
 ### Preserved
