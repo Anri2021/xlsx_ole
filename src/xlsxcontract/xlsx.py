@@ -196,6 +196,10 @@ def write_xlsx_inventory(
     cells = iter_xlsx_cells(
         parser_source, manifest.sheets, **common, **worksheet_limit, **shared_string_limit
     )
+    # Prime the streaming iterator once so the shared-string index is validated
+    # (and large SSTs are staged) before the destination transaction is opened.
+    no_first_cell = object()
+    first_cell = next(cells, no_first_cell)
     structures = iter_xlsx_structures(
         parser_source, **common, **worksheet_limit,
         max_total_elements=options.max_structure_elements,
@@ -228,6 +232,14 @@ def write_xlsx_inventory(
         item.is_external, item.resolved_target, item.read_status, item.read_error,
     ) for index, item in enumerate(relationships, 1))
     def _cell_records():
+        if first_cell is not no_first_cell:
+            item = first_cell
+            yield CellRecord(
+                stable_source_id, item.sheet_index, item.sheet_name, item.sheet_part,
+                item.cell_ref, item.row, item.column, item.cell_type, item.style_id,
+                item.formula, dict(item.formula_attributes), item.has_formula,
+                item.value_raw, item.value_text, item.shared_string_index, item.has_inline_string,
+            )
         for item in cells:
             yield CellRecord(
                 stable_source_id, item.sheet_index, item.sheet_name, item.sheet_part,
