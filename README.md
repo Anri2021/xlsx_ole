@@ -210,3 +210,8 @@ Worksheet parts are handled separately from small metadata XML. The default `max
 `read_xlsx_manifest()` streams each worksheet to capture only complete `oleObject` and `control` descriptor subtrees. It does not construct a full worksheet XML tree. `iter_xlsx_cells()` and `iter_xlsx_structures()` also use incremental XML parsing and release completed nodes. Shared strings and individual descriptor subtrees still require bounded lookup memory.
 
 The synthetic large-workbook benchmark accepts `--max-worksheet-xml-size` for an explicit per-worksheet cap; by default it uses the total package budget.
+
+
+## Typed Excel values
+
+The physical XLSX/OPC inventory remains lossless and does not infer dates from numbers. The optional ExcelSemanticsContext reads workbook date-system and cell-style number formats, then interprets one XlsxCellRecord at a time while preserving its raw value and formula. See docs/EXCEL_VALUE_SEMANTICS.md.
