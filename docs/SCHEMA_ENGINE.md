@@ -49,6 +49,24 @@ ExecutionPlan מוגדר עם plan_version="1", רשימת צמתים ויחסי
 
 ה־XLSX המקורי נשמר פעם אחת ב־SourceRecord.raw_blob כדי להבטיח byte-for-byte fidelity. לכן המודל אינו חסר זיכרון לחלוטין: ה־source snapshot וה־shared strings מוגבלים/נשמרים בזיכרון. עם זאת, relation rows ו־uncompressed package-part BLOBs אינם חייבים להיות materialized יחד.
 
+## חוזה מסד נתונים כללי
+
+`DatabaseContract` הוא המודל הלוגי שמעל `TargetContract`. הוא מתאר model_kind מתוך relational/document/graph/key_value/columnar/hybrid, אוספי ישויות, שדות, מפתחות וקשרים בין ישויות. קשר כולל source/target entities, מפתחות תואמים, cardinality וכיווניות. שדות JSON מאפשרים להעביר ערכי מסמך מקוננים, ושדות binary נשארים payloads אטומים.
+
+ההורדה ל־Arrow מנרמלת כל ישות ליחס וכל קשר ליחס קשת עם source/target key columns. DataFusion מבצע את פעולות ה־DAG על היחסים האלה. `DatabaseArrowSink` מקבל את החוזה הלוגי המלא ב־begin(), ולכן adapter יכול לממש את אותו פלט כטבלאות SQL, collections, nodes/edges או key/value entries.
+
+```python
+from xlsxflow import DatabaseContract, ExecutionPlan, write_database_plan_results
+
+contract = DatabaseContract.from_dict(database_definition)
+with read_xlsx_arrow("book.xlsx", storage="parquet") as catalog:
+    result = write_database_plan_results(catalog, contract, plan, MyDatabaseSink())
+```
+
+סכמת CUE נמצאת ב־`schemas/database.cue` ומאומתת באמצעות `validate_with_cue(value, "database", "#DatabaseContract")`.
+
+המודל הוא שכבת ביניים ניטרלית ולא הבטחה שכל תכונה ייחודית של כל DB תיוצג אוטומטית. תכונות ספק ייעודיות כגון indexes, partitioning, TTL, consistency levels או transaction isolation נשארות באחריות adapter או extensions מפורשים.
+
 ## התקנה
 
     python -m pip install -e ".[engine]"

@@ -922,3 +922,199 @@ def test_dag_rejects_output_schema_mismatch_for_empty_result_before_sink_begin()
             catalog, target, plan, sink, engine=DataFusionEngine()
         )
     assert not sink.started
+
+
+def test_database_contract_models_graph_and_lowers_entities_and_edges():
+    from xlsxflow import DatabaseContract
+
+    contract = DatabaseContract.from_dict({
+        "contract_version": "1",
+        "model_kind": "graph",
+        "entities": [{
+            "name": "Person",
+            "fields": [
+                {"name": "id", "type": "int64", "nullable": False},
+                {"name": "name", "type": "utf8", "nullable": False},
+                {"name": "profile", "type": "json"},
+            ],
+            "primary_key": ["id"],
+        }],
+        "relationships": [{
+            "name": "knows",
+            "source_entity": "Person",
+            "target_entity": "Person",
+            "source_key": ["id"],
+            "target_key": ["id"],
+            "cardinality": "many_to_many",
+            "direction": "undirected",
+            "attributes": [{"name": "since", "type": "int32"}],
+        }],
+    })
+    target = contract.to_target_contract()
+    assert [relation.name for relation in target.relations] == ["Person", "knows"]
+    assert [column.name for column in target.relation("knows").columns] == [
+        "source_id", "target_id", "since",
+    ]
+    assert target.relation("Person").primary_key == ("id",)
+    assert contract.model_kind == "graph"
+
+
+def test_database_contract_validates_relationship_references_and_key_types():
+    from xlsxflow import DatabaseContract
+
+    value = {
+        "contract_version": "1",
+        "model_kind": "relational",
+        "entities": [
+            {"name": "Left", "fields": [{"name": "id", "type": "int64", "nullable": False}], "primary_key": ["id"]},
+            {"name": "Right", "fields": [{"name": "id", "type": "utf8", "nullable": False}], "primary_key": ["id"]},
+        ],
+        "relationships": [{
+            "name": "links",
+            "source_entity": "Left",
+            "target_entity": "Right",
+            "source_key": ["id"],
+            "target_key": ["id"],
+            "cardinality": "many_to_many",
+        }],
+    }
+    with pytest.raises(TypeError, match="key type mismatch"):
+        DatabaseContract.from_dict(value)
+
+    value["relationships"][0]["target_entity"] = "Missing"
+    with pytest.raises(ValueError, match="unknown target entity"):
+        DatabaseContract.from_dict(value)
+
+
+def test_database_contract_cue_schema_validates_graph_model():
+    if shutil.which("cue") is None:
+        pytest.skip("CUE CLI is not installed")
+    from xlsxflow import validate_with_cue
+
+    value = {
+        "contract_version": "1",
+        "model_kind": "graph",
+        "entities": [{
+            "name": "Person",
+            "fields": [{"name": "id", "type": "int64", "nullable": False}],
+            "primary_key": ["id"],
+        }],
+        "relationships": [{
+            "name": "knows",
+            "source_entity": "Person",
+            "target_entity": "Person",
+            "source_key": ["id"],
+            "target_key": ["id"],
+            "cardinality": "many_to_many",
+            "direction": "undirected",
+        }],
+    }
+    validate_with_cue(value, "database", "#DatabaseContract")
+
+
+def test_database_dag_sink_receives_logical_graph_contract_and_arrow_relations():
+    pytest.importorskip("datafusion")
+    import pyarrow as pa
+
+    from xlsxflow import (
+        ArrowCatalog, DatabaseContract, DataFusionEngine, write_database_plan_results,
+    )
+    from xlsxcontract import InventoryReport, SourceRecord
+
+    source = SourceRecord(
+        source_id="graph-source", file_name="graph.xlsx", byte_size=1,
+        sha256="0" * 64, raw_blob=b"x",
+    )
+    report = InventoryReport(
+        source_id="graph-source", file_name="graph.xlsx", source_size_bytes=1,
+        source_sha256="0" * 64, package_part_count=0, sheet_count=0,
+        relationship_count=0, cell_count=0, structure_count=0,
+        embedded_object_count=0, control_count=0, cfb_container_count=0,
+        records_written=0, diagnostic_count=0, complete=True, incomplete_reasons=(),
+    )
+    catalog = ArrowCatalog(
+        source=source,
+        tables={
+            "people": pa.table({
+                "id": pa.array([1, 2], type=pa.int64()),
+                "name": ["Ada", "Bob"],
+            }),
+            "friendships": pa.table({
+                "source_id": pa.array([1], type=pa.int64()),
+                "target_id": pa.array([2], type=pa.int64()),
+                "since": pa.array([2020], type=pa.int32()),
+            }),
+        },
+        report=report,
+    )
+    contract = DatabaseContract.from_dict({
+        "contract_version": "1",
+        "model_kind": "graph",
+        "entities": [{
+            "name": "Person",
+            "fields": [
+                {"name": "id", "type": "int64", "nullable": False},
+                {"name": "name", "type": "utf8", "nullable": False},
+            ],
+            "primary_key": ["id"],
+        }],
+        "relationships": [{
+            "name": "knows",
+            "source_entity": "Person",
+            "target_entity": "Person",
+            "source_key": ["id"],
+            "target_key": ["id"],
+            "cardinality": "many_to_many",
+            "direction": "directed",
+            "attributes": [{"name": "since", "type": "int32"}],
+        }],
+    })
+    plan = {
+        "plan_version": "1",
+        "nodes": [
+            {"id": "person_rows", "op": "scan", "relation": "people"},
+            {"id": "edge_rows", "op": "scan", "relation": "friendships"},
+            {
+                "id": "edge_shape",
+                "op": "project",
+                "input": "edge_rows",
+                "columns": [
+                    {"name": "source_id", "expr": {"column": "source_id"}},
+                    {"name": "target_id", "expr": {"column": "target_id"}},
+                    {"name": "since", "expr": {"column": "since"}},
+                ],
+            },
+        ],
+        "outputs": [
+            {"relation": "Person", "node": "person_rows"},
+            {"relation": "knows", "node": "edge_shape"},
+        ],
+    }
+
+    class Sink:
+        def __init__(self):
+            self.contract = None
+            self.rows = {}
+
+        def begin(self, received_source, database_contract):
+            assert received_source.source_id == "graph-source"
+            self.contract = database_contract
+
+        def write_batch(self, relation, batch):
+            self.rows.setdefault(relation, []).extend(batch.to_pylist())
+
+        def commit(self):
+            pass
+
+        def rollback(self):
+            self.rows.clear()
+
+    sink = Sink()
+    result = write_database_plan_results(
+        catalog, contract, plan, sink, engine=DataFusionEngine()
+    )
+    assert sink.contract is contract
+    assert result.row_counts == {"Person": 2, "knows": 1}
+    assert sink.rows["knows"] == [
+        {"source_id": 1, "target_id": 2, "since": 2020}
+    ]

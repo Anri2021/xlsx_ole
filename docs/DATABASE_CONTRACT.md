@@ -47,3 +47,23 @@ read_xlsx_arrow() תומכת בשני מצבים:
 החוזה מתאר את מבנה XLSX/OPC. אובייקט מוטמע מזוהה לפי הקשר OPC, Content Type, מיקום והפניה לחלק. הבתים עצמם נשמרים אטומים. אין פענוח של פורמטים מוטמעים במסלול xlsxflow.
 
 olecore נשאר חבילת תאימות מבודדת ואינו חלק ממסלול XLSX/OPC הרגיל. הקורא ומנוע ההמרה החדשים אינם תלויים בו.
+
+
+## DatabaseContract — מודל יעד לוגי כללי
+
+בנוסף ל־TargetContract היחסי, xlsxflow מספק DatabaseContract לתיאור מודל יעד בלתי תלוי בספק:
+
+- model_kind: relational, document, graph, key_value, columnar או hybrid.
+- entities: אוספי רשומות, מסמכים, nodes או key/value items; לכל ישות שדות, טיפוסים לוגיים ומפתח.
+- relationships: קשרים בין ישויות עם מפתחות מקור/יעד, cardinality, כיווניות ושדות מאפיין.
+- שדות json מאפשרים לשמר מבנים מקוננים של מסמכים; שדות binary מועברים כ־bytes ואינם מפוענחים.
+
+החוזה מונמך ל־Arrow relations באופן יציב: כל ישות הופכת ליחס, וכל relationship הופך ליחס edge עם עמודות source_* ו־target_*. מנוע DAG היחסי יכול לבצע פעולות על היחסים האלה, בעוד DatabaseArrowSink מקבל את החוזה הלוגי המלא ומחליט כיצד לממש אותו ביעד.
+
+נקודות כניסה:
+- write_database_plan_results(catalog, database_contract, execution_plan, sink)
+- write_database_mapping_results(catalog, database_contract, mapping_plan, sink)
+
+ה־sink מממש begin(source, database_contract), write_batch(relation, batch), commit() ו־rollback(). הוא יכול לתרגם את היחסים לטבלאות SQL, מסמכים/collections, nodes/edges או key/value entries.
+
+המודל הוא בסיס כללי משותף ולא תחליף להרחבות ספק. תכונות כגון indexes מיוחדים, TTL, partitioning, consistency/transaction semantics או מנגנוני הרשאות חייבות להיות מתוארות בהרחבות מפורשות של adapter, ולא להיכנס למודל הליבה באופן מנחש.
