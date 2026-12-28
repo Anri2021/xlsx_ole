@@ -318,7 +318,7 @@ def test_large_shared_strings_have_an_independent_size_limit(tmp_path):
         list(iter_xlsx_cells(
             path,
             max_xml_size=8_192,
-            max_shared_strings_size=4_096,
+            max_shared_strings_size=2_048,
         ))
 
 
