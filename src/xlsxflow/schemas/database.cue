@@ -10,21 +10,29 @@ package xlsxflow
     "uint8" | "uint16" | "uint32" | "uint64" |
     "float32" | "float64" | "utf8" | "binary" | "date32" | "timestamp"
 
-#DataType: #ScalarType | {
+#DecimalType: {
     kind: "decimal"
     precision: int & >=1 & <=38
     scale: int & >=0 & <=precision
-} | {
+}
+
+#ListType: {
     kind: "list"
     element_type: #DataType
-} | {
+}
+
+#StructType: {
     kind: "struct"
     fields: [#Field, ...#Field]
-} | {
+}
+
+#MapType: {
     kind: "map"
     key_type: #MapKeyType
     value_type: #DataType
 }
+
+#DataType: #ScalarType | #DecimalType | #ListType | #StructType | #MapType
 
 #Field: {
     name: #Identifier
