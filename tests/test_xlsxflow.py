@@ -1118,3 +1118,42 @@ def test_database_dag_sink_receives_logical_graph_contract_and_arrow_relations()
     assert sink.rows["knows"] == [
         {"source_id": 1, "target_id": 2, "since": 2020}
     ]
+
+
+def test_database_contract_requires_relationships_to_reference_candidate_keys():
+    from xlsxflow import DatabaseContract
+
+    value = {
+        "contract_version": "1",
+        "model_kind": "relational",
+        "entities": [
+            {
+                "name": "Source",
+                "fields": [
+                    {"name": "id", "type": "int64", "nullable": False},
+                    {"name": "external_id", "type": "utf8", "nullable": False},
+                ],
+                "primary_key": ["id"],
+                "unique_constraints": [["external_id"]],
+            },
+            {
+                "name": "Target",
+                "fields": [{"name": "id", "type": "int64", "nullable": False}],
+                "primary_key": ["id"],
+            },
+        ],
+        "relationships": [{
+            "name": "by_external_id",
+            "source_entity": "Source",
+            "target_entity": "Target",
+            "source_key": ["external_id"],
+            "target_key": ["id"],
+            "cardinality": "many_to_one",
+        }],
+    }
+    contract = DatabaseContract.from_dict(value)
+    assert contract.relationships[0].source_key == ("external_id",)
+
+    value["relationships"][0]["source_key"] = ["id", "external_id"]
+    with pytest.raises(ValueError, match="source_key must reference a declared"):
+        DatabaseContract.from_dict(value)

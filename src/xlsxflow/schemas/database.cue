@@ -16,6 +16,7 @@ package xlsxflow
     name: #Identifier
     fields: [#Field, ...#Field]
     primary_key?: [...#Identifier]
+    unique_constraints?: [[#Identifier, ...#Identifier], ...]
 }
 
 #Relationship: {
@@ -25,7 +26,7 @@ package xlsxflow
     source_key: [#Identifier, ...#Identifier]
     target_key: [#Identifier, ...#Identifier]
     cardinality: "one_to_one" | "one_to_many" | "many_to_one" | "many_to_many"
-    direction?: "directed" | *"undirected"
+    direction?: "directed" | "undirected" | *"directed"
     attributes?: [...#Field]
     primary_key?: [...#Identifier]
 }

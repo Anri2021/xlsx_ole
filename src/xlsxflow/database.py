@@ -22,6 +22,7 @@ class EntityContract:
     name: str
     fields: tuple[ColumnContract, ...]
     primary_key: tuple[str, ...] = ()
+    unique_constraints: tuple[tuple[str, ...], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -91,7 +92,26 @@ class DatabaseContract:
                 raise ValueError(
                     f"primary_key fields must be non-nullable in entity {name}: {nullable_keys}"
                 )
-            entity = EntityContract(name, fields, primary_key)
+            raw_unique = raw.get("unique_constraints", [])
+            if not isinstance(raw_unique, list):
+                raise TypeError(f"unique_constraints must be a list for entity {name}")
+            unique_constraints: list[tuple[str, ...]] = []
+            for unique_key in raw_unique:
+                key = _parse_name_list(unique_key, f"unique constraint for entity {name}")
+                if not key or len(set(key)) != len(key):
+                    raise ValueError(f"unique constraints must contain distinct fields in entity {name}")
+                missing_unique = [item for item in key if item not in field_names]
+                if missing_unique:
+                    raise ValueError(f"unknown unique constraint fields in entity {name}: {missing_unique}")
+                nullable_unique = [item for item in key if nullable[item]]
+                if nullable_unique:
+                    raise ValueError(
+                        f"unique constraint fields must be non-nullable in entity {name}: {nullable_unique}"
+                    )
+                if key in unique_constraints or key == primary_key:
+                    raise ValueError(f"duplicate unique constraint in entity {name}: {key}")
+                unique_constraints.append(key)
+            entity = EntityContract(name, fields, primary_key, tuple(unique_constraints))
             entities.append(entity)
             entity_by_name[name] = entity
 
@@ -121,8 +141,26 @@ class DatabaseContract:
                 raise ValueError(
                     f"relationship {name!r} must define equally sized, non-empty source_key and target_key lists"
                 )
-            source_fields = {field.name: field for field in entity_by_name[source_entity].fields}
-            target_fields = {field.name: field for field in entity_by_name[target_entity].fields}
+            source_contract = entity_by_name[source_entity]
+            target_contract = entity_by_name[target_entity]
+            source_candidate_keys = set(source_contract.unique_constraints)
+            target_candidate_keys = set(target_contract.unique_constraints)
+            if source_contract.primary_key:
+                source_candidate_keys.add(source_contract.primary_key)
+            if target_contract.primary_key:
+                target_candidate_keys.add(target_contract.primary_key)
+            if source_key not in source_candidate_keys:
+                raise ValueError(
+                    f"relationship {name!r} source_key must reference a declared primary or unique key "
+                    f"on entity {source_entity}"
+                )
+            if target_key not in target_candidate_keys:
+                raise ValueError(
+                    f"relationship {name!r} target_key must reference a declared primary or unique key "
+                    f"on entity {target_entity}"
+                )
+            source_fields = {field.name: field for field in source_contract.fields}
+            target_fields = {field.name: field for field in target_contract.fields}
             for source_name, target_name in zip(source_key, target_key):
                 if source_name not in source_fields:
                     raise ValueError(f"unknown source key {source_entity}.{source_name} in relationship {name}")
