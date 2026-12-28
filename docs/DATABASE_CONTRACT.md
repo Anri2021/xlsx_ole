@@ -100,3 +100,14 @@ The SQLite reference adapter also verifies that pre-existing tables have the exa
 - `{"kind":"map","key_type":"utf8","value_type":"int64"}`
 
 אפשר לשלב את המבנים זה בתוך זה. הם מונמכים ל־Arrow DataTypes ומאומתים לפני פתיחת טרנזקציה. שדות מפתח חייבים להישאר סקלריים. JSON נשאר אפשרות נפרדת למסמכים שרוצים לשמור כמחרוזת JSON.
+
+
+### Referential integrity in the SQLite adapter
+
+In addition to candidate-key uniqueness and relationship cardinality, `SQLiteDatabaseSink` installs transactional triggers for each declared relationship:
+
+- An edge insert or endpoint update is rejected unless both referenced entity rows exist.
+- Deleting an entity row that is still referenced by an edge is rejected.
+- Changing a referenced candidate-key value is rejected while edges still use the old value.
+
+The adapter uses restrictive semantics (no implicit cascade, nullification or orphan creation). These checks are enforced by SQLite even when callers execute SQL directly on the same connection, not only when they write through the Arrow sink. Other destination adapters should implement equivalent referential semantics using their native constraint mechanisms.
