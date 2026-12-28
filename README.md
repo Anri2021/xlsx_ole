@@ -215,3 +215,8 @@ The synthetic large-workbook benchmark accepts `--max-worksheet-xml-size` for an
 ## Typed Excel values
 
 The physical XLSX/OPC inventory remains lossless and does not infer dates from numbers. The optional ExcelSemanticsContext reads workbook date-system and cell-style number formats, then interprets one XlsxCellRecord at a time while preserving its raw value and formula. See docs/EXCEL_VALUE_SEMANTICS.md.
+
+
+## Additional DAG operations
+
+The execution plan also supports list/map expansion (`explode` with optional outer semantics), ranking and aggregate window functions (`window`), conditional expressions (`if_else`) and whitelisted scalar `cast`/`try_cast` expressions. These are compiled from structured plan nodes, never from caller-supplied SQL. See [docs/SCHEMA_ENGINE.md](docs/SCHEMA_ENGINE.md).
