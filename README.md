@@ -220,3 +220,8 @@ The physical XLSX/OPC inventory remains lossless and does not infer dates from n
 ## Additional DAG operations
 
 The execution plan also supports list/map expansion (`explode` with optional outer semantics), ranking and aggregate window functions (`window`), conditional expressions (`if_else`) and whitelisted scalar `cast`/`try_cast` expressions. These are compiled from structured plan nodes, never from caller-supplied SQL. See [docs/SCHEMA_ENGINE.md](docs/SCHEMA_ENGINE.md).
+
+
+## Large Shared Strings
+
+Cell iteration uses an independent `max_shared_strings_size` resource cap. Shared-string tables up to 1 MiB are indexed in memory; larger tables are read incrementally into a temporary SQLite lookup index and cleaned up when iteration ends or closes. Configure the cap through `InventoryOptions.max_shared_strings_size`. Use `include_package_part_blobs=False` when optimizing peak memory so decompressed Package Part BLOBs are not retained in each inventory record.
