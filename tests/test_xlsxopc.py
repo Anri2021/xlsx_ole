@@ -6,6 +6,7 @@ import zipfile
 import pytest
 
 from xlsxopc import (
+    XlsxCatalogError,
     XlsxPackageError,
     read_xlsx_manifest, read_xlsx_object_blobs, read_xlsx_objects, read_xlsx_sheets,
 )
@@ -314,7 +315,7 @@ def test_large_shared_strings_have_an_independent_size_limit(tmp_path):
     ))
     assert cells[0].value_text == "large-" + ("x" * 4_000)
 
-    with pytest.raises(XlsxPackageError, match="max_shared_strings_size"):
+    with pytest.raises(XlsxCatalogError, match="max_shared_strings_size"):
         list(iter_xlsx_cells(
             path,
             max_xml_size=8_192,
