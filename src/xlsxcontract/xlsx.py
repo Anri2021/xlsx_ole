@@ -196,10 +196,10 @@ def write_xlsx_inventory(
     cells = iter_xlsx_cells(
         parser_source, manifest.sheets, **common, **worksheet_limit, **shared_string_limit
     )
-    # Prime the streaming iterator once so the shared-string index is validated
-    # (and large SSTs are staged) before the destination transaction is opened.
+    # The first cell is prefetched immediately before sink.begin(), after all
+    # other eager source-side reads have succeeded.
     no_first_cell = object()
-    first_cell = next(cells, no_first_cell)
+    first_cell = no_first_cell
     structures = iter_xlsx_structures(
         parser_source, **common, **worksheet_limit, **shared_string_limit,
         max_total_elements=options.max_structure_elements,
@@ -385,6 +385,10 @@ def write_xlsx_inventory(
     # Stream records in dependency order. Cell and structure generators are
     # consumed exactly once, so peak memory is no longer proportional to the
     # number of populated cells or XML elements.
+    # Validate and initialize Shared Strings before opening the destination
+    # transaction, but do so only after all other source-side reads have passed.
+    first_cell = next(cells, no_first_cell)
+
     sink_started = True
     records_written = 0
     cell_count = 0
@@ -424,6 +428,10 @@ def write_xlsx_inventory(
                 sink.rollback()
             except Exception:
                 pass
+        try:
+            cells.close()
+        except Exception:
+            pass
         raise
 
     incomplete_reasons = tuple(dict.fromkeys(incomplete_reasons))
