@@ -1603,3 +1603,19 @@ def test_nested_struct_nullability_is_checked_in_schema_and_batches():
     )
     parent_null_batch = pa.RecordBatch.from_arrays([parent_null_struct], names=["payload"])
     target.validate_batch("documents", parent_null_batch)
+
+
+def test_large_xlsx_benchmark_generator_creates_readable_standard_package(tmp_path):
+    pytest.importorskip("pyarrow")
+
+    from benchmarks.benchmark_large_xlsx import write_synthetic_xlsx
+    from xlsxflow import read_xlsx_arrow
+
+    workbook = tmp_path / "synthetic.xlsx"
+    write_synthetic_xlsx(workbook, rows=5)
+    with read_xlsx_arrow(
+        workbook, storage="parquet", source_storage="file", batch_size=4
+    ) as catalog:
+        assert catalog.report.complete
+        assert catalog.report.cell_count == 10
+        assert catalog.tables["cells"].row_count == 10

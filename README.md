@@ -168,3 +168,15 @@ The adapter is a reference implementation of the generic sink contract; other da
 - map עם טיפוס מפתח סקלרי וטיפוס ערך רקורסיבי.
 
 לדוגמה, שדה מסמך מובנה יכול להיות מוגדר כ־`struct` שמכיל `list` של ערכים ו־`decimal`, במקום לאבד את המבנה ולהמיר את כולו למחרוזת JSON. טיפוס JSON עדיין זמין כאשר רוצים לשמור מסמך אטום. מתאם SQLite לדוגמה דוחה טיפוסים מורכבים שאינו יודע לשמור באופן טיפוסי; מתאמים אחרים יכולים לממש אותם לפי יכולות היעד.
+
+
+### מדידת ביצועים בקובצי XLSX גדולים
+
+המאגר כולל מחולל XLSX תקני ומדידת ingestion שאפשר להריץ מחוץ ל־CI:
+
+```bash
+python -m pip install -e ".[engine]"
+python benchmarks/benchmark_large_xlsx.py --rows 1000000 --storage parquet --source-storage file
+```
+
+הכלי יוצר גיליון סינתטי בכתיבה זורמת, מריץ את קורא ה־XLSX/OPC ומדווח זמן, גודל מקור, מספר תאים ו־peak RSS. אפשר להשוות מול `--storage memory --source-storage memory`. יש להריץ כל מצב בתהליך נפרד כדי להשוות peak RSS בצורה הוגנת. המדידה מתייחסת לשלב ingestion ו־Arrow/Parquet staging, ולא לביצועי יעד מסד נתונים.
