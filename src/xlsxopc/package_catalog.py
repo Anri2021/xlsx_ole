@@ -687,6 +687,7 @@ def iter_xlsx_structures(
     max_total_uncompressed: int = 512 * 1024 * 1024,
     max_xml_size: int = 16 * 1024 * 1024,
     max_worksheet_xml_size: int | None = None,
+    max_shared_strings_size: int | None = None,
     max_elements: int = 1_000_000,
     max_total_elements: int = 2_000_000,
 ) -> Iterator[XlsxStructureRecord]:
@@ -710,6 +711,17 @@ def iter_xlsx_structures(
     worksheet_xml_limit = max_total_uncompressed if max_worksheet_xml_size is None else max_worksheet_xml_size
     if not isinstance(worksheet_xml_limit, int) or isinstance(worksheet_xml_limit, bool) or worksheet_xml_limit < 1:
         raise ValueError("max_worksheet_xml_size must be a positive integer or None")
+    shared_strings_limit = (
+        max_total_uncompressed
+        if max_shared_strings_size is None
+        else max_shared_strings_size
+    )
+    if (
+        not isinstance(shared_strings_limit, int)
+        or isinstance(shared_strings_limit, bool)
+        or shared_strings_limit < 1
+    ):
+        raise ValueError("max_shared_strings_size must be a positive integer or None")
     if not isinstance(max_elements, int) or isinstance(max_elements, bool) or max_elements < 1:
         raise ValueError("max_elements must be a positive integer")
     if not isinstance(max_total_elements, int) or isinstance(max_total_elements, bool) or max_total_elements < 1:
@@ -726,6 +738,9 @@ def iter_xlsx_structures(
 
     with _open_zip(source) as package:
         infos, names, _ = _validate_package(package, max_entries, max_total_uncompressed)
+        _, shared_strings_part = _workbook_and_shared_strings_parts(
+            package, names, max_xml_size=max_xml_size
+        )
         xml_parts = [
             info for info in infos
             if not info.is_dir()
@@ -750,9 +765,16 @@ def iter_xlsx_structures(
                     text="Aggregate XML structure catalog limit reached",
                 )
                 continue
-            part_size_limit = worksheet_xml_limit if sheet is not None else max_xml_size
+            if info.filename == shared_strings_part:
+                part_size_limit = shared_strings_limit
+                limit_name = "max_shared_strings_size"
+            elif sheet is not None:
+                part_size_limit = worksheet_xml_limit
+                limit_name = "max_worksheet_xml_size"
+            else:
+                part_size_limit = max_xml_size
+                limit_name = "max_xml_size"
             if info.file_size > part_size_limit:
-                limit_name = "max_worksheet_xml_size" if sheet is not None else "max_xml_size"
                 yield XlsxStructureRecord(
                     source_part=info.filename,
                     sheet_index=sheet_index,
@@ -931,6 +953,7 @@ def read_xlsx_structures(
     max_total_uncompressed: int = 512 * 1024 * 1024,
     max_xml_size: int = 16 * 1024 * 1024,
     max_worksheet_xml_size: int | None = None,
+    max_shared_strings_size: int | None = None,
     max_elements: int = 1_000_000,
     max_total_elements: int = 2_000_000,
 ) -> tuple[XlsxStructureRecord, ...]:
@@ -954,6 +977,7 @@ def read_xlsx_structures(
         max_total_uncompressed=max_total_uncompressed,
         max_xml_size=max_xml_size,
         max_worksheet_xml_size=max_worksheet_xml_size,
+        max_shared_strings_size=max_shared_strings_size,
         max_elements=max_elements,
         max_total_elements=max_total_elements,
     ))
