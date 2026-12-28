@@ -98,14 +98,14 @@ Package Parts ויעדים של אובייקטים נקראים ומחושבים
 
 ב־storage="parquet", ה־collector שומר לכל relation באפר מוגבל לפי batch_size וכותב אותו ל־Parquet. DataFusion רושם את קובצי ה־Parquet כ־table providers וסורק אותם לפי הצורך; אין בנייה של pyarrow.Table בגודל כל relation.
 
-המקור המדויק נשמר ב־SourceRecord: ב־source_storage="memory" הוא נמצא ב־raw_blob, וב־source_storage="file" הוא נשמר ב־snapshot זמני שמנוהל על ידי ArrowCatalog. במצב file אין עותק מלא של ה־XLSX בזיכרון, וקוראי ZIP/XML פותחים את קובץ ה־snapshot ישירות. טבלאות lookup מוגבלות כגון shared strings עדיין דורשות זיכרון; הנתונים המורחבים (תאים, מבני XML, יחסים) יכולים לעבור דרך staging בלי לגדול כאובייקט Python יחיד.
+המקור המדויק נשמר ב־SourceRecord: ב־source_storage="memory" הוא נמצא ב־raw_blob, וב־source_storage="file" הוא נשמר ב־snapshot זמני שמנוהל על ידי ArrowCatalog. במצב file אין עותק מלא של ה־XLSX בזיכרון, וקוראי ZIP/XML פותחים את קובץ ה־snapshot ישירות. טבלת Shared Strings קטנה נשמרת בזיכרון, אך מעל 1 MiB היא מאונדקסת בקובץ SQLite זמני ובזרימה; רק איבר rich-text הנוכחי ומנת כתיבה מוגבלת מוחזקים בזיכרון. הנתונים המורחבים (תאים, מבני XML, יחסים) יכולים לעבור דרך staging בלי לגדול כאובייקט Python יחיד.
 
 כשל באימות חוזה, cast, parsing או כתיבת batch מפסיק את ההעברה ומפעיל rollback. ArrowSink אחראי להבטיח אטומיות ביעד; Parquet staging מנוקה עם סגירת ArrowCatalog.
 
  
 ## Large worksheet XML
 
-The default 16 MiB XML cap applies to small package metadata (workbook, relationships, drawing and property parts). Worksheet XML has a separate `max_worksheet_xml_size` limit, defaulting to `max_total_uncompressed` when unset. The manifest does not build a worksheet ElementTree: it streams only complete object/control descriptor subtrees and detaches all other nodes as they close. Cell and structure catalog readers likewise use incremental parsing and bounded per-row/per-element buffers. Shared strings and selected descriptor subtrees still consume memory proportional to their bounded lookup/catalog sizes.
+The default 16 MiB XML cap applies to small package metadata (workbook, relationships, drawing and property parts). Worksheet XML has a separate `max_worksheet_xml_size` limit, defaulting to `max_total_uncompressed` when unset. The manifest does not build a worksheet ElementTree: it streams only complete object/control descriptor subtrees and detaches all other nodes as they close. Cell and structure catalog readers likewise use incremental parsing and bounded per-row/per-element buffers. Large Shared Strings use a temporary SQLite lookup index; only small tables, the current rich-text item and selected descriptor subtrees are retained in memory.
 
 
 ## Shared Strings and bounded-memory lookup
