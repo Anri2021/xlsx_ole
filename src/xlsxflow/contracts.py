@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 
-_SCHEMA_NAMES = {"catalog", "target", "mapping", "plan", "database"}
+_SCHEMA_NAMES = {"catalog", "target", "mapping", "plan", "database", "capabilities"}
 
 
 def cue_schema_path(name: str) -> Any:
