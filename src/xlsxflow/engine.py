@@ -1,7 +1,10 @@
 """Apache DataFusion execution wrapper with Substrait plan export."""
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any, Mapping
+
+from .model import ParquetRelation
 
 
 class DataFusionEngine:
@@ -38,12 +41,18 @@ class DataFusionEngine:
         for name, table in tables.items():
             if not isinstance(name, str) or not name.replace("_", "").isalnum():
                 raise ValueError(f"invalid Arrow table name: {name!r}")
+            if isinstance(table, ParquetRelation):
+                parquet_path = Path(table.path)
+                if not parquet_path.is_file():
+                    raise FileNotFoundError(f"Parquet relation file does not exist: {parquet_path}")
+                prepared.append(("parquet", name, str(parquet_path)))
+                continue
             if not isinstance(table, self._pa.Table):
-                raise TypeError(f"{name!r} must be a pyarrow.Table")
+                raise TypeError(f"{name!r} must be a pyarrow.Table or ParquetRelation")
             batches = table.to_batches()
             if not batches:
                 batches = [self._pa.RecordBatch.from_pylist([], schema=table.schema)]
-            prepared.append((name, [batches]))
+            prepared.append(("batches", name, [batches]))
 
         # Remove only tables registered by this wrapper; leave unrelated
         # session catalog objects untouched.
@@ -51,8 +60,11 @@ class DataFusionEngine:
             self.context.deregister_table(name)
         self._registered_tables.clear()
 
-        for name, partitions in prepared:
-            self.context.register_record_batches(name, partitions)
+        for kind, name, payload in prepared:
+            if kind == "parquet":
+                self.context.register_parquet(name, payload)
+            else:
+                self.context.register_record_batches(name, payload)
             self._registered_tables.add(name)
 
     def query(self, sql: str) -> Any:

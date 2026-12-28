@@ -8,23 +8,27 @@
 
 קורא את מבנה XLSX התקני: ZIP members, Content Types, Relationships, workbook/sheets, תאים פיזיים ומבני XML. קשרים חיצוניים נשמרים כהפניות ואינם נשלפים. לכל חלק חבילה מחושבים גודל ו־SHA-256 תחת מגבלות משאבים מפורשות.
 
-אובייקט מוטמע מזוהה רק באמצעות יחסי OPC, Content Type, שם החלק, מטא־נתוני מיקום ומאפייני צורה זמינים. הבתים המקוריים שלו נשמרים כחלק OPC ולא נשלחים למפענח ייעודי.
+האובייקטים המוטמעים מזוהים רק באמצעות יחסי OPC, Content Type, שם החלק, מטא־נתוני מיקום ומאפייני צורה זמינים. הבתים המקוריים שלהם נשמרים כחלק OPC ולא נשלחים למפענח ייעודי. Hash של targets בינאריים מחושב במקטעים, בלי להחזיק payload שלם בזיכרון.
 
 ### 2. xlsxcontract — חוזה רשומות ניטרלי
 
 מודל רשומות immutable ו־CatalogSink נשארים ממשק פשוט למערכות יעד המעוניינות בכתיבת רשומות: begin(source), write(record), commit(), rollback().
 
-כברירת מחדל, InventoryOptions.include_package_part_blobs=True שומרת את הבתים המפוענחים בכל PackagePartRecord, כפי שנדרש במסלול הרשומות הקיים. אפשר להגדיר False: החלק נקרא ומחושב לו hash במקטעים מוגבלים אך הבינארי אינו נשמר ברשומה; הקובץ המקורי נשאר מקור השימור.
+write_xlsx_inventory() מפעיל את ה־sink בתוך טרנזקציה ומזרים את Package Parts, גיליונות, קשרים, תאים, מבני XML, אובייקטים, בקרות ואבחונים בסדר תלות. התאים והמבנים נצרכים דרך iter_xlsx_cells() ו־iter_xlsx_structures(); אין יצירה של tuples מלאים עבור יחסים גדולים. במקרה של כשל parsing או כתיבה מתבצע rollback.
+
+ברירת המחדל של InventoryOptions.include_package_part_blobs=True שומרת את הבתים המפוענחים בכל PackagePartRecord, כפי שנדרש במסלול הרשומות הקיים. אפשר להגדיר False: החלק נקרא ומחושב לו hash במקטעים מוגבלים אך הבינארי אינו נשמר ברשומה; קובץ המקור נשאר מקור השימור.
 
 ### 3. xlsxflow — שכבת Arrow והמרה הצהרתית
 
-read_xlsx_arrow() משתמשת ב־xlsxcontract כדי ליצור טבלאות Arrow מהקטלוג. אין בה קוד למסד נתונים. שכבת ההמרה כוללת:
+read_xlsx_arrow() יוצר טבלאות Arrow מהקטלוג. אין בה קוד למסד נתונים. שכבת ההמרה כוללת:
 
 - TargetContract — מודל יחסים, עמודות, טיפוסים לוגיים, nullable ומפתחות.
 - MappingPlan — מיפוי הצהרתי פשוט של עמודות, ערכים קבועים, casts וערכי ברירת מחדל.
 - ExecutionPlan — DAG של פעולות יחסיות: scan, filter, project, join, aggregate, sort, limit, distinct ו־union_all.
-- DataFusionEngine — רישום טבלאות Arrow, קומפילציה/אופטימיזציה של SQL, הרצה והפקת Substrait.
+- DataFusionEngine — רישום pyarrow.Table או ParquetRelation, קומפילציה/אופטימיזציה של SQL, הרצה והפקת Substrait.
 - ArrowSink — חוזה יעד להעברת RecordBatches בתוך טרנזקציה.
+
+storage="memory" מחזיר pyarrow.Tables כפי שהיה. storage="parquet" מפעיל Collector שכותב את רשומות המקור לקובצי Parquet ב־row groups מוגבלים. ArrowCatalog מחזיק descriptors לנתיבים במקום טבלאות מלאות; DataFusion רושם אותם באמצעות register_parquet וסורק אותם לפי הצורך. קובצי staging נמחקים ב־catalog.close() או ביציאה מ־context manager.
 
 הקומפיילר מקבל AST מוגבל של ביטויים ואינו מקבל SQL חופשי מתוך חוזה המשתמש. כל פלט DAG חייב להתאים לשמות ולסדר העמודות בחוזה היעד; טיפוסים ו־nullability נבדקים לפני כל batch שנכתב.
 
@@ -34,47 +38,49 @@ read_xlsx_arrow() משתמשת ב־xlsxcontract כדי ליצור טבלאות A
 |---|---|---|
 | CUE | הגדרת סכמות, טיפוסים, אילוצים וחוזי מקור/יעד/תוכנית. | מנוע הרצה. |
 | Apache Arrow | מודל עמודתי בזיכרון ופורמט RecordBatch להעברה. | שפת מיפוי או DB. |
+| Apache Parquet | staging עמודתי על הדיסק וקריאה לפי row groups. | פורמט המקור או יעד קבוע. |
 | Substrait | ייצוג נייד של תוכנית המרה יחסית/אלגברה יחסית. | סריאליזציה כללית של כל גרף OPC או קובץ בינארי. |
-| Apache DataFusion | אופטימיזציה וביצוע של שאילתות יחסיות על Arrow. | קורא XLSX או מפענח פורמטים מוטמעים. |
+| Apache DataFusion | אופטימיזציה וביצוע של שאילתות יחסיות על Arrow/Parquet. | קורא XLSX או מפענח פורמטים מוטמעים. |
 
 ## זרימת המידע
 
-    XLSX bytes
+    XLSX bytes (one preserved source snapshot)
        |
        v
-    xlsxopc: ZIP / OPC / XML inventory
+    xlsxopc: ZIP / OPC / incremental XML iterators
        |
        v
-    xlsxcontract: typed source records
+    xlsxcontract: transactional record stream
        |
-       v
-    xlsxflow: Arrow relations
-       |                       CUE target + DAG plan
-       |                                  |
-       +----------------------------------+
-                      |
-                      v
-              DAG SQL compiler
-                      |
-                      v
-         DataFusion logical + physical plan
-                      |
-                      +----> Substrait JSON / protobuf
-                      |
-                      v
-            Arrow RecordBatch streams
-                      |
-                      v
-           consumer-provided ArrowSink
-                      |
-                      v
-            target database / storage
+       +------------------------------+
+       |                              |
+       v                              v
+    memory CatalogSink          Parquet staging sink
+       |                              |
+       v                              v
+    Arrow Tables                 Parquet relations
+       |                              |
+       +---------------+--------------+
+                       |
+                       v
+               DataFusion planner
+                       |
+                       +----> Substrait JSON / protobuf
+                       |
+                       v
+             Arrow RecordBatch streams
+                       |
+                       v
+              consumer-provided ArrowSink
+                       |
+                       v
+              target database / storage
 
 ## שמירת בינאריים וגבולות נאמנות
 
 - ה־XLSX המקורי נשמר ב־SourceRecord.raw_blob ללא שינוי.
-- במסלול xlsxcontract, ניתן לשמור כל חלק OPC פעם אחת ב־PackagePartRecord.raw_blob.
-- במסלול xlsxflow, ברירת המחדל היא לא להעתיק את הבינאריים לעמודות Arrow. ArrowCatalog.read_part_bytes(part_name) שולף חלק לפי דרישה מתוך קובץ המקור השמור.
+- במסלול xlsxcontract, אפשר לשמור כל חלק OPC פעם אחת ב־PackagePartRecord.raw_blob או להשאיר אותו כחלק מה־ZIP המקורי באמצעות include_package_part_blobs=False.
+- במסלול xlsxflow, ברירת המחדל היא לא להעתיק את הבינאריים לעמודות Arrow/Parquet. ArrowCatalog.read_part_bytes(part_name) שולף חלק לפי דרישה מתוך קובץ המקור השמור.
 - רשומות אובייקט ובקרה מחזיקות הפניות לחלק OPC; מנוע DataFusion אינו ממיר אוטומטית קבצים מוטמעים, תמונות או תוכן בינארי.
 - שמירת המקור אינה מבטיחה שכתיבה מחדש של XLSX תהיה זהה byte-for-byte מבחינת מבנה ZIP, סדר חברים או פרטי דחיסה. המקור המדויק נשאר נגיש בנפרד.
 
@@ -86,12 +92,12 @@ read_xlsx_arrow() משתמשת ב־xlsxcontract כדי ליצור טבלאות A
 
 olecore נשאר כרכיב תאימות נפרד. הוא אינו מיובא על ידי xlsxopc או במסלול ברירת המחדל של xlsxflow, ואינו חלק מהיקף הקריאה וההמרה של XLSX תקני. התוספות החדשות אינן תלויות בו.
 
-## ביצועים וגבולות
+## גבולות ביצועים
 
-ה־Package Parts נקראים ומחושבים להם hashes במקטעים של 1 MiB. במסלול xlsxflow, אין שמירת עותק מפוענח של כל חלקי ZIP כברירת מחדל, ו־Arrow אינו מחזיק עמודות BLOB כפולות. חלקים בינאריים ניתנים לשליפה לפי דרישה מהמקור השמור.
+Package Parts ויעדים של אובייקטים נקראים ומחושבים להם hashes במקטעים של 1 MiB. iter_xlsx_cells() ו־iter_xlsx_structures() מנקים XML nodes שכבר עובדו, ו־write_xlsx_inventory() מזרים את הרשומות ל־sink.
 
-xlsxopc.iter_xlsx_cells() ו־xlsxopc.iter_xlsx_structures() מספקים קריאה מדורגת של XML, מנקים nodes שכבר עובדו ושומרים על ordinal/path. פונקציות read_xlsx_cells() ו־read_xlsx_structures() נשארו wrappers תואמים המממשים את החוזה הישן על ידי החזרת tuples.
+ב־storage="parquet", ה־collector שומר לכל relation באפר מוגבל לפי batch_size וכותב אותו ל־Parquet. DataFusion רושם את קובצי ה־Parquet כ־table providers וסורק אותם לפי הצורך; אין בנייה של pyarrow.Table בגודל כל relation.
 
-עם זאת, write_xlsx_inventory() עדיין בונה את רשומות התאים והמבנים לפני העברתן ל־sink, ו־read_xlsx_arrow() בונה את Arrow tables בזיכרון. לכן המערכת אינה מבטיחה עדיין streaming מלא מקובץ ZIP ועד DB. השלב הבא הוא כתיבה של batches ישירות ל־CatalogSink או ל־Parquet staging, ולאחר מכן רישום מקורות ה־Parquet ב־DataFusion.
+העותק המקורי של קובץ ה־XLSX נשאר ב־SourceRecord.raw_blob כדי לשמר נאמנות מלאה ולאפשר שליפה עצלה של חלקים. לכן memory floor כולל את גודל קובץ המקור ואת טבלאות lookup מוגבלות (למשל shared strings); המערכת אינה טוענת שהיא stream של bytes ללא snapshot. הנתונים המורחבים (תאים, מבני XML, יחסים) יכולים לעבור דרך staging בלי לגדול כאובייקט Python יחיד.
 
-כשל באימות חוזה, cast, או כתיבת batch מפסיק את ההעברה ומפעיל rollback. ArrowSink אחראי להבטיח אטומיות ביעד.
+כשל באימות חוזה, cast, parsing או כתיבת batch מפסיק את ההעברה ומפעיל rollback. ArrowSink אחראי להבטיח אטומיות ביעד; Parquet staging מנוקה עם סגירת ArrowCatalog.

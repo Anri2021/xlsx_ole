@@ -10,7 +10,8 @@
 | xlsxcontract | מודל רשומות ניטרלי ליעד, כולל שימור מקור ו־Package Parts. |
 | xlsxflow | המרת הקטלוג ל־Arrow, חוזי CUE, קומפילציית DAG והרצת DataFusion. |
 | CUE | הגדרת טיפוסים, אילוצים וחוזי קטלוג, יעד ותוכנית DAG. |
-| Arrow | ייצוג הנתונים העמודתי בזיכרון. |
+| Arrow | ייצוג עמודתי בזיכרון ו־RecordBatches להעברת תוצאות. |
+| Parquet | staging עמודתי על הדיסק ליחסי המקור לפני ביצוע DataFusion. |
 | Substrait | ייצוג נייד של תוכניות המרה יחסיות. |
 | DataFusion | אופטימיזציה והרצת השאילתות ותוכניות ההמרה. |
 | ArrowSink | ממשק קטן שמממש יעד האחסון הנבחר. |
@@ -34,7 +35,7 @@ xlsxduckdb נשאר מתאם אופציונלי ל־DuckDB, ו־applications/xls
 
     python -m pip install -e .
 
-להפעלת Arrow ו־DataFusion:
+להפעלת Arrow, Parquet ו־DataFusion:
 
     python -m pip install -e ".[engine]"
 
@@ -48,7 +49,7 @@ xlsxduckdb נשאר מתאם אופציונלי ל־DuckDB, ו־applications/xls
 
 לזרימות מורכבות משתמשים ב־ExecutionPlan. התוכנית היא DAG הצהרתי של פעולות נתונים — ללא SQL חופשי:
 
-- scan — מקור מתוך טבלת Arrow.
+- scan — מקור מתוך טבלת Arrow או Parquet.
 - filter — תנאי סינון מבוסס AST של ביטויים.
 - project — בחירת עמודות וחישוב ביטויים.
 - join — חיבור יחסים מסוג inner/left/right/full עם מפתחות שוויון.
@@ -57,7 +58,36 @@ xlsxduckdb נשאר מתאם אופציונלי ל־DuckDB, ו־applications/xls
 
 הקומפיילר בודק שמות, קישורים בין צמתים, היעדר מעגלים, שמות וסדר עמודות, ופלט מול חוזה היעד. הוא מייצר CTEs ו־SQL מוגבל למפעילים המותרים; DataFusion מבצע אופטימיזציה ומפיק Substrait.
 
-חוזה DAG נמצא ב־src/xlsxflow/schemas/plan.cue. אפשר לבדוק תוכנית באמצעות validate_with_cue(plan, "plan", "#ExecutionPlan"), ולהריץ אותה באמצעות write_execution_plan_results(catalog, target, plan, sink).
+## Parquet staging לקבצים גדולים
+
+ברירת המחדל נשארת `storage="memory"` ומחזירה pyarrow.Tables רגילות. עבור קטלוגים גדולים אפשר לבחור staging על הדיסק:
+
+    from xlsxflow import read_xlsx_arrow, TargetContract, ExecutionPlan
+    from xlsxflow import write_execution_plan_results
+
+    with read_xlsx_arrow(
+        "book.xlsx",
+        storage="parquet",
+        batch_size=32_768,
+        staging_directory="/var/tmp/xlsx-staging",
+    ) as catalog:
+        target = TargetContract.from_dict(target_definition)
+        plan = ExecutionPlan.from_dict(plan_definition)
+        result = write_execution_plan_results(
+            catalog,
+            target,
+            plan,
+            MyArrowSink(),
+        )
+
+במצב זה:
+- write_xlsx_inventory מזרים את רשומות התאים וה־XML מה־iterators ישירות ל־collector.
+- ה־collector שומר לכל relation קובץ Parquet, בכתיבות מנות מוגבלות לפי batch_size.
+- ArrowCatalog.tables מכיל ParquetRelation descriptors ולא pyarrow.Tables מלאות.
+- DataFusion רושם את הקבצים דרך register_parquet וסורק אותם לפי הצורך; תוצאות עדיין נשלחות ל־sink ב־Arrow RecordBatches.
+- קובצי staging נמחקים בעת יציאה מה־with או בקריאה ל־catalog.close().
+
+שימור מדויק של קובץ המקור מחייב להשאיר את SourceRecord.raw_blob זמין; לכן העותק המקורי של XLSX נשאר בזיכרון פעם אחת. חלקי ZIP מפוענחים והטבלאות המורחבות אינם מוחזקים במקביל כעותקים מלאים. ה־Parquet staging אינו עורך או משכתב את המקור ואינו מפענח חלקים מוטמעים.
 
 ## יעד אחסון לדוגמה
 
@@ -85,8 +115,8 @@ ArrowSink הוא הממשק היחיד שהמנוע דורש מהיעד: begin, 
 
 ## ביצועים וגבולות נוכחיים
 
-read_xlsx_arrow() שומר את XLSX המקורי פעם אחת וקורא/מחשב hash של חלקי OPC במקטעים של 1 MiB; כברירת מחדל הוא לא שומר עותקים מפוענחים של כל חלקי ZIP ולא מכניס אותם ל־Arrow. קריאת חלק בודד נעשית לפי דרישה.
+xlsxopc.iter_xlsx_cells() ו־xlsxopc.iter_xlsx_structures() קוראים worksheet/XML בהדרגה ומנקים nodes שכבר עובדו. write_xlsx_inventory() מזרים את הרשומות האלה ישירות ל־CatalogSink, בלי לבנות tuple של כל התאים או המבנים. במצב storage="parquet", הרשומות נכתבות לקובצי Parquet במנות, ו־DataFusion קורא אותן מהדיסק.
 
-יש כעת iterators ציבוריים xlsxopc.iter_xlsx_cells() ו־xlsxopc.iter_xlsx_structures() שקוראים worksheet/XML בהדרגה ומנקים nodes שכבר עובדו. read_xlsx_cells() ו־read_xlsx_structures() נשארו wrappers תואמים שמחזירים tuples. עם זאת, write_xlsx_inventory() ו־read_xlsx_arrow() עדיין אוספים את הרשומות/Arrow Tables לפני ההעברה; לכן מסלול ZIP-to-DB עדיין אינו streaming מלא. השלב הבא הוא לחבר את ה־iterators ל־CatalogSink ול־Parquet/Arrow staging בלי לשנות את חוזי המקור/יעד.
+המקור המקורי נשמר כ־bytes אחד ב־SourceRecord כדי להבטיח שימור byte-for-byte וקריאה עצלה של חלקים בינאריים. לכן עדיין יש עלות זיכרון בגודל קובץ ה־XLSX המקורי ובטבלאות lookup מוגבלות (למשל shared strings). אין לטעון שזרם הבתים המקורי מועבר ללא buffering כלל. הזרמת רשומות הקטלוג וה־relations ל־Parquet, עם זאת, אינה תלויה עוד במספר התאים כגודל אובייקט Python יחיד.
 
 ראו docs/ARCHITECTURE.md, docs/SCHEMA_ENGINE.md, docs/DATABASE_CONTRACT.md, docs/XLSXOPC.md, ומתאם SQLite ב־examples/sqlite_arrow_sink.py.

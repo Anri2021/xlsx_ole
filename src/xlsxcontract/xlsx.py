@@ -66,8 +66,8 @@ def write_xlsx_inventory(
     """
     from xlsxopc import read_xlsx_manifest, read_xlsx_objects, read_xlsx_sheets
     from xlsxopc.package_catalog import (
-        read_xlsx_cells, read_xlsx_package_parts, read_xlsx_relationships,
-        read_xlsx_structures,
+        iter_xlsx_cells, iter_xlsx_structures, read_xlsx_package_parts,
+        read_xlsx_relationships,
     )
 
     options = options or InventoryOptions()
@@ -95,8 +95,10 @@ def write_xlsx_inventory(
         io.BytesIO(source_blob), **common, include_blobs=False,
     )
     sheets = read_xlsx_sheets(source_blob, **common)
-    cells = read_xlsx_cells(source_blob, manifest.sheets, **common)
-    structures = read_xlsx_structures(
+    # Keep the large worksheet and XML catalogs lazy. Each record is emitted
+    # to the destination as its underlying XML element closes.
+    cells = iter_xlsx_cells(source_blob, manifest.sheets, **common)
+    structures = iter_xlsx_structures(
         source_blob, **common, max_total_elements=options.max_structure_elements,
     )
     relationships = read_xlsx_relationships(source_blob, **common)
@@ -126,17 +128,37 @@ def write_xlsx_inventory(
         item.relationship_id, item.relationship_type, item.target, item.target_mode,
         item.is_external, item.resolved_target, item.read_status, item.read_error,
     ) for index, item in enumerate(relationships, 1))
-    cell_records = tuple(CellRecord(
-        stable_source_id, item.sheet_index, item.sheet_name, item.sheet_part,
-        item.cell_ref, item.row, item.column, item.cell_type, item.style_id,
-        item.formula, dict(item.formula_attributes), item.has_formula,
-        item.value_raw, item.value_text, item.shared_string_index, item.has_inline_string,
-    ) for item in cells)
-    structure_records = tuple(StructureRecord(
-        stable_source_id, item.source_part, item.sheet_index, item.sheet_name,
-        item.ordinal, item.element_path, item.element_name, dict(item.attributes),
-        item.text, item.relationship_id, item.relationship_target, item.relationship_external,
-    ) for item in structures)
+    def _cell_records():
+        for item in cells:
+            yield CellRecord(
+                stable_source_id, item.sheet_index, item.sheet_name, item.sheet_part,
+                item.cell_ref, item.row, item.column, item.cell_type, item.style_id,
+                item.formula, dict(item.formula_attributes), item.has_formula,
+                item.value_raw, item.value_text, item.shared_string_index, item.has_inline_string,
+            )
+
+    def _structure_records():
+        incomplete_names = {
+            "xml_part_skipped_size_limit", "xml_part_parse_error",
+            "xml_structure_catalog_truncated", "xml_structure_total_limit_reached",
+        }
+        for item in structures:
+            if item.element_name in incomplete_names:
+                key = f"{item.source_part}#{item.ordinal}"
+                diagnostics.append(_diagnostic(
+                    stable_source_id, "xml_structure", key,
+                    item.element_name, item.text or item.element_name,
+                ))
+                incomplete_reasons.append("one_or_more_xml_structure_parts_incomplete")
+            yield StructureRecord(
+                stable_source_id, item.source_part, item.sheet_index, item.sheet_name,
+                item.ordinal, item.element_path, item.element_name, dict(item.attributes),
+                item.text, item.relationship_id, item.relationship_target,
+                item.relationship_external,
+            )
+
+    cell_records = _cell_records()
+    structure_records = _structure_records()
 
     placements = {}
     sheet_parts = {item.index: item.part_name for item in manifest.sheets}
@@ -236,16 +258,6 @@ def write_xlsx_inventory(
             diagnostics.append(_diagnostic(stable_source_id, "sheet", key, "missing_sheet_part",
                 f"sheet {item.name!r} has no resolved package part"))
             incomplete_reasons.append("one_or_more_sheet_parts_unresolved")
-    incomplete_structure_names = {
-        "xml_part_skipped_size_limit", "xml_part_parse_error",
-        "xml_structure_catalog_truncated", "xml_structure_total_limit_reached",
-    }
-    for item in structures:
-        if item.element_name in incomplete_structure_names:
-            key = f"{item.source_part}#{item.ordinal}"
-            diagnostics.append(_diagnostic(stable_source_id, "xml_structure", key,
-                item.element_name, item.text or item.element_name))
-            incomplete_reasons.append("one_or_more_xml_structure_parts_incomplete")
     for item in object_records:
         if item.read_status not in {"read", "external_reference"}:
             diagnostics.append(_diagnostic(stable_source_id, "embedded_object", item.object_id,
@@ -259,8 +271,6 @@ def write_xlsx_inventory(
             diagnostics.append(_diagnostic(stable_source_id, "control", item.control_id,
                 "control_part_error", item.read_error))
             incomplete_reasons.append("one_or_more_control_parts_unavailable")
-    incomplete_reasons = tuple(dict.fromkeys(incomplete_reasons))
-
     cfb_records = []
     cfb_container_count = 0
     if options.inspect_cfb_parts:
@@ -298,7 +308,7 @@ def write_xlsx_inventory(
                         key = part.part_name + "!" + "/".join(stream.path)
                         diagnostics.append(_diagnostic(stable_source_id, "cfb_stream", key,
                             stream.read_status, stream.parse_error or stream.read_status))
-                        incomplete_reasons = tuple(dict.fromkeys((*incomplete_reasons, "one_or_more_cfb_streams_unavailable")))
+                        incomplete_reasons.append("one_or_more_cfb_streams_unavailable")
                 incomplete_fields = (
                     "directory_entry_catalog_available",
                     "directory_entry_catalog_complete",
@@ -313,27 +323,50 @@ def write_xlsx_inventory(
                             stable_source_id, "cfb_container", part.part_name,
                             field, f"CFB catalog reports {field}=false",
                         ))
-                        incomplete_reasons = tuple(dict.fromkeys(
-                            (*incomplete_reasons, "one_or_more_cfb_catalog_sections_incomplete")
-                        ))
+                        incomplete_reasons.append("one_or_more_cfb_catalog_sections_incomplete")
                 if catalog.errors:
-                    incomplete_reasons = tuple(dict.fromkeys((*incomplete_reasons, "one_or_more_cfb_catalog_errors")))
+                    incomplete_reasons.append("one_or_more_cfb_catalog_errors")
             except Exception as exc:
                 cfb_records.append(CfbContainerRecord(stable_source_id, part.part_name,
                     part.byte_size, part.sha256, "invalid_or_unread", {}, {}, (str(exc),)))
                 diagnostics.append(_diagnostic(stable_source_id, "cfb_container", part.part_name,
                     "invalid_or_unread", str(exc)))
-                incomplete_reasons = tuple(dict.fromkeys((*incomplete_reasons, "one_or_more_cfb_containers_unread")))
+                incomplete_reasons.append("one_or_more_cfb_containers_unread")
 
-    diagnostic_records = tuple(diagnostics)
-    all_records = (part_records + sheet_records + relationship_records + cell_records
-        + structure_records + object_records + control_records + tuple(cfb_records)
-        + diagnostic_records)
+    # Stream records in dependency order. Cell and structure generators are
+    # consumed exactly once, so peak memory is no longer proportional to the
+    # number of populated cells or XML elements.
     sink_started = True
+    records_written = 0
+    cell_count = 0
+    structure_count = 0
     try:
         sink.begin(source_record)
-        for record in all_records:
+        for group in (part_records, sheet_records, relationship_records):
+            for record in group:
+                sink.write(record)
+                records_written += 1
+
+        for record in cell_records:
             sink.write(record)
+            records_written += 1
+            cell_count += 1
+
+        for record in structure_records:
+            sink.write(record)
+            records_written += 1
+            structure_count += 1
+
+        for group in (object_records, control_records, tuple(cfb_records)):
+            for record in group:
+                sink.write(record)
+                records_written += 1
+
+        diagnostic_records = tuple(diagnostics)
+        for record in diagnostic_records:
+            sink.write(record)
+            records_written += 1
+
         sink.commit()
         sink_started = False
     except Exception:
@@ -344,7 +377,8 @@ def write_xlsx_inventory(
                 pass
         raise
 
+    incomplete_reasons = tuple(dict.fromkeys(incomplete_reasons))
     return InventoryReport(stable_source_id, file_name, len(source_blob), source_sha256,
-        len(part_records), len(sheet_records), len(relationship_records), len(cell_records),
-        len(structure_records), len(object_records), len(control_records), cfb_container_count,
-        len(all_records), len(diagnostic_records), not incomplete_reasons, tuple(incomplete_reasons))
+        len(part_records), len(sheet_records), len(relationship_records), cell_count,
+        structure_count, len(object_records), len(control_records), cfb_container_count,
+        records_written, len(diagnostic_records), not incomplete_reasons, incomplete_reasons)

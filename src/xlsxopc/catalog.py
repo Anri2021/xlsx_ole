@@ -340,7 +340,23 @@ def read_xlsx_objects(source, *, max_entries=100_000,
                         digest = None
                     else:
                         status, error = "read", None
-                        digest = hashlib.sha256(package.read(target_info)).hexdigest()
+                        digest_builder = hashlib.sha256()
+                        bytes_read = 0
+                        # Hash embedded bytes incrementally; no payload parser
+                        # or full-object allocation is used for inventory.
+                        with package.open(target_info, "r") as member:
+                            while True:
+                                chunk = member.read(1024 * 1024)
+                                if not chunk:
+                                    break
+                                bytes_read += len(chunk)
+                                digest_builder.update(chunk)
+                        if bytes_read != size:
+                            raise XlsxOpcError(
+                                f"object target length mismatch for {resolved}: "
+                                f"{bytes_read} != {size}"
+                            )
+                        digest = digest_builder.hexdigest()
                 records.append(XlsxObjectRecord(
                     object_id="opc-" + hashlib.sha256(
                         f"{source_part}\\0{rid}".encode("utf-8")

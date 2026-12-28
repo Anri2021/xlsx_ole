@@ -207,6 +207,15 @@ class MappingPlan:
 
 
 @dataclass(frozen=True)
+class ParquetRelation:
+    """Disk-backed Arrow relation registered lazily by DataFusion."""
+
+    path: str
+    column_names: tuple[str, ...]
+    row_count: int
+
+
+@dataclass(frozen=True)
 class ConversionResult:
     source_id: str
     source_sha256: str

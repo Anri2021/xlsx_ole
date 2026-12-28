@@ -278,3 +278,35 @@ def test_iter_xlsx_structures_reports_limits_without_losing_markers(tmp_path):
 
     records = list(iter_xlsx_structures(path, max_elements=1))
     assert any(item.element_name == "xml_structure_catalog_truncated" for item in records)
+
+
+def test_object_inventory_hashes_large_opaque_target_without_returning_payload(tmp_path):
+    from xlsxopc import read_xlsx_objects
+
+    path = tmp_path / "large-opaque-object.xlsx"
+    _workbook(path)
+    payload = bytes(range(256)) * 32_768  # 8 MiB, deterministic and non-text payload.
+    relationship_ns = "http://schemas.openxmlformats.org/package/2006/relationships"
+    office_rel_ns = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    ET.register_namespace("", relationship_ns)
+    rel_root = ET.Element(f"{{{relationship_ns}}}Relationships")
+    ET.SubElement(rel_root, f"{{{relationship_ns}}}Relationship", {
+        "Id": "rLargeOpaque",
+        "Type": f"{office_rel_ns}/oleObject",
+        "Target": "../embeddings/large.bin",
+    })
+    with zipfile.ZipFile(path, "a", compression=zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr(
+            "xl/worksheets/_rels/sheet1.xml.rels",
+            ET.tostring(rel_root, encoding="utf-8", xml_declaration=True),
+        )
+        archive.writestr("xl/embeddings/large.bin", payload)
+
+    record = next(
+        item for item in read_xlsx_objects(path)
+        if item.relationship_id == "rLargeOpaque"
+    )
+    assert record.target_part == "xl/embeddings/large.bin"
+    assert record.size_bytes == len(payload)
+    assert record.sha256 == hashlib.sha256(payload).hexdigest()
+    assert not hasattr(record, "raw_blob")

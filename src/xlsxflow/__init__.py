@@ -13,6 +13,7 @@ from .model import (
     ColumnContract,
     ConversionResult,
     MappingPlan,
+    ParquetRelation,
     RelationContract,
     TargetContract,
 )
@@ -20,7 +21,7 @@ from .pipeline import compile_mapping_queries, write_datafusion_results
 
 __all__ = [
     "ArrowCatalog", "ArrowSink", "ColumnContract", "ConversionResult",
-    "DataFusionEngine", "ExecutionPlan", "MappingPlan", "RelationContract",
+    "DataFusionEngine", "ExecutionPlan", "MappingPlan", "ParquetRelation", "RelationContract",
     "TargetContract", "compile_execution_plan_queries", "compile_mapping_queries",
     "cue_schema_path", "read_xlsx_arrow", "validate_with_cue",
     "write_datafusion_results", "write_execution_plan_results",
