@@ -117,4 +117,4 @@ The adapter uses restrictive semantics (no implicit cascade, nullification or or
 - `{"kind":"list","element_type":"int64","element_nullable":false}`
 - `{"kind":"map","key_type":"utf8","value_type":"int64","value_nullable":false}`
 
-ברירת המחדל היא true. סכמת CUE, מודל Python ואימות Arrow שומרים על אותה סמנטיקה. null בתוך container תקין שאינו null נדחה כאשר האיברים הוגדרו כ־non-nullable; תוכן child שמאוחסן מאחורי parent list/map שהוא null אינו נחשב לערך גלוי.
+ברירת המחדל היא true. סכמת CUE, מודל Python ואימות Arrow שומרים על אותה סמנטיקה. null בתוך container תקין שאינו null נדחה כאשר האיברים הוגדרו כ־non-nullable; תוכן child שמאוחסן מאחורי parent list/map שהוא null אינו נחשב לערך גלוי. האימות משתמש ב־offsets וב־parent-validity masks ואינו יוצר מערכי Arrow מסוננים.

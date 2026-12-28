@@ -146,4 +146,4 @@ Explicit mapping casts support all scalar logical types plus parameterized decim
 
 ## Nullability של איברי list ו־map
 
-חוזה list יכול להגדיר `element_nullable` וחוזה map יכול להגדיר `value_nullable`; ברירת המחדל לשניהם היא true. המאמת בודק את ה־Arrow child-field metadata וגם את הערכים בכל RecordBatch. הוא משתמש ב־flatten הלוגי של Arrow כדי להתעלם מערכי child שמאוחסנים מאחורי container null, ובכל זאת דוחה null אמיתי בתוך list/map שהוגדרו כ־non-nullable.
+חוזה list יכול להגדיר `element_nullable` וחוזה map יכול להגדיר `value_nullable`; ברירת המחדל לשניהם היא true. המאמת בודק את ה־Arrow child-field metadata וגם את הערכים בכל RecordBatch. הוא עובר על offsets ועל parent-validity masks של מערכים מקוננים בלי ליצור עותקי Arrow מסוננים, וכך מתעלם מערכי child שמאוחסנים מאחורי container null.

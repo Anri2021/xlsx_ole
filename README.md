@@ -201,4 +201,4 @@ List and map contracts also declare element/value nullability:
 - `list`: `element_nullable` (defaults to true).
 - `map`: `value_nullable` (defaults to true).
 
-These settings are checked against Arrow's nested field metadata and against actual values in each RecordBatch. Null containers do not cause their hidden child buffers to be treated as visible values.
+These settings are checked against Arrow's nested field metadata and actual values in each RecordBatch. The validator walks child offsets and parent-validity masks without materializing filtered nested arrays, so null containers do not make hidden child buffers appear as visible values.

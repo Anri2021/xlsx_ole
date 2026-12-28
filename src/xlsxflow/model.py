@@ -389,41 +389,95 @@ def logical_type_to_value(value: str | DataTypeSpec) -> str | dict[str, Any]:
     raise ValueError(f"unsupported structured logical type kind {value.kind!r}")
 
 
-def _validate_nested_nullability(array: Any, logical_type: DataTypeSpec, label: str) -> None:
-    """Validate non-nullable fields inside nested Arrow struct arrays."""
-    if logical_type.kind == "struct":
-        import pyarrow.compute as pc
+def _container_child_mask(array: Any, selected_rows: list[bool] | None = None) -> list[bool]:
+    """Build a validity mask for child slots, respecting parent nulls and slices."""
+    parent_selected = selected_rows if selected_rows is not None else [True] * len(array)
+    parent_valid = array.is_valid().to_pylist()
+    active_parents = [
+        selected and valid
+        for selected, valid in zip(parent_selected, parent_valid)
+    ]
+    child_mask = [False] * len(array.values)
 
+    list_size = getattr(array.type, "list_size", None)
+    if isinstance(list_size, int) and list_size > 0:
+        first_child = array.offset * list_size
+        for row_index, active in enumerate(active_parents):
+            if active:
+                start = first_child + row_index * list_size
+                stop = min(start + list_size, len(child_mask))
+                for child_index in range(start, stop):
+                    child_mask[child_index] = True
+        return child_mask
+
+    # ListArray and MapArray offsets address the underlying .values child array.
+    # This preserves alignment for sliced parent arrays without allocating Arrow
+    # arrays merely to filter out children of null parents.
+    offsets = array.offsets.to_pylist()
+    for row_index, active in enumerate(active_parents):
+        if not active:
+            continue
+        start, stop = offsets[row_index], offsets[row_index + 1]
+        for child_index in range(max(0, start), min(stop, len(child_mask))):
+            child_mask[child_index] = True
+    return child_mask
+
+
+def _has_null_in_selected(array: Any, selected: list[bool]) -> bool:
+    """Check null values only where the parent container makes them visible."""
+    validity = array.is_valid().to_pylist()
+    return any(active and not valid for active, valid in zip(selected, validity))
+
+
+def _validate_nested_nullability(
+    array: Any,
+    logical_type: DataTypeSpec,
+    label: str,
+    selected_rows: list[bool] | None = None,
+) -> None:
+    """Validate nested nullability without materializing filtered Arrow arrays."""
+    if logical_type.kind == "struct":
+        parent_valid = array.is_valid().to_pylist()
+        active_rows = [
+            selected and valid
+            for selected, valid in zip(
+                selected_rows if selected_rows is not None else [True] * len(array),
+                parent_valid,
+            )
+        ]
         for index, field in enumerate(logical_type.fields):
             child = array.field(index)
-            if array.null_count:
-                child = pc.filter(child, array.is_valid())
-            if not field.nullable and child.null_count:
+            if not field.nullable and _has_null_in_selected(child, active_rows):
                 raise ValueError(f"non-nullable nested field {label}.{field.name} contains nulls")
             if isinstance(field.logical_type, DataTypeSpec):
-                _validate_nested_nullability(child, field.logical_type, f"{label}.{field.name}")
+                _validate_nested_nullability(
+                    child, field.logical_type, f"{label}.{field.name}", active_rows
+                )
     elif logical_type.kind == "list":
-        values = array.flatten()
-        if not logical_type.element_nullable and values.null_count:
+        values = array.values
+        active_values = _container_child_mask(array, selected_rows)
+        if not logical_type.element_nullable and _has_null_in_selected(values, active_values):
             raise ValueError(f"non-nullable list element {label}[] contains nulls")
         if isinstance(logical_type.element_type, DataTypeSpec):
-            _validate_nested_nullability(values, logical_type.element_type, f"{label}[]")
+            _validate_nested_nullability(
+                values, logical_type.element_type, f"{label}[]", active_values
+            )
     elif logical_type.kind == "map":
-        import pyarrow.compute as pc
-
-        # MapArray is list-like, but list_flatten has no map kernel. Arrow's
-        # parent indices identify which top-level map owns each flattened entry,
-        # including for sliced arrays. Filter entries owned by null map parents.
-        parent_indices = array.value_parent_indices()
-        visible_entries = pc.take(array.is_valid(), parent_indices)
-        keys = pc.filter(array.keys, visible_entries)
-        values = pc.filter(array.items, visible_entries)
-        if keys.null_count:
+        # MapArray stores each entry as a struct<key, value> in its child array.
+        # Traverse that child without filtering/materializing a StructArray;
+        # this avoids revalidating hidden child nulls behind null map parents.
+        entries = array.values
+        active_entries = _container_child_mask(array, selected_rows)
+        keys = entries.field(0)
+        values = entries.field(1)
+        if _has_null_in_selected(keys, active_entries):
             raise ValueError(f"map key {label}{{key}} contains nulls")
-        if not logical_type.value_nullable and values.null_count:
+        if not logical_type.value_nullable and _has_null_in_selected(values, active_entries):
             raise ValueError(f"non-nullable map value {label}{{value}} contains nulls")
         if isinstance(logical_type.value_type, DataTypeSpec):
-            _validate_nested_nullability(values, logical_type.value_type, f"{label}{{value}}")
+            _validate_nested_nullability(
+                values, logical_type.value_type, f"{label}{{value}}", active_entries
+            )
 
 
 def _arrow_type_matches(pa: Any, logical_type: str | DataTypeSpec, data_type: Any) -> bool:
