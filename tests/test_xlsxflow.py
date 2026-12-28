@@ -2308,3 +2308,241 @@ def test_file_backed_inventory_uses_unique_snapshot_and_never_overwrites_input(t
     assert second_snapshot.is_file()
     assert second_snapshot.read_bytes() == source_bytes
     assert original_path.read_bytes() == source_bytes
+
+
+def _nested_window_plan():
+    return {
+        "plan_version": "1",
+        "nodes": [
+            {"id": "source", "op": "scan", "relation": "items"},
+            {
+                "id": "expanded",
+                "op": "explode",
+                "input": "source",
+                "column": "tags",
+                "output_column": "tag",
+            },
+            {
+                "id": "windowed",
+                "op": "window",
+                "input": "expanded",
+                "partition_by": ["group_id"],
+                "order_by": [{"column": "amount", "direction": "desc"}],
+                "columns": [
+                    {"name": "row_number", "function": "row_number"},
+                    {"name": "rank_value", "function": "rank"},
+                    {"name": "group_total", "function": "sum", "column": "amount"},
+                ],
+            },
+            {
+                "id": "projected",
+                "op": "project",
+                "input": "windowed",
+                "columns": [
+                    {"name": "id", "expr": {"column": "id"}},
+                    {"name": "group_id", "expr": {"column": "group_id"}},
+                    {"name": "amount", "expr": {"column": "amount"}},
+                    {"name": "tag", "expr": {"column": "tag"}},
+                    {"name": "row_number", "expr": {"column": "row_number"}},
+                    {"name": "rank_value", "expr": {"column": "rank_value"}},
+                    {"name": "group_total", "expr": {"column": "group_total"}},
+                    {
+                        "name": "amount_text",
+                        "expr": {
+                            "op": "cast",
+                            "args": [{"column": "amount"}, {"literal": "utf8"}],
+                        },
+                    },
+                    {
+                        "name": "is_high",
+                        "expr": {
+                            "op": "if_else",
+                            "args": [
+                                {
+                                    "op": "gt",
+                                    "args": [{"column": "amount"}, {"literal": 8}],
+                                },
+                                {"literal": True},
+                                {"literal": False},
+                            ],
+                        },
+                    },
+                ],
+            },
+        ],
+        "outputs": [{"relation": "expanded_items", "node": "projected"}],
+    }
+
+
+def test_execution_plan_compiles_explode_window_and_safe_conditional_cast_expressions():
+    tables = {
+        "items": SimpleNamespace(
+            column_names=["id", "group_id", "amount", "tags"]
+        )
+    }
+    target = TargetContract.from_dict({
+        "contract_version": "1",
+        "relations": [{
+            "name": "expanded_items",
+            "columns": [
+                {"name": "id", "type": "int64"},
+                {"name": "group_id", "type": "utf8"},
+                {"name": "amount", "type": "int64"},
+                {"name": "tag", "type": "utf8"},
+                {"name": "row_number", "type": "int64"},
+                {"name": "rank_value", "type": "int64"},
+                {"name": "group_total", "type": "int64"},
+                {"name": "amount_text", "type": "utf8"},
+                {"name": "is_high", "type": "bool"},
+            ],
+        }],
+    })
+    sql = compile_execution_plan_queries(tables, target, _nested_window_plan())["expanded_items"]
+    assert 'UNNEST("input_rows"."tags") AS "tag"' in sql
+    assert 'ROW_NUMBER() OVER (PARTITION BY "input_rows"."group_id" ORDER BY "input_rows"."amount" DESC)' in sql
+    assert 'RANK() OVER ' in sql
+    assert 'SUM("input_rows"."amount") OVER ' in sql
+    assert 'CAST("amount" AS VARCHAR)' in sql
+    assert 'CASE WHEN ("amount" > 8) THEN TRUE ELSE FALSE END' in sql
+
+
+def test_explode_outer_and_window_validation_are_explicit():
+    tables = {"items": SimpleNamespace(column_names=["id", "tags", "amount"])}
+    target = TargetContract.from_dict({
+        "contract_version": "1",
+        "relations": [{
+            "name": "out",
+            "columns": [
+                {"name": "id", "type": "int64"},
+                {"name": "tag", "type": "utf8"},
+            ],
+        }],
+    })
+    outer_plan = {
+        "plan_version": "1",
+        "nodes": [
+            {"id": "source", "op": "scan", "relation": "items"},
+            {
+                "id": "expanded",
+                "op": "explode",
+                "input": "source",
+                "column": "tags",
+                "output_column": "tag",
+                "outer": True,
+            },
+            {
+                "id": "projected",
+                "op": "project",
+                "input": "expanded",
+                "columns": [
+                    {"name": "id", "expr": {"column": "id"}},
+                    {"name": "tag", "expr": {"column": "tag"}},
+                ],
+            },
+        ],
+        "outputs": [{"relation": "out", "node": "projected"}],
+    }
+    sql = compile_execution_plan_queries(tables, target, outer_plan)["out"]
+    assert "UNNEST_OUTER(" in sql
+
+    bad_window = {
+        "plan_version": "1",
+        "nodes": [
+            {"id": "source", "op": "scan", "relation": "items"},
+            {
+                "id": "windowed",
+                "op": "window",
+                "input": "source",
+                "columns": [{"name": "position", "function": "rank"}],
+            },
+        ],
+        "outputs": [{"relation": "out", "node": "windowed"}],
+    }
+    with pytest.raises(ValueError, match="require order_by"):
+        ExecutionPlan.from_dict(bad_window)
+
+    bad_cast = {
+        "plan_version": "1",
+        "nodes": [
+            {"id": "source", "op": "scan", "relation": "items"},
+            {
+                "id": "projected",
+                "op": "project",
+                "input": "source",
+                "columns": [{
+                    "name": "id",
+                    "expr": {
+                        "op": "cast",
+                        "args": [{"column": "id"}, {"literal": "arbitrary sql"}],
+                    },
+                }],
+            },
+        ],
+        "outputs": [{"relation": "out", "node": "projected"}],
+    }
+    with pytest.raises(ValueError, match="unsupported cast target type"):
+        compile_execution_plan_queries(
+            tables,
+            TargetContract.from_dict({
+                "contract_version": "1",
+                "relations": [{"name": "out", "columns": [{"name": "id", "type": "int64"}]}],
+            }),
+            bad_cast,
+        )
+
+
+def test_cue_cli_validates_explode_window_and_typed_expression_plan():
+    if shutil.which("cue") is None:
+        pytest.skip("CUE CLI is not installed")
+    from xlsxflow import validate_with_cue
+
+    validate_with_cue(_nested_window_plan(), "plan", "#ExecutionPlan")
+
+
+def test_datafusion_executes_explode_window_and_typed_expressions():
+    pytest.importorskip("datafusion")
+    import pyarrow as pa
+
+    from xlsxflow import DataFusionEngine
+
+    source = pa.table({
+        "id": pa.array([1, 2, 3], type=pa.int64()),
+        "group_id": pa.array(["x", "x", "y"], type=pa.string()),
+        "amount": pa.array([10, 20, 5], type=pa.int64()),
+        "tags": pa.array([["a", "b"], [], ["c"]], type=pa.list_(pa.string())),
+    })
+    target = TargetContract.from_dict({
+        "contract_version": "1",
+        "relations": [{
+            "name": "expanded_items",
+            "columns": [
+                {"name": "id", "type": "int64"},
+                {"name": "group_id", "type": "utf8"},
+                {"name": "amount", "type": "int64"},
+                {"name": "tag", "type": "utf8"},
+                {"name": "row_number", "type": "int64"},
+                {"name": "rank_value", "type": "int64"},
+                {"name": "group_total", "type": "int64"},
+                {"name": "amount_text", "type": "utf8"},
+                {"name": "is_high", "type": "bool"},
+            ],
+        }],
+    })
+    engine = DataFusionEngine()
+    engine.register_tables({"items": source})
+    query = compile_execution_plan_queries(
+        {"items": source}, target, _nested_window_plan()
+    )["expanded_items"]
+    target.validate_schema("expanded_items", engine.schema(query))
+    batches = list(engine.execute_batches(query))
+    rows = [row for batch in batches for row in batch.to_pylist()]
+
+    assert len(rows) == 3
+    assert {row["tag"] for row in rows} == {"a", "b", "c"}
+    assert all(row["rank_value"] == 1 for row in rows)
+    assert {row["group_total"] for row in rows if row["group_id"] == "x"} == {20}
+    assert {row["group_total"] for row in rows if row["group_id"] == "y"} == {5}
+    assert {row["amount_text"] for row in rows} == {"10", "5"}
+    assert {row["is_high"] for row in rows} == {True, False}
+    for batch in batches:
+        target.validate_batch("expanded_items", batch)
