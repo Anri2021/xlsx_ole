@@ -773,3 +773,152 @@ def test_mapping_rejects_non_finite_numeric_literals():
     })
     with pytest.raises(ValueError, match="must be finite"):
         compile_mapping_queries(tables, target, mapping)
+
+
+def test_execution_plan_topological_sort_handles_deep_graphs_without_recursion():
+    nodes = [{"id": "n0", "op": "scan", "relation": "cells"}]
+    for index in range(1, 2500):
+        nodes.append({
+            "id": f"n{index}",
+            "op": "filter",
+            "input": f"n{index - 1}",
+            "predicate": {"literal": True},
+        })
+    plan = ExecutionPlan.from_dict({
+        "plan_version": "1",
+        "nodes": nodes,
+        "outputs": [{"relation": "out", "node": "n2499"}],
+    })
+    ordered = plan.topological_nodes()
+    assert len(ordered) == 2500
+    assert ordered[0]["id"] == "n0"
+    assert ordered[-1]["id"] == "n2499"
+
+
+def test_mapping_rejects_output_schema_mismatch_for_empty_result_before_sink_begin():
+    pytest.importorskip("datafusion")
+    import pyarrow as pa
+
+    from xlsxflow import ArrowCatalog, DataFusionEngine, write_datafusion_results
+    from xlsxcontract import InventoryReport, SourceRecord
+
+    source = SourceRecord(
+        source_id="empty-source", file_name="empty.xlsx", byte_size=1,
+        sha256="0" * 64, raw_blob=b"x",
+    )
+    report = InventoryReport(
+        source_id="empty-source", file_name="empty.xlsx", source_size_bytes=1,
+        source_sha256="0" * 64, package_part_count=0, sheet_count=0,
+        relationship_count=0, cell_count=0, structure_count=0,
+        embedded_object_count=0, control_count=0, cfb_container_count=0,
+        records_written=0, diagnostic_count=0, complete=True, incomplete_reasons=(),
+    )
+    catalog = ArrowCatalog(
+        source=source,
+        tables={"cells": pa.table({"value": pa.array([], type=pa.int64())})},
+        report=report,
+    )
+    target = TargetContract.from_dict({
+        "contract_version": "1",
+        "relations": [{
+            "name": "out",
+            "columns": [{"name": "value", "type": "utf8"}],
+        }],
+    })
+    mapping = MappingPlan.from_dict({
+        "mapping_version": "1",
+        "relations": [{
+            "source_relation": "cells",
+            "target_relation": "out",
+            "projections": [{"target_column": "value", "source_column": "value"}],
+        }],
+    })
+
+    class Sink:
+        started = False
+
+        def begin(self, source, target):
+            self.started = True
+
+        def write_batch(self, relation, batch):
+            raise AssertionError("empty result must not write batches")
+
+        def commit(self):
+            raise AssertionError("invalid schema must not commit")
+
+        def rollback(self):
+            raise AssertionError("schema validation occurs before begin")
+
+    sink = Sink()
+    with pytest.raises(TypeError, match="Arrow type mismatch"):
+        write_datafusion_results(
+            catalog, target, mapping, sink, engine=DataFusionEngine()
+        )
+    assert not sink.started
+
+
+def test_dag_rejects_output_schema_mismatch_for_empty_result_before_sink_begin():
+    pytest.importorskip("datafusion")
+    import pyarrow as pa
+
+    from xlsxflow import ArrowCatalog, DataFusionEngine, write_execution_plan_results
+    from xlsxcontract import InventoryReport, SourceRecord
+
+    source = SourceRecord(
+        source_id="empty-source", file_name="empty.xlsx", byte_size=1,
+        sha256="0" * 64, raw_blob=b"x",
+    )
+    report = InventoryReport(
+        source_id="empty-source", file_name="empty.xlsx", source_size_bytes=1,
+        source_sha256="0" * 64, package_part_count=0, sheet_count=0,
+        relationship_count=0, cell_count=0, structure_count=0,
+        embedded_object_count=0, control_count=0, cfb_container_count=0,
+        records_written=0, diagnostic_count=0, complete=True, incomplete_reasons=(),
+    )
+    catalog = ArrowCatalog(
+        source=source,
+        tables={"cells": pa.table({"value": pa.array([], type=pa.int64())})},
+        report=report,
+    )
+    target = TargetContract.from_dict({
+        "contract_version": "1",
+        "relations": [{
+            "name": "out",
+            "columns": [{"name": "value", "type": "utf8"}],
+        }],
+    })
+    plan = ExecutionPlan.from_dict({
+        "plan_version": "1",
+        "nodes": [
+            {"id": "source_rows", "op": "scan", "relation": "cells"},
+            {
+                "id": "filtered_rows",
+                "op": "filter",
+                "input": "source_rows",
+                "predicate": {"literal": True},
+            },
+        ],
+        "outputs": [{"relation": "out", "node": "filtered_rows"}],
+    })
+
+    class Sink:
+        started = False
+
+        def begin(self, source, target):
+            self.started = True
+
+        def write_batch(self, relation, batch):
+            raise AssertionError("empty result must not write batches")
+
+        def commit(self):
+            raise AssertionError("invalid schema must not commit")
+
+        def rollback(self):
+            raise AssertionError("schema validation occurs before begin")
+
+    sink = Sink()
+    with pytest.raises(TypeError, match="Arrow type mismatch"):
+        write_execution_plan_results(
+            catalog, target, plan, sink, engine=DataFusionEngine()
+        )
+    assert not sink.started

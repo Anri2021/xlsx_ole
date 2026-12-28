@@ -74,35 +74,52 @@ class ExecutionPlan:
         return plan
 
     def topological_nodes(self) -> tuple[Mapping[str, Any], ...]:
-        by_id = {node["id"]: node for node in self.nodes}
-        dependencies = {node_id: _dependencies(node) for node_id, node in by_id.items()}
+        """Return a stable topological order without recursive graph traversal."""
+        from collections import deque
+
+        by_id: dict[str, Mapping[str, Any]] = {}
+        for node in self.nodes:
+            node_id = _identifier(node.get("id"), "node id")
+            if node_id in by_id:
+                raise ValueError(f"duplicate execution node id: {node_id}")
+            by_id[node_id] = node
+
+        dependencies = {
+            node_id: _dependencies(node)
+            for node_id, node in by_id.items()
+        }
+        consumers: dict[str, list[str]] = {node_id: [] for node_id in by_id}
+        indegree: dict[str, int] = {}
         for node_id, inputs in dependencies.items():
             missing = [item for item in inputs if item not in by_id]
             if missing:
                 raise ValueError(f"node {node_id!r} references missing inputs: {missing}")
+            # A repeated dependency is still a repeated edge in the plan graph.
+            indegree[node_id] = len(inputs)
+            for dependency in inputs:
+                consumers[dependency].append(node_id)
 
-        output_ids = [output["node"] for output in self.outputs]
-        for node_id in output_ids:
+        for output in self.outputs:
+            node_id = output["node"]
             if node_id not in by_id:
                 raise ValueError(f"execution output references missing node: {node_id}")
 
-        state: dict[str, int] = {}
+        ready = deque(node_id for node_id in by_id if indegree[node_id] == 0)
         ordered: list[Mapping[str, Any]] = []
-
-        def visit(node_id: str) -> None:
-            marker = state.get(node_id, 0)
-            if marker == 1:
-                raise ValueError(f"execution plan contains a cycle at node {node_id!r}")
-            if marker == 2:
-                return
-            state[node_id] = 1
-            for dependency in dependencies[node_id]:
-                visit(dependency)
-            state[node_id] = 2
+        while ready:
+            node_id = ready.popleft()
             ordered.append(by_id[node_id])
+            for consumer in consumers[node_id]:
+                indegree[consumer] -= 1
+                if indegree[consumer] == 0:
+                    ready.append(consumer)
 
-        for node in self.nodes:
-            visit(node["id"])
+        if len(ordered) != len(by_id):
+            cyclic = [node_id for node_id, degree in indegree.items() if degree > 0]
+            raise ValueError(
+                "execution plan contains a cycle involving nodes: "
+                + ", ".join(cyclic[:8])
+            )
         return tuple(ordered)
 
 
@@ -477,6 +494,10 @@ def write_execution_plan_results(
     executor = engine or DataFusionEngine(batch_size=batch_size)
     executor.register_tables(catalog.tables)
     queries = compile_execution_plan_queries(catalog.tables, target, plan)
+    # Check planned output schemas before opening the destination transaction,
+    # including plans whose filters produce no RecordBatches.
+    for relation_name, sql in queries.items():
+        target.validate_schema(relation_name, executor.schema(sql))
     plans = {name: executor.substrait_json(sql) for name, sql in queries.items()}
     row_counts = {name: 0 for name in queries}
     batch_counts = {name: 0 for name in queries}

@@ -92,15 +92,14 @@ class TargetContract:
                 return relation
         raise KeyError(f"target contract has no relation named {name!r}")
 
-    def validate_batch(self, relation_name: str, batch: Any) -> None:
-        """Validate Arrow column names/types and non-null constraints for one batch."""
+    def validate_schema(self, relation_name: str, schema: Any) -> None:
+        """Validate output names and logical types without executing the query."""
         try:
             import pyarrow as pa
         except ImportError as exc:
             raise RuntimeError("Arrow validation requires the 'engine' extra") from exc
 
         relation = self.relation(relation_name)
-        schema = batch.schema
         expected_names = [column.name for column in relation.columns]
         actual_names = list(schema.names)
         if actual_names != expected_names:
@@ -115,6 +114,12 @@ class TargetContract:
                     f"Arrow type mismatch for {relation_name}.{column.name}: "
                     f"expected {column.logical_type}, received {data_type}"
                 )
+
+    def validate_batch(self, relation_name: str, batch: Any) -> None:
+        """Validate one Arrow batch against names, types, and nullability."""
+        self.validate_schema(relation_name, batch.schema)
+        relation = self.relation(relation_name)
+        for index, column in enumerate(relation.columns):
             if not column.nullable and batch.column(index).null_count:
                 raise ValueError(
                     f"non-null target column {relation_name}.{column.name} contains nulls"

@@ -72,6 +72,10 @@ class DataFusionEngine:
             raise ValueError("SQL query must be a non-empty string")
         return self.context.sql(sql)
 
+    def schema(self, sql: str) -> Any:
+        """Return the planned Arrow schema without materializing query rows."""
+        return self.query(sql).schema()
+
     def substrait_json(self, sql: str) -> str:
         from datafusion.substrait import Producer
 
