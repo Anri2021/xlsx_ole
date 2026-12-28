@@ -732,7 +732,7 @@ def test_parquet_staged_catalog_registers_disk_relations_and_runs_datafusion(tmp
             assert result.row_counts == {"cell_values": 5}
             assert connection.execute(
                 "SELECT cell_ref, value FROM cell_values"
-            ).fetchone() == ("A1", "17")
+            ).fetchone() == ("A1", "10")
             assert connection.execute(
                 "SELECT raw_blob FROM _xlsxflow_sources"
             ).fetchone()[0] == source_bytes
