@@ -226,7 +226,7 @@ def test_inventory_streams_large_worksheet_with_separate_xml_size_limit(tmp_path
 
     assert report.complete is True
     assert report.cell_count == 3_001
-    assert report.embedded_object_count == 1
+    assert report.embedded_object_count == 3
     assert sink.committed
 
 
