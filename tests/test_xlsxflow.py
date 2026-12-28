@@ -321,3 +321,91 @@ def test_datafusion_exports_substrait_and_streams_to_transactional_sink():
     assert failing_sink.started
     assert failing_sink.rolled_back
     assert not failing_sink.committed
+
+
+def test_sqlite_arrow_sink_persists_source_and_target_rows_transactionally():
+    pytest.importorskip("datafusion")
+    import sqlite3
+
+    from xlsxflow import read_xlsx_arrow, write_datafusion_results
+    from examples.sqlite_arrow_sink import SQLiteArrowSink
+
+    source_bytes, opaque_payload = _minimal_xlsx()
+    catalog = read_xlsx_arrow(source_bytes)
+    target = TargetContract.from_dict({
+        "contract_version": "1",
+        "relations": [{
+            "name": "cell_values",
+            "columns": [
+                {"name": "cell_ref", "type": "utf8", "nullable": False},
+                {"name": "value", "type": "utf8"},
+            ],
+            "primary_key": ["cell_ref"],
+        }],
+    })
+    mapping = MappingPlan.from_dict({
+        "mapping_version": "1",
+        "relations": [{
+            "source_relation": "cells",
+            "target_relation": "cell_values",
+            "projections": [
+                {"target_column": "cell_ref", "source_column": "cell_reference"},
+                {"target_column": "value", "source_column": "value_raw"},
+            ],
+        }],
+    })
+
+    with sqlite3.connect(":memory:") as connection:
+        result = write_datafusion_results(
+            catalog, target, mapping, SQLiteArrowSink(connection)
+        )
+        assert result.row_counts == {"cell_values": 1}
+        stored_source = connection.execute(
+            "SELECT sha256, raw_blob FROM _xlsxflow_sources"
+        ).fetchone()
+        assert stored_source[1] == source_bytes
+        stored_cell = connection.execute(
+            "SELECT cell_ref, value FROM cell_values"
+        ).fetchone()
+        assert stored_cell == ("A1", "17")
+
+
+def test_sqlite_arrow_sink_rolls_back_source_schema_and_rows_after_failure():
+    pytest.importorskip("datafusion")
+    import sqlite3
+
+    from xlsxflow import ExecutionPlan, read_xlsx_arrow, write_execution_plan_results
+    from examples.sqlite_arrow_sink import SQLiteArrowSink
+
+    source_bytes, _ = _minimal_xlsx()
+    catalog = read_xlsx_arrow(source_bytes)
+    target = TargetContract.from_dict({
+        "contract_version": "1",
+        "relations": [{
+            "name": "cell_values",
+            "columns": [
+                {"name": "cell_reference", "type": "utf8", "nullable": False},
+                {"name": "value_raw", "type": "utf8"},
+            ],
+            "primary_key": ["cell_reference"],
+        }],
+    })
+    plan = ExecutionPlan.from_dict({
+        "plan_version": "1",
+        "nodes": [
+            {"id": "cells", "op": "scan", "relation": "cells"},
+            {"id": "duplicate_rows", "op": "union_all", "inputs": ["cells", "cells"]},
+        ],
+        "outputs": [{"relation": "cell_values", "node": "duplicate_rows"}],
+    })
+
+    with sqlite3.connect(":memory:") as connection:
+        with pytest.raises(sqlite3.IntegrityError):
+            write_execution_plan_results(
+                catalog, target, plan, SQLiteArrowSink(connection)
+            )
+        remaining = connection.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' "
+            "AND name IN ('_xlsxflow_sources', 'cell_values')"
+        ).fetchall()
+        assert remaining == []

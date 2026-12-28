@@ -234,6 +234,7 @@ class InventoryOptions:
     max_cfb_stream_bytes: int | None = 64 * 1024 * 1024
     max_cfb_total_stream_bytes: int | None = 256 * 1024 * 1024
     max_cfb_directory_entries: int | None = 100_000
+    include_package_part_blobs: bool = True
 
 @dataclass(frozen=True)
 class InventoryReport:

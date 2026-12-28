@@ -73,6 +73,8 @@ def write_xlsx_inventory(
     options = options or InventoryOptions()
     if not isinstance(options, InventoryOptions):
         raise TypeError("options must be an InventoryOptions instance")
+    if not isinstance(options.include_package_part_blobs, bool):
+        raise TypeError("include_package_part_blobs must be boolean")
     source_blob, file_name = _snapshot_source(source)
     source_sha256 = hashlib.sha256(source_blob).hexdigest()
     stable_source_id = source_sha256 if source_id is None else source_id
@@ -87,6 +89,7 @@ def write_xlsx_inventory(
     # Complete the source-side inventory before opening a destination transaction.
     parts = read_xlsx_package_parts(
         source_blob, **common, max_part_size=options.max_part_size,
+        include_blobs=options.include_package_part_blobs,
     )
     manifest = read_xlsx_manifest(
         io.BytesIO(source_blob), **common, include_blobs=False,
