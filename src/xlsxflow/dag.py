@@ -552,7 +552,7 @@ def compile_execution_plan_queries(
             function = "UNNEST_OUTER" if outer else "UNNEST"
             projections = [
                 (
-                    f"{function}({ _quote('input_rows') }.{_quote(column)}) AS {_quote(output_column)}"
+                    f"{function}({_quote('input_rows')}.{_quote(column)}) AS {_quote(output_column)}"
                     if name == column
                     else f"{_quote('input_rows')}.{_quote(name)}"
                 )
