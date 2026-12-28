@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.28.0 — 2026-12-28
+
+### Added
+- Extend declarative DAG execution with list/map explode (including outer semantics), window ranking/offset/aggregate functions, conditional expressions and whitelisted scalar casts.
+- Add CUE schemas, compiler validation, DataFusion integration tests and documentation for the extended operators.
+
+### Preserved
+- DAG expressions remain structured AST nodes; arbitrary SQL fragments and untrusted SQL type names are not accepted.
+- Existing plan version 1 remains compatible; the new operators are additive.
+
+
 ## 0.27.0 — 2026-12-28
 
 ### Added
