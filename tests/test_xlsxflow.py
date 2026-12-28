@@ -4,6 +4,7 @@ from io import BytesIO
 from types import SimpleNamespace
 import shutil
 import zipfile
+import xml.etree.ElementTree as ET
 
 import pytest
 
@@ -71,6 +72,36 @@ def _minimal_xlsx() -> tuple[bytes, bytes]:
             archive.writestr(name, data)
     return output.getvalue(), opaque_payload
 
+
+
+def _many_cells_xlsx(row_count: int = 5) -> tuple[bytes, bytes]:
+    source_bytes, opaque_payload = _minimal_xlsx()
+    with zipfile.ZipFile(BytesIO(source_bytes), "r") as source_archive:
+        entries = {
+            name: source_archive.read(name)
+            for name in source_archive.namelist()
+        }
+
+    worksheet = ET.fromstring(entries["xl/worksheets/sheet1.xml"])
+    sheet_data = next(
+        node for node in worksheet
+        if node.tag.rsplit("}", 1)[-1] == "sheetData"
+    )
+    sheet_data.clear()
+    for row_index in range(1, row_count + 1):
+        row_node = ET.SubElement(sheet_data, f"{{{MAIN_NS}}}row", {"r": str(row_index)})
+        cell = ET.SubElement(row_node, f"{{{MAIN_NS}}}c", {"r": f"A{row_index}"})
+        value = ET.SubElement(cell, f"{{{MAIN_NS}}}v")
+        value.text = str(row_index * 10)
+    entries["xl/worksheets/sheet1.xml"] = ET.tostring(
+        worksheet, encoding="utf-8", xml_declaration=True
+    )
+
+    output = BytesIO()
+    with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED) as target_archive:
+        for name, payload in entries.items():
+            target_archive.writestr(name, payload)
+    return output.getvalue(), opaque_payload
 
 def _dag_plan():
     return {
@@ -650,7 +681,7 @@ def test_parquet_staged_catalog_registers_disk_relations_and_runs_datafusion(tmp
     from xlsxflow import ParquetRelation, read_xlsx_arrow, write_datafusion_results
     from examples.sqlite_arrow_sink import SQLiteArrowSink
 
-    source_bytes, opaque_payload = _minimal_xlsx()
+    source_bytes, opaque_payload = _many_cells_xlsx(row_count=5)
     staged_path = None
     with read_xlsx_arrow(
         source_bytes,
@@ -666,7 +697,9 @@ def test_parquet_staged_catalog_registers_disk_relations_and_runs_datafusion(tmp
         assert "raw_blob" not in catalog.tables["sources"].column_names
         staged_path = Path(catalog.tables["cells"].path)
         assert staged_path.is_file()
-        assert catalog.tables["cells"].row_count == 1
+        assert catalog.tables["cells"].row_count == 5
+        import pyarrow.parquet as pq
+        assert pq.read_metadata(staged_path).num_row_groups == 3
         assert catalog.read_part_bytes("xl/embeddings/object.bin") == opaque_payload
 
         target = TargetContract.from_dict({
@@ -696,13 +729,16 @@ def test_parquet_staged_catalog_registers_disk_relations_and_runs_datafusion(tmp
             result = write_datafusion_results(
                 catalog, target, mapping, SQLiteArrowSink(connection)
             )
-            assert result.row_counts == {"cell_values": 1}
+            assert result.row_counts == {"cell_values": 5}
             assert connection.execute(
                 "SELECT cell_ref, value FROM cell_values"
             ).fetchone() == ("A1", "17")
             assert connection.execute(
                 "SELECT raw_blob FROM _xlsxflow_sources"
             ).fetchone()[0] == source_bytes
+            assert connection.execute(
+                "SELECT count(*) FROM cell_values"
+            ).fetchone()[0] == 5
 
     assert staged_path is not None
     assert not staged_path.exists()
