@@ -10,6 +10,8 @@ import hashlib
 import io
 import posixpath
 import re
+import sqlite3
+import tempfile
 import zipfile
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
@@ -297,28 +299,160 @@ def _workbook_and_shared_strings_parts(
     return workbook_part, shared_part
 
 
+_SHARED_STRINGS_MEMORY_THRESHOLD = 1 * 1024 * 1024
+
+
+class _SharedStringLookup:
+    """Indexed shared-string lookup backed by memory or a temporary SQLite file."""
+
+    def __init__(
+        self,
+        *,
+        values: list[str] | None = None,
+        connection: sqlite3.Connection | None = None,
+        temporary_directory: tempfile.TemporaryDirectory | None = None,
+        count: int = 0,
+    ) -> None:
+        self._values = values
+        self._connection = connection
+        self._temporary_directory = temporary_directory
+        self._count = count
+
+    @property
+    def storage_mode(self) -> str:
+        return "disk" if self._connection is not None else "memory"
+
+    def __len__(self) -> int:
+        return self._count
+
+    def __getitem__(self, index: int) -> str:
+        if not isinstance(index, int) or isinstance(index, bool):
+            raise TypeError("shared string index must be an integer")
+        if index < 0 or index >= self._count:
+            raise IndexError(index)
+        if self._values is not None:
+            return self._values[index]
+        if self._connection is None:
+            raise RuntimeError("shared-string lookup has been closed")
+        row = self._connection.execute(
+            "SELECT value FROM shared_strings WHERE idx = ?", (index,)
+        ).fetchone()
+        if row is None:
+            raise IndexError(index)
+        return row[0]
+
+    def close(self) -> None:
+        connection, self._connection = self._connection, None
+        if connection is not None:
+            connection.close()
+        temporary_directory, self._temporary_directory = self._temporary_directory, None
+        if temporary_directory is not None:
+            temporary_directory.cleanup()
+        self._values = None
+
+
 def _shared_strings(
-    package: zipfile.ZipFile, names: set[str], part: str | None, *, max_xml_size: int
-) -> list[str]:
+    package: zipfile.ZipFile,
+    names: set[str],
+    part: str | None,
+    *,
+    max_shared_strings_size: int,
+) -> _SharedStringLookup:
     if not part or part not in names:
-        return []
-    if package.getinfo(part).file_size > max_xml_size:
+        return _SharedStringLookup(values=[], count=0)
+    info = package.getinfo(part)
+    if info.file_size > max_shared_strings_size:
         raise XlsxCatalogError(
-            f"shared strings part exceeds max_xml_size ({package.getinfo(part).file_size} > {max_xml_size})"
+            "shared strings part exceeds max_shared_strings_size "
+            f"({info.file_size} > {max_shared_strings_size} bytes)"
         )
+
+    disk_backed = info.file_size > _SHARED_STRINGS_MEMORY_THRESHOLD
+    values: list[str] | None = [] if not disk_backed else None
+    temporary_directory = tempfile.TemporaryDirectory(prefix="xlsx-shared-strings-") if disk_backed else None
+    connection: sqlite3.Connection | None = None
+    count = 0
+    batch: list[tuple[int, str]] = []
+
     try:
-        root = ET.fromstring(package.read(part))
-    except (ET.ParseError, KeyError, OSError, RuntimeError) as exc:
-        raise XlsxCatalogError("invalid sharedStrings.xml") from exc
-    values = []
-    for item in root:
-        if item.tag.rsplit("}", 1)[-1] != "si":
-            continue
-        values.append("".join(
-            node.text or "" for node in item.iter()
-            if node.tag.rsplit("}", 1)[-1] == "t"
-        ))
-    return values
+        if temporary_directory is not None:
+            database_path = f"{temporary_directory.name}/shared-strings.sqlite3"
+            connection = sqlite3.connect(database_path)
+            connection.execute("PRAGMA journal_mode=OFF")
+            connection.execute("PRAGMA synchronous=OFF")
+            connection.execute("PRAGMA cache_size=-1024")
+            connection.execute(
+                "CREATE TABLE shared_strings (idx INTEGER PRIMARY KEY, value TEXT NOT NULL)"
+            )
+
+        stack: list[ET.Element] = []
+        active_item: ET.Element | None = None
+        with package.open(info, "r") as member:
+            for event, node in ET.iterparse(member, events=("start", "end")):
+                if event == "start":
+                    stack.append(node)
+                    if node.tag.rsplit("}", 1)[-1] == "si":
+                        if active_item is not None:
+                            raise XlsxCatalogError("nested shared-string items are invalid")
+                        active_item = node
+                    continue
+
+                parent = stack[-2] if len(stack) > 1 else None
+                if node is active_item:
+                    value = "".join(
+                        child.text or ""
+                        for child in node.iter()
+                        if child.tag.rsplit("}", 1)[-1] == "t"
+                    )
+                    if connection is None:
+                        assert values is not None
+                        values.append(value)
+                    else:
+                        batch.append((count, value))
+                        if len(batch) >= 512:
+                            connection.executemany(
+                                "INSERT INTO shared_strings(idx, value) VALUES (?, ?)",
+                                batch,
+                            )
+                            connection.commit()
+                            batch.clear()
+                    count += 1
+                    if parent is not None:
+                        parent.remove(node)
+                    node.clear()
+                    active_item = None
+                elif active_item is None:
+                    # Drop completed nodes outside an active <si> subtree. The
+                    # current rich-text item is kept intact until its end event.
+                    if parent is not None:
+                        parent.remove(node)
+                    node.clear()
+                stack.pop()
+
+        if connection is not None and batch:
+            connection.executemany(
+                "INSERT INTO shared_strings(idx, value) VALUES (?, ?)", batch
+            )
+            connection.commit()
+
+        return _SharedStringLookup(
+            values=values,
+            connection=connection,
+            temporary_directory=temporary_directory,
+            count=count,
+        )
+    except XlsxCatalogError:
+        if connection is not None:
+            connection.close()
+        if temporary_directory is not None:
+            temporary_directory.cleanup()
+        raise
+    except (ET.ParseError, sqlite3.Error, KeyError, OSError, RuntimeError, zipfile.BadZipFile) as exc:
+        if connection is not None:
+            connection.close()
+        if temporary_directory is not None:
+            temporary_directory.cleanup()
+        raise XlsxCatalogError("invalid or unreadable sharedStrings.xml") from exc
 
 
 _CELL_REFERENCE_RE = re.compile(r"^([A-Za-z]{1,3})([1-9][0-9]*)$")
@@ -346,6 +480,7 @@ def iter_xlsx_cells(
     max_total_uncompressed: int = 512 * 1024 * 1024,
     max_xml_size: int = 16 * 1024 * 1024,
     max_worksheet_xml_size: int | None = None,
+    max_shared_strings_size: int | None = None,
 ) -> Iterator[XlsxCellRecord]:
     """Yield physical worksheet cells without materializing worksheet XML or all rows.
 
@@ -362,6 +497,17 @@ def iter_xlsx_cells(
     worksheet_xml_limit = max_total_uncompressed if max_worksheet_xml_size is None else max_worksheet_xml_size
     if not isinstance(worksheet_xml_limit, int) or isinstance(worksheet_xml_limit, bool) or worksheet_xml_limit < 1:
         raise ValueError("max_worksheet_xml_size must be a positive integer or None")
+    shared_strings_limit = (
+        max_total_uncompressed
+        if max_shared_strings_size is None
+        else max_shared_strings_size
+    )
+    if (
+        not isinstance(shared_strings_limit, int)
+        or isinstance(shared_strings_limit, bool)
+        or shared_strings_limit < 1
+    ):
+        raise ValueError("max_shared_strings_size must be a positive integer or None")
     if sheets is None:
         sheets = read_xlsx_manifest(
             _zip_source(source),
@@ -378,109 +524,113 @@ def iter_xlsx_cells(
             package, names, max_xml_size=max_xml_size
         )
         strings = _shared_strings(
-            package, names, shared_strings_part, max_xml_size=max_xml_size
+            package, names, shared_strings_part,
+            max_shared_strings_size=shared_strings_limit,
         )
-        for sheet in sheets:
-            info = info_by_name.get(sheet.part_name)
-            if info is None:
-                raise XlsxCatalogError(f"worksheet part missing: {sheet.part_name}")
-            if info.file_size > worksheet_xml_limit:
-                raise XlsxCatalogError(
-                    f"worksheet XML exceeds max_worksheet_xml_size: {sheet.part_name} "
-                    f"({info.file_size} > {worksheet_xml_limit} bytes)"
-                )
-            sheet_data = None
-            try:
-                with package.open(info, "r") as member:
-                    for event, node in ET.iterparse(member, events=("start", "end")):
-                        tag = node.tag.rsplit("}", 1)[-1]
-                        if event == "start":
-                            if tag == "sheetData":
-                                sheet_data = node
-                            continue
-
-                        if tag == "c":
-                            reference = node.get("r")
-                            if not reference:
-                                node.clear()
+        try:
+            for sheet in sheets:
+                info = info_by_name.get(sheet.part_name)
+                if info is None:
+                    raise XlsxCatalogError(f"worksheet part missing: {sheet.part_name}")
+                if info.file_size > worksheet_xml_limit:
+                    raise XlsxCatalogError(
+                        f"worksheet XML exceeds max_worksheet_xml_size: {sheet.part_name} "
+                        f"({info.file_size} > {worksheet_xml_limit} bytes)"
+                    )
+                sheet_data = None
+                try:
+                    with package.open(info, "r") as member:
+                        for event, node in ET.iterparse(member, events=("start", "end")):
+                            tag = node.tag.rsplit("}", 1)[-1]
+                            if event == "start":
+                                if tag == "sheetData":
+                                    sheet_data = node
                                 continue
-                            if reference:
-                                row, column = _cell_coordinates(reference)
-                                formula_node = next(
-                                    (child for child in node
-                                     if child.tag.rsplit("}", 1)[-1] == "f"),
-                                    None,
-                                )
-                                value_node = next(
-                                    (child for child in node
-                                     if child.tag.rsplit("}", 1)[-1] == "v"),
-                                    None,
-                                )
-                                inline_node = next(
-                                    (child for child in node
-                                     if child.tag.rsplit("}", 1)[-1] == "is"),
-                                    None,
-                                )
-                                cell_type = node.get("t")
-                                style_raw = node.get("s")
-                                try:
-                                    style_id = int(style_raw) if style_raw is not None else None
-                                except ValueError:
-                                    style_id = None
-                                value_raw = value_node.text if value_node is not None else None
-                                value_text = None
-                                shared_index = None
-                                if cell_type == "s" and value_raw is not None:
-                                    try:
-                                        shared_index = int(value_raw)
-                                        if 0 <= shared_index < len(strings):
-                                            value_text = strings[shared_index]
-                                    except ValueError:
-                                        pass
-                                elif inline_node is not None:
-                                    value_text = "".join(
-                                        child.text or "" for child in inline_node.iter()
-                                        if child.tag.rsplit("}", 1)[-1] == "t"
+
+                            if tag == "c":
+                                reference = node.get("r")
+                                if not reference:
+                                    node.clear()
+                                    continue
+                                if reference:
+                                    row, column = _cell_coordinates(reference)
+                                    formula_node = next(
+                                        (child for child in node
+                                         if child.tag.rsplit("}", 1)[-1] == "f"),
+                                        None,
                                     )
-                                elif cell_type in ("str", "e", "b"):
-                                    value_text = value_raw
+                                    value_node = next(
+                                        (child for child in node
+                                         if child.tag.rsplit("}", 1)[-1] == "v"),
+                                        None,
+                                    )
+                                    inline_node = next(
+                                        (child for child in node
+                                         if child.tag.rsplit("}", 1)[-1] == "is"),
+                                        None,
+                                    )
+                                    cell_type = node.get("t")
+                                    style_raw = node.get("s")
+                                    try:
+                                        style_id = int(style_raw) if style_raw is not None else None
+                                    except ValueError:
+                                        style_id = None
+                                    value_raw = value_node.text if value_node is not None else None
+                                    value_text = None
+                                    shared_index = None
+                                    if cell_type == "s" and value_raw is not None:
+                                        try:
+                                            shared_index = int(value_raw)
+                                            if 0 <= shared_index < len(strings):
+                                                value_text = strings[shared_index]
+                                        except ValueError:
+                                            pass
+                                    elif inline_node is not None:
+                                        value_text = "".join(
+                                            child.text or "" for child in inline_node.iter()
+                                            if child.tag.rsplit("}", 1)[-1] == "t"
+                                        )
+                                    elif cell_type in ("str", "e", "b"):
+                                        value_text = value_raw
 
-                                record = XlsxCellRecord(
-                                    sheet_index=sheet.index,
-                                    sheet_name=sheet.name,
-                                    sheet_part=sheet.part_name,
-                                    cell_ref=reference,
-                                    row=row,
-                                    column=column,
-                                    cell_type=cell_type,
-                                    style_id=style_id,
-                                    formula=formula_node.text if formula_node is not None else None,
-                                    formula_attributes=(
-                                        dict(formula_node.attrib) if formula_node is not None else {}
-                                    ),
-                                    has_formula=formula_node is not None,
-                                    value_raw=value_raw,
-                                    value_text=value_text,
-                                    shared_string_index=shared_index,
-                                    has_inline_string=inline_node is not None,
-                                )
+                                    record = XlsxCellRecord(
+                                        sheet_index=sheet.index,
+                                        sheet_name=sheet.name,
+                                        sheet_part=sheet.part_name,
+                                        cell_ref=reference,
+                                        row=row,
+                                        column=column,
+                                        cell_type=cell_type,
+                                        style_id=style_id,
+                                        formula=formula_node.text if formula_node is not None else None,
+                                        formula_attributes=(
+                                            dict(formula_node.attrib) if formula_node is not None else {}
+                                        ),
+                                        has_formula=formula_node is not None,
+                                        value_raw=value_raw,
+                                        value_text=value_text,
+                                        shared_string_index=shared_index,
+                                        has_inline_string=inline_node is not None,
+                                    )
+                                    node.clear()
+                                    yield record
+                                    continue
+
+                            if tag == "row":
                                 node.clear()
-                                yield record
-                                continue
-
-                        if tag == "row":
-                            node.clear()
-                            # Remove references to all processed rows from the
-                            # worksheet's sheetData parent to keep memory bounded
-                            # by the current row rather than the complete sheet.
-                            if sheet_data is not None:
-                                sheet_data.clear()
-                        elif tag == "sheetData":
-                            node.clear()
-            except XlsxCatalogError:
-                raise
-            except (ET.ParseError, KeyError, OSError, RuntimeError, zipfile.BadZipFile) as exc:
-                raise XlsxCatalogError(f"invalid worksheet XML: {sheet.part_name}") from exc
+                                # Remove references to all processed rows from the
+                                # worksheet's sheetData parent to keep memory bounded
+                                # by the current row rather than the complete sheet.
+                                if sheet_data is not None:
+                                    sheet_data.clear()
+                            elif tag == "sheetData":
+                                node.clear()
+                except XlsxCatalogError:
+                    raise
+                except (ET.ParseError, KeyError, OSError, RuntimeError, zipfile.BadZipFile) as exc:
+                    raise XlsxCatalogError(f"invalid worksheet XML: {sheet.part_name}") from exc
+        finally:
+            strings.close()
 
 
 def read_xlsx_cells(
@@ -491,6 +641,7 @@ def read_xlsx_cells(
     max_total_uncompressed: int = 512 * 1024 * 1024,
     max_xml_size: int = 16 * 1024 * 1024,
     max_worksheet_xml_size: int | None = None,
+    max_shared_strings_size: int | None = None,
 ) -> tuple[XlsxCellRecord, ...]:
     """Return a sorted tuple of physically serialized worksheet cell records.
 
@@ -504,6 +655,7 @@ def read_xlsx_cells(
         max_total_uncompressed=max_total_uncompressed,
         max_xml_size=max_xml_size,
         max_worksheet_xml_size=max_worksheet_xml_size,
+        max_shared_strings_size=max_shared_strings_size,
     ))
     return tuple(sorted(records, key=lambda item: (item.sheet_index, item.row, item.column)))
 
