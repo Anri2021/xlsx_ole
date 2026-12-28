@@ -44,9 +44,9 @@ read_xlsx_arrow() תומכת בשני מצבים:
 
 ## גבולות התוכן
 
-החוזה מתאר את מבנה XLSX/OPC בלבד. אובייקט מוטמע מזוהה לפי הקשר OPC, Content Type, מיקום והפניה לחלק. הבתים נשמרים אטומים. אין פענוח של פורמטים מוטמעים או תתי־פורמטים בינאריים בשכבת xlsxcontract/xlsxflow.
+החוזה מתאר את מבנה ZIP/OPC ו־SpreadsheetML התקניים בלבד. תוויות XML כגון `oleObject` והפניות ActiveX הן descriptors ברמת החבילה. אובייקט מוטמע מזוהה לפי קשרי OPC, Content Type, מיקום והפניה לחלק; הבתים נשמרים אטומים. אין פענוח של OLE/CFB, ActiveX, PDF, תמונות או פורמטים פרטיים בשכבת xlsxcontract/xlsxflow.
 
-olecore נשאר חבילת תאימות מבודדת ואינו חלק ממסלול XLSX/OPC הרגיל. הקורא ומנוע ההמרה החדשים אינם תלויים בו.
+olecore נשאר חבילת תאימות מבודדת ואינו חלק ממסלול XLSX/OPC הרגיל. xlsxopc, xlsxcontract ו־xlsxflow אינם מייבאים או מפעילים אותו.
 
 
 ## DatabaseContract — מודל יעד לוגי כללי

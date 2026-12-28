@@ -88,9 +88,9 @@ storage="memory" מחזיר pyarrow.Tables כפי שהיה. storage="parquet" מ
 
 הצרכן מממש ArrowSink ובוחר את סכמת היעד, ה־driver, כתיבת batch, מפתחות/אינדקסים וטרנזקציות. אין דרישה לספק DB מסוים. examples/sqlite_arrow_sink.py הוא adapter עובד המדגים יצירת טבלאות, בדיקת סכמות קיימות, שימור קובץ המקור וכתיבת Arrow batches בטרנזקציה. xlsxduckdb נשאר מתאם שימושי ל־DuckDB; applications/xlsx_to_duckdb נשאר יישום נפרד.
 
-## תאימות
+## תאימות וגבולות
 
-olecore נשאר כרכיב תאימות נפרד. הוא אינו מיובא על ידי xlsxopc או במסלול ברירת המחדל של xlsxflow, ואינו חלק מהיקף הקריאה וההמרה של XLSX תקני. התוספות החדשות אינן תלויות בו.
+xlsxopc ו־xlsxcontract מתארים מבני ZIP/OPC ו־SpreadsheetML תקניים בלבד. שמות XML כגון `oleObject` או הפניה ל־ActiveX הם מטא־נתונים ברמת החבילה; אין פתיחה או פענוח של payload מוטמע. חבילת `olecore` נשארת מבודדת לצורכי תאימות בלבד, אינה מיובאת על ידי xlsxopc/xlsxcontract/xlsxflow ואינה חלק ממסלול הקריאה או ההמרה התקני.
 
 ## גבולות ביצועים
 
@@ -98,6 +98,6 @@ Package Parts ויעדים של אובייקטים נקראים ומחושבים
 
 ב־storage="parquet", ה־collector שומר לכל relation באפר מוגבל לפי batch_size וכותב אותו ל־Parquet. DataFusion רושם את קובצי ה־Parquet כ־table providers וסורק אותם לפי הצורך; אין בנייה של pyarrow.Table בגודל כל relation.
 
-העותק המקורי של קובץ ה־XLSX נשאר ב־SourceRecord.raw_blob כדי לשמר נאמנות מלאה ולאפשר שליפה עצלה של חלקים. לכן memory floor כולל את גודל קובץ המקור ואת טבלאות lookup מוגבלות (למשל shared strings); המערכת אינה טוענת שהיא stream של bytes ללא snapshot. הנתונים המורחבים (תאים, מבני XML, יחסים) יכולים לעבור דרך staging בלי לגדול כאובייקט Python יחיד.
+המקור המדויק נשמר ב־SourceRecord: ב־source_storage="memory" הוא נמצא ב־raw_blob, וב־source_storage="file" הוא נשמר ב־snapshot זמני שמנוהל על ידי ArrowCatalog. במצב file אין עותק מלא של ה־XLSX בזיכרון, וקוראי ZIP/XML פותחים את קובץ ה־snapshot ישירות. טבלאות lookup מוגבלות כגון shared strings עדיין דורשות זיכרון; הנתונים המורחבים (תאים, מבני XML, יחסים) יכולים לעבור דרך staging בלי לגדול כאובייקט Python יחיד.
 
 כשל באימות חוזה, cast, parsing או כתיבת batch מפסיק את ההעברה ומפעיל rollback. ArrowSink אחראי להבטיח אטומיות ביעד; Parquet staging מנוקה עם סגירת ArrowCatalog.

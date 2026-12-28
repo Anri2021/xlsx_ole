@@ -1,8 +1,8 @@
-"""OPC/XLSX relationship reader for embedded OLE/package objects.
+"""Standard XLSX/OPC relationship and embedded-part catalog reader.
 
 This module intentionally depends only on the Python standard library. It
 reads package relationships directly instead of relying on workbook libraries
-that may not expose embedded objects or their original BLOBs.
+that may not expose OPC embedded-part descriptors or their original BLOBs.
 """
 from __future__ import annotations
 
@@ -356,11 +356,16 @@ def read_xlsx_manifest(
     max_blob_size: int = _DEFAULT_MAX_BLOB_PART,
     include_blobs: bool = True,
 ) -> XlsxManifest:
-    """Enumerate OLE/package parts under explicit ZIP/XML/blob size limits.
+    """Catalog standard XLSX/OPC parts, relationships and embedded-object descriptors.
+
+    The reader inspects only ZIP/OPC metadata and standard SpreadsheetML package
+    structures. It does not parse the contents of embedded OLE, ActiveX, PDF,
+    image or vendor-specific payloads. When include_blobs is enabled, eligible
+    payloads are returned as opaque bytes without interpretation.
 
     Limits are checked against ZIP central-directory metadata before parts are
     read. Oversized embedded/control payloads remain catalogued with read_error
-    and are never loaded into memory.
+    and are not loaded into memory.
     """
     max_entries = _positive_limit("max_entries", max_entries)
     max_total_uncompressed = _positive_limit("max_total_uncompressed", max_total_uncompressed)
