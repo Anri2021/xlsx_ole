@@ -96,6 +96,62 @@ def test_database_writer_rejects_an_incapable_adapter_before_opening_catalog():
         write_database_plan_results(None, contract, None, Sink())
 
 
+def test_database_writer_requires_transactional_capability_before_execution():
+    contract = _contract(relationships=[])
+
+    class NonTransactionalSink:
+        def capabilities(self):
+            return {
+                "adapter_id": "non-transactional",
+                "supported_model_kinds": ["graph"],
+                "supported_logical_types": ["int32", "utf8"],
+                "supports_primary_keys": True,
+                "supports_unique_constraints": True,
+                "supports_transactions": False,
+            }
+
+    with pytest.raises(TargetCapabilityError, match="transactions"):
+        write_database_plan_results(None, contract, None, NonTransactionalSink())
+
+
+def test_target_capabilities_cue_schema_accepts_a_complete_adapter_profile():
+    import shutil
+    if shutil.which("cue") is None:
+        pytest.skip("CUE CLI is not installed")
+    from xlsxflow import validate_with_cue
+
+    value = {
+        "adapter_id": "sqlite-reference",
+        "supported_model_kinds": ["relational", "graph"],
+        "supported_logical_types": ["int32", "utf8", "decimal", "list", "struct", "map"],
+        "supported_relationship_cardinalities": ["one_to_one", "one_to_many"],
+        "supports_primary_keys": True,
+        "supports_unique_constraints": True,
+        "supports_referential_integrity": True,
+        "supports_transactions": True,
+        "supports_source_preservation": True,
+    }
+    validate_with_cue(value, "capabilities", "#TargetCapabilities")
+    assert TargetCapabilities.from_dict(value).supports_transactions is True
+
+
+def test_target_capabilities_cue_rejects_unknown_model_kind():
+    import shutil
+    if shutil.which("cue") is None:
+        pytest.skip("CUE CLI is not installed")
+    from xlsxflow import validate_with_cue
+
+    with pytest.raises(ValueError, match="CUE validation failed"):
+        validate_with_cue(
+            {
+                "adapter_id": "invalid",
+                "supported_model_kinds": ["spreadsheet"],
+            },
+            "capabilities",
+            "#TargetCapabilities",
+        )
+
+
 def test_capability_error_is_actionable():
     contract = DatabaseContract.from_dict(_contract())
     with pytest.raises(TargetCapabilityError, match="cannot satisfy database contract"):
