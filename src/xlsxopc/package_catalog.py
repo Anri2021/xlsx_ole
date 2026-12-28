@@ -163,6 +163,7 @@ def read_xlsx_package_parts(
     max_total_uncompressed: int = 512 * 1024 * 1024,
     max_part_size: int | None = None,
     max_xml_size: int = 16 * 1024 * 1024,
+    include_blobs: bool = True,
 ) -> tuple[XlsxPackagePart, ...]:
     """Return a complete inventory of ZIP parts and their byte hashes.
 
