@@ -2,6 +2,10 @@
 
 ## 0.25.0 — 2026-12-28
 
+### Added
+- Enforce SQLite referential integrity for graph/document relationships: endpoint existence checks, restricted delete of referenced entities, and protected candidate-key updates.
+- Validate list element and map value nullability recursively against Arrow schemas and actual RecordBatch values, including sliced arrays and null parent containers.
+
 ### Changed
 - Restrict `xlsxcontract` and `xlsxflow` to standard XLSX/ZIP/OPC records and controls.
 - Remove CFB/OLE inspection records, options and stream parsing from the XLSX inventory contract. The standalone `olecore` compatibility package remains separate and is not part of XLSX conversion.
