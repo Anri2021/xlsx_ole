@@ -1833,7 +1833,9 @@ def test_sqlite_database_sink_rejects_missing_relationship_endpoints():
             sink.write_batch("membership", missing_team)
 
         sink.rollback()
-        assert connection.execute("SELECT COUNT(*) FROM membership").fetchone()[0] == 0
+        assert connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'membership'"
+        ).fetchone() is None
 
 
 def test_sqlite_database_sink_prevents_delete_or_update_of_referenced_keys():
