@@ -98,10 +98,14 @@ ArrowSink מממש begin(source, target_contract), write_batch(relation, record_
 - schemas/target.cue — #TargetContract.
 - schemas/mapping.cue — #MappingPlan למסלול ההקרנות הפשוט.
 - schemas/plan.cue — #ExecutionPlan ופעולות ה־DAG.
+- schemas/database.cue — #DatabaseContract למודלי relational/document/graph/key_value/columnar/hybrid.
+- schemas/capabilities.cue — #TargetCapabilities לפרופיל התמיכה והאכיפה של מתאם יעד.
 
     from xlsxflow import validate_with_cue
     validate_with_cue(target_definition, "target", "#TargetContract")
     validate_with_cue(plan_definition, "plan", "#ExecutionPlan")
+    validate_with_cue(database_definition, "database", "#DatabaseContract")
+    validate_with_cue(adapter_capabilities, "capabilities", "#TargetCapabilities")
 
 ## Substrait
 
