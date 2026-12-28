@@ -6,6 +6,7 @@
 - Stream large `sharedStrings.xml` parts into a temporary SQLite lookup index instead of an in-memory XML tree/list.
 - Add an independent `max_shared_strings_size` limit and expose it through `InventoryOptions`.
 - Ensure the shared-string staging index is removed on normal completion, errors, and early generator close; preflight the first cell before opening the sink transaction.
+- Extend the large-XLSX benchmark to generate unique shared strings and measure disk-backed lookup memory/time.
 
 
 ## 0.28.0 — 2026-12-28
