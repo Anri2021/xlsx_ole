@@ -210,13 +210,15 @@ class InventoryOptions:
     """Resource limits for a standard XLSX/OPC inventory.
 
     max_xml_size caps small metadata XML parts (workbook, relationships,
-    drawings and properties). Worksheet parts are streamed and have their own
-    optional cap; None uses max_total_uncompressed as the per-worksheet limit.
+    drawings and properties). Worksheet XML and shared strings have separate
+    optional caps; None uses max_total_uncompressed. Large shared-string tables
+    are indexed in a temporary SQLite file rather than retained as a Python list.
     """
     max_entries: int = 100_000
     max_total_uncompressed: int = 512 * 1024 * 1024
     max_xml_size: int = 16 * 1024 * 1024
     max_worksheet_xml_size: int | None = None
+    max_shared_strings_size: int | None = None
     max_part_size: int | None = None
     max_object_size: int | None = 64 * 1024 * 1024
     max_structure_elements: int = 2_000_000

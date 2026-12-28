@@ -125,7 +125,7 @@ ArrowSink הוא הממשק היחיד שהמנוע דורש מהיעד: begin, 
 
 xlsxopc.iter_xlsx_cells() ו־xlsxopc.iter_xlsx_structures() קוראים worksheet/XML בהדרגה ומנקים nodes שכבר עובדו. write_xlsx_inventory() מזרים את הרשומות האלה ישירות ל־CatalogSink, בלי לבנות tuple של כל התאים או המבנים. במצב storage="parquet", הרשומות נכתבות לקובצי Parquet במנות, ו־DataFusion קורא אותן מהדיסק.
 
-שימור המקור byte-for-byte נעשה באחת משתי דרכים: ב־source_storage="memory" המקור נמצא פעם אחת ב־SourceRecord.raw_blob; ב־source_storage="file" המקור נשמר בקובץ snapshot זמני, וקוראי ZIP/XML עובדים ישירות ממנו בלי להחזיק עותק מלא של ה־XLSX בזיכרון. בשני המצבים נדרשת עדיין זיכרון לטבלאות lookup מוגבלות כגון shared strings. הזרמת רשומות הקטלוג וה־relations ל־Parquet אינה תלויה עוד במספר התאים כגודל אובייקט Python יחיד.
+שימור המקור byte-for-byte נעשה באחת משתי דרכים: ב־source_storage="memory" המקור נמצא פעם אחת ב־SourceRecord.raw_blob; ב־source_storage="file" המקור נשמר בקובץ snapshot זמני, וקוראי ZIP/XML עובדים ישירות ממנו בלי להחזיק עותק מלא של ה־XLSX בזיכרון. Shared Strings גדולים נקראים בזרימה ונשמרים באינדקס SQLite זמני; רק טבלאות קטנות נשארות בזיכרון. הזרמת רשומות הקטלוג וה־relations ל־Parquet אינה תלויה עוד במספר התאים כגודל אובייקט Python יחיד.
 
 ראו docs/ARCHITECTURE.md, docs/SCHEMA_ENGINE.md, docs/DATABASE_CONTRACT.md, docs/XLSXOPC.md, ומתאם SQLite ב־examples/sqlite_arrow_sink.py.
 
@@ -177,9 +177,10 @@ The adapter is a reference implementation of the generic sink contract; other da
 ```bash
 python -m pip install -e ".[engine]"
 python benchmarks/benchmark_large_xlsx.py --rows 1000000 --storage parquet --source-storage file
+python benchmarks/benchmark_large_xlsx.py --rows 1000000 --shared-strings --storage parquet --source-storage file
 ```
 
-הכלי יוצר גיליון סינתטי בכתיבה זורמת, מריץ את קורא ה־XLSX/OPC ומדווח זמן, גודל מקור, מספר תאים ו־peak RSS. אפשר להשוות מול `--storage memory --source-storage memory`. יש להריץ כל מצב בתהליך נפרד כדי להשוות peak RSS בצורה הוגנת. המדידה מתייחסת לשלב ingestion ו־Arrow/Parquet staging, ולא לביצועי יעד מסד נתונים.
+הכלי יוצר גיליון סינתטי בכתיבה זורמת, מריץ את קורא ה־XLSX/OPC ומדווח זמן, גודל מקור, מספר תאים ו־peak RSS. מצב `--shared-strings` יוצר טבלת Shared Strings ייחודית לכל שורה כדי למדוד את מסלול האינדקס מבוסס הדיסק. אפשר להשוות מול `--storage memory --source-storage memory`. יש להריץ כל מצב בתהליך נפרד כדי להשוות peak RSS בצורה הוגנת. המדידה מתייחסת לשלב ingestion ו־Arrow/Parquet staging, ולא לביצועי יעד מסד נתונים.
 
 
 ### המרת ערכים מספריים ל־Decimal
@@ -207,7 +208,7 @@ These settings are checked against Arrow's nested field metadata and actual valu
 
 Worksheet parts are handled separately from small metadata XML. The default `max_xml_size` (16 MiB) applies to workbook, relationships, drawing, and property XML. Worksheet XML is streamed and has a separate optional `max_worksheet_xml_size`; by default this is `None`, meaning the already-enforced `max_total_uncompressed` package budget (512 MiB).
 
-`read_xlsx_manifest()` streams each worksheet to capture only complete `oleObject` and `control` descriptor subtrees. It does not construct a full worksheet XML tree. `iter_xlsx_cells()` and `iter_xlsx_structures()` also use incremental XML parsing and release completed nodes. Shared strings and individual descriptor subtrees still require bounded lookup memory.
+`read_xlsx_manifest()` streams each worksheet to capture only complete `oleObject` and `control` descriptor subtrees. It does not construct a full worksheet XML tree. `iter_xlsx_cells()` and `iter_xlsx_structures()` also use incremental XML parsing and release completed nodes. Large Shared Strings are indexed in a temporary SQLite file; only small tables and current descriptor subtrees remain in memory.
 
 The synthetic large-workbook benchmark accepts `--max-worksheet-xml-size` for an explicit per-worksheet cap; by default it uses the total package budget.
 
@@ -220,3 +221,8 @@ The physical XLSX/OPC inventory remains lossless and does not infer dates from n
 ## Additional DAG operations
 
 The execution plan also supports list/map expansion (`explode` with optional outer semantics), ranking and aggregate window functions (`window`), conditional expressions (`if_else`) and whitelisted scalar `cast`/`try_cast` expressions. These are compiled from structured plan nodes, never from caller-supplied SQL. See [docs/SCHEMA_ENGINE.md](docs/SCHEMA_ENGINE.md).
+
+
+## Large Shared Strings
+
+Cell iteration uses an independent `max_shared_strings_size` resource cap. Shared-string tables up to 1 MiB are indexed in memory; larger tables are read incrementally into a temporary SQLite lookup index and cleaned up when iteration ends or closes. Configure the cap through `InventoryOptions.max_shared_strings_size`. Use `include_package_part_blobs=False` when optimizing peak memory so decompressed Package Part BLOBs are not retained in each inventory record.

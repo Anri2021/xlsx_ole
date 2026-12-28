@@ -160,6 +160,12 @@ def write_xlsx_inventory(
         or options.max_worksheet_xml_size < 1
     ):
         raise ValueError("max_worksheet_xml_size must be a positive integer or None")
+    if options.max_shared_strings_size is not None and (
+        not isinstance(options.max_shared_strings_size, int)
+        or isinstance(options.max_shared_strings_size, bool)
+        or options.max_shared_strings_size < 1
+    ):
+        raise ValueError("max_shared_strings_size must be a positive integer or None")
     source_blob, file_name, source_size, source_sha256, source_path = _snapshot_source(
         source, storage=source_storage, directory=source_directory
     )
@@ -173,6 +179,7 @@ def write_xlsx_inventory(
         "max_xml_size": options.max_xml_size,
     }
     worksheet_limit = {"max_worksheet_xml_size": options.max_worksheet_xml_size}
+    shared_string_limit = {"max_shared_strings_size": options.max_shared_strings_size}
 
     # Complete the source-side inventory before opening a destination transaction.
     parts = read_xlsx_package_parts(
@@ -186,9 +193,15 @@ def write_xlsx_inventory(
     sheets = read_xlsx_sheets(parser_source, **common)
     # Keep the large worksheet and XML catalogs lazy. Each record is emitted
     # to the destination as its underlying XML element closes.
-    cells = iter_xlsx_cells(parser_source, manifest.sheets, **common, **worksheet_limit)
+    cells = iter_xlsx_cells(
+        parser_source, manifest.sheets, **common, **worksheet_limit, **shared_string_limit
+    )
+    # The first cell is prefetched immediately before sink.begin(), after all
+    # other eager source-side reads have succeeded.
+    no_first_cell = object()
+    first_cell = no_first_cell
     structures = iter_xlsx_structures(
-        parser_source, **common, **worksheet_limit,
+        parser_source, **common, **worksheet_limit, **shared_string_limit,
         max_total_elements=options.max_structure_elements,
     )
     relationships = read_xlsx_relationships(parser_source, **common)
@@ -219,6 +232,14 @@ def write_xlsx_inventory(
         item.is_external, item.resolved_target, item.read_status, item.read_error,
     ) for index, item in enumerate(relationships, 1))
     def _cell_records():
+        if first_cell is not no_first_cell:
+            item = first_cell
+            yield CellRecord(
+                stable_source_id, item.sheet_index, item.sheet_name, item.sheet_part,
+                item.cell_ref, item.row, item.column, item.cell_type, item.style_id,
+                item.formula, dict(item.formula_attributes), item.has_formula,
+                item.value_raw, item.value_text, item.shared_string_index, item.has_inline_string,
+            )
         for item in cells:
             yield CellRecord(
                 stable_source_id, item.sheet_index, item.sheet_name, item.sheet_part,
@@ -364,6 +385,10 @@ def write_xlsx_inventory(
     # Stream records in dependency order. Cell and structure generators are
     # consumed exactly once, so peak memory is no longer proportional to the
     # number of populated cells or XML elements.
+    # Validate and initialize Shared Strings before opening the destination
+    # transaction, but do so only after all other source-side reads have passed.
+    first_cell = next(cells, no_first_cell)
+
     sink_started = True
     records_written = 0
     cell_count = 0
@@ -401,6 +426,11 @@ def write_xlsx_inventory(
         if sink_started:
             try:
                 sink.rollback()
+            except Exception:
+                pass
+        for iterator in (cells, structures):
+            try:
+                iterator.close()
             except Exception:
                 pass
         raise
