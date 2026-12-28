@@ -311,3 +311,55 @@ def test_inventory_rejects_shared_strings_over_limit_before_opening_sink(tmp_pat
     assert sink.records == []
     assert not sink.committed
     assert not sink.rolled_back
+
+
+def test_inventory_closes_disk_backed_shared_strings_when_sink_begin_fails(tmp_path, monkeypatch):
+    from pathlib import Path
+    import xlsxopc.package_catalog as package_catalog
+
+    path = tmp_path / "shared-strings-sink-failure.xlsx"
+    _workbook_with_shared_strings(path)
+    monkeypatch.setattr(package_catalog, "_SHARED_STRINGS_MEMORY_THRESHOLD", 64)
+
+    real_temporary_directory = package_catalog.tempfile.TemporaryDirectory
+    created = []
+
+    def tracking_temporary_directory(*args, **kwargs):
+        directory = real_temporary_directory(*args, **kwargs)
+        created.append(directory)
+        return directory
+
+    monkeypatch.setattr(
+        package_catalog.tempfile, "TemporaryDirectory", tracking_temporary_directory
+    )
+
+    class FailingSink:
+        def __init__(self):
+            self.rolled_back = False
+
+        def begin(self, source):
+            raise RuntimeError("destination unavailable")
+
+        def write(self, record):
+            raise AssertionError("writes must not occur")
+
+        def commit(self):
+            raise AssertionError("commit must not occur")
+
+        def rollback(self):
+            self.rolled_back = True
+
+    sink = FailingSink()
+    with pytest.raises(RuntimeError, match="destination unavailable"):
+        write_xlsx_inventory(
+            path,
+            sink,
+            options=InventoryOptions(
+                max_shared_strings_size=8_192,
+                include_package_part_blobs=False,
+            ),
+        )
+
+    assert sink.rolled_back
+    assert created
+    assert not Path(created[0].name).exists()
