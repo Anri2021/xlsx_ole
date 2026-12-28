@@ -14,7 +14,6 @@ import zipfile
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from urllib.parse import unquote
-from pathlib import Path
 from typing import Any, Iterator
 
 
@@ -53,29 +52,6 @@ class XlsxCellRecord:
     value_text: str | None = None
     shared_string_index: int | None = None
     has_inline_string: bool = False
-
-
-def _read_source(source: Any) -> bytes:
-    if isinstance(source, (bytes, bytearray, memoryview)):
-        return bytes(source)
-    if isinstance(source, (str, Path)):
-        return Path(source).read_bytes()
-    if hasattr(source, "read"):
-        position = None
-        try:
-            position = source.tell()
-        except (AttributeError, OSError):
-            pass
-        data = source.read()
-        if position is not None:
-            try:
-                source.seek(position)
-            except (AttributeError, OSError):
-                pass
-        if not isinstance(data, (bytes, bytearray, memoryview)):
-            raise TypeError("file-like source must return bytes")
-        return bytes(data)
-    raise TypeError("source must be bytes-like, a path, or a binary file object")
 
 
 def _zip_source(source):

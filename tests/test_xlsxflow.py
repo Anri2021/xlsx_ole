@@ -1175,7 +1175,7 @@ def test_file_backed_source_snapshot_parses_from_disk_and_is_cleaned_up(tmp_path
     def reject_whole_source_read(source):
         raise AssertionError("file-backed OPC readers must not materialize the whole XLSX")
 
-    monkeypatch.setattr(package_catalog, "_read_source", reject_whole_source_read)
+    monkeypatch.setattr(package_catalog, "_read_source", reject_whole_source_read, raising=False)
 
     source_bytes, opaque_payload = _minimal_xlsx()
     source_file = tmp_path / "input.xlsx"
