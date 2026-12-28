@@ -202,3 +202,40 @@ def test_cell_catalog_rejects_boolean_xml_limit_even_with_supplied_sheets(tmp_pa
     _workbook(path)
     with pytest.raises(ValueError, match="max_xml_size must be a positive integer"):
         read_xlsx_cells(path, sheets=(), max_xml_size=True)
+
+
+def test_iter_xlsx_cells_matches_compatibility_reader_and_yields_incrementally(tmp_path):
+    from xlsxopc import iter_xlsx_cells
+
+    path = tmp_path / "streamed-cells.xlsx"
+    _workbook(path)
+
+    iterator = iter_xlsx_cells(path)
+    assert iter(iterator) is iterator
+    first = next(iterator)
+    assert first.cell_ref == "A1"
+    assert first.value_raw == "12"
+
+    streamed = [first, *iterator]
+    collected = read_xlsx_cells(path)
+    assert streamed == list(collected)
+    assert [item.cell_ref for item in streamed] == ["A1", "B1", "C1", "D1"]
+
+
+def test_iter_xlsx_cells_handles_multiple_rows_and_inline_strings(tmp_path):
+    from xlsxopc import iter_xlsx_cells
+
+    path = tmp_path / "many-rows.xlsx"
+    workbook = openpyxl.Workbook()
+    sheet = workbook.active
+    sheet.title = "Many"
+    for row in range(1, 2001):
+        sheet.cell(row=row, column=1, value=row)
+        sheet.cell(row=row, column=2, value=f"row-{row}")
+    workbook.save(path)
+
+    iterator = iter_xlsx_cells(path)
+    first = next(iterator)
+    assert first.cell_ref == "A1"
+    remainder = sum(1 for _ in iterator)
+    assert remainder == 3999

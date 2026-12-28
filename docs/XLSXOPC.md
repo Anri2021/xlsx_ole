@@ -45,3 +45,10 @@ configurable; skipped/error states are explicit.
 
 For a database-independent transfer contract and sink protocol see
 [DATABASE_CONTRACT.md](DATABASE_CONTRACT.md).
+
+
+## קריאה מדורגת של תאים
+
+`iter_xlsx_cells(source, sheets=None, ...)` הוא iterator שמנתח את worksheet XML דרך `ZipFile.open()` ו־`ElementTree.iterparse()`. תאי XML ושורות שכבר עובדו מנוקים מהעץ, ולכן אין צורך לטעון את כל XML של כל גיליון לעץ ElementTree או לשמור את כל רשומות התאים בזיכרון. טבלת shared strings נשארת lookup table בגודל מוגבל על ידי `max_xml_size`.
+
+`read_xlsx_cells()` נשארת פונקציית נוחות תואמת שמחזירה tuple ממוין. לקבצים גדולים יש להעדיף את iterator ולבנות batches ביעד.

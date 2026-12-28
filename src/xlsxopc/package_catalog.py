@@ -15,7 +15,7 @@ import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from urllib.parse import unquote
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 
 class XlsxCatalogError(ValueError):
@@ -356,19 +356,20 @@ def _cell_coordinates(reference: str) -> tuple[int, int]:
     return row, column
 
 
-def read_xlsx_cells(
+def iter_xlsx_cells(
     source,
     sheets=None,
     *,
     max_entries: int = 100_000,
     max_total_uncompressed: int = 512 * 1024 * 1024,
     max_xml_size: int = 16 * 1024 * 1024,
-) -> tuple[XlsxCellRecord, ...]:
-    """Catalog all physically serialized worksheet cells and formula metadata.
+) -> Iterator[XlsxCellRecord]:
+    """Yield physical worksheet cells without materializing worksheet XML or all rows.
 
-    Raw <v>/<f> text and formula attributes are kept independently. Shared and
-    inline strings are additionally resolved for convenient querying; the
-    original worksheet XML remains available from read_xlsx_package_parts().
+    Each worksheet part is parsed incrementally with ElementTree iterparse.
+    Completed cell/row elements are cleared as soon as their values have been
+    copied into immutable records. Shared strings remain a bounded lookup
+    table subject to max_xml_size. The original ZIP is not modified.
     """
     from .manifest import read_xlsx_manifest
 
@@ -392,7 +393,6 @@ def read_xlsx_cells(
         strings = _shared_strings(
             package, names, shared_strings_part, max_xml_size=max_xml_size
         )
-        records = []
         for sheet in sheets:
             info = info_by_name.get(sheet.part_name)
             if info is None:
@@ -401,73 +401,121 @@ def read_xlsx_cells(
                 raise XlsxCatalogError(
                     f"worksheet XML exceeds max_xml_size: {sheet.part_name}"
                 )
+            sheet_data = None
             try:
-                root = ET.fromstring(package.read(info))
-            except (ET.ParseError, KeyError, OSError, RuntimeError) as exc:
+                with package.open(info, "r") as member:
+                    for event, node in ET.iterparse(member, events=("start", "end")):
+                        tag = node.tag.rsplit("}", 1)[-1]
+                        if event == "start":
+                            if tag == "sheetData":
+                                sheet_data = node
+                            continue
+
+                        if tag == "c":
+                            reference = node.get("r")
+                            if not reference:
+                                node.clear()
+                                continue
+                            if reference:
+                                row, column = _cell_coordinates(reference)
+                                formula_node = next(
+                                    (child for child in node
+                                     if child.tag.rsplit("}", 1)[-1] == "f"),
+                                    None,
+                                )
+                                value_node = next(
+                                    (child for child in node
+                                     if child.tag.rsplit("}", 1)[-1] == "v"),
+                                    None,
+                                )
+                                inline_node = next(
+                                    (child for child in node
+                                     if child.tag.rsplit("}", 1)[-1] == "is"),
+                                    None,
+                                )
+                                cell_type = node.get("t")
+                                style_raw = node.get("s")
+                                try:
+                                    style_id = int(style_raw) if style_raw is not None else None
+                                except ValueError:
+                                    style_id = None
+                                value_raw = value_node.text if value_node is not None else None
+                                value_text = None
+                                shared_index = None
+                                if cell_type == "s" and value_raw is not None:
+                                    try:
+                                        shared_index = int(value_raw)
+                                        if 0 <= shared_index < len(strings):
+                                            value_text = strings[shared_index]
+                                    except ValueError:
+                                        pass
+                                elif inline_node is not None:
+                                    value_text = "".join(
+                                        child.text or "" for child in inline_node.iter()
+                                        if child.tag.rsplit("}", 1)[-1] == "t"
+                                    )
+                                elif cell_type in ("str", "e", "b"):
+                                    value_text = value_raw
+
+                                record = XlsxCellRecord(
+                                    sheet_index=sheet.index,
+                                    sheet_name=sheet.name,
+                                    sheet_part=sheet.part_name,
+                                    cell_ref=reference,
+                                    row=row,
+                                    column=column,
+                                    cell_type=cell_type,
+                                    style_id=style_id,
+                                    formula=formula_node.text if formula_node is not None else None,
+                                    formula_attributes=(
+                                        dict(formula_node.attrib) if formula_node is not None else {}
+                                    ),
+                                    has_formula=formula_node is not None,
+                                    value_raw=value_raw,
+                                    value_text=value_text,
+                                    shared_string_index=shared_index,
+                                    has_inline_string=inline_node is not None,
+                                )
+                                node.clear()
+                                yield record
+                                continue
+
+                        if tag == "row":
+                            node.clear()
+                            # Remove references to all processed rows from the
+                            # worksheet's sheetData parent to keep memory bounded
+                            # by the current row rather than the complete sheet.
+                            if sheet_data is not None:
+                                sheet_data.clear()
+                        elif tag == "sheetData":
+                            node.clear()
+            except XlsxCatalogError:
+                raise
+            except (ET.ParseError, KeyError, OSError, RuntimeError, zipfile.BadZipFile) as exc:
                 raise XlsxCatalogError(f"invalid worksheet XML: {sheet.part_name}") from exc
 
-            for cell in root.iter():
-                if cell.tag.rsplit("}", 1)[-1] != "c":
-                    continue
-                reference = cell.get("r")
-                if not reference:
-                    continue
-                row, column = _cell_coordinates(reference)
-                formula_node = next(
-                    (node for node in cell if node.tag.rsplit("}", 1)[-1] == "f"),
-                    None,
-                )
-                value_node = next(
-                    (node for node in cell if node.tag.rsplit("}", 1)[-1] == "v"),
-                    None,
-                )
-                inline_node = next(
-                    (node for node in cell if node.tag.rsplit("}", 1)[-1] == "is"),
-                    None,
-                )
-                cell_type = cell.get("t")
-                style_raw = cell.get("s")
-                try:
-                    style_id = int(style_raw) if style_raw is not None else None
-                except ValueError:
-                    style_id = None
-                value_raw = value_node.text if value_node is not None else None
-                value_text = None
-                shared_index = None
-                if cell_type == "s" and value_raw is not None:
-                    try:
-                        shared_index = int(value_raw)
-                        if 0 <= shared_index < len(strings):
-                            value_text = strings[shared_index]
-                    except ValueError:
-                        pass
-                elif inline_node is not None:
-                    value_text = "".join(
-                        node.text or "" for node in inline_node.iter()
-                        if node.tag.rsplit("}", 1)[-1] == "t"
-                    )
-                elif cell_type in ("str", "e", "b"):
-                    value_text = value_raw
 
-                records.append(XlsxCellRecord(
-                    sheet_index=sheet.index,
-                    sheet_name=sheet.name,
-                    sheet_part=sheet.part_name,
-                    cell_ref=reference,
-                    row=row,
-                    column=column,
-                    cell_type=cell_type,
-                    style_id=style_id,
-                    formula=formula_node.text if formula_node is not None else None,
-                    formula_attributes=dict(formula_node.attrib) if formula_node is not None else {},
-                    has_formula=formula_node is not None,
-                    value_raw=value_raw,
-                    value_text=value_text,
-                    shared_string_index=shared_index,
-                    has_inline_string=inline_node is not None,
-                ))
-        records.sort(key=lambda item: (item.sheet_index, item.row, item.column))
-        return tuple(records)
+def read_xlsx_cells(
+    source,
+    sheets=None,
+    *,
+    max_entries: int = 100_000,
+    max_total_uncompressed: int = 512 * 1024 * 1024,
+    max_xml_size: int = 16 * 1024 * 1024,
+) -> tuple[XlsxCellRecord, ...]:
+    """Return a sorted tuple of physically serialized worksheet cell records.
+
+    Use iter_xlsx_cells() when the caller can consume records incrementally and
+    wants to avoid retaining the entire cell catalog in memory.
+    """
+    records = tuple(iter_xlsx_cells(
+        source,
+        sheets,
+        max_entries=max_entries,
+        max_total_uncompressed=max_total_uncompressed,
+        max_xml_size=max_xml_size,
+    ))
+    return tuple(sorted(records, key=lambda item: (item.sheet_index, item.row, item.column)))
 
 
 
