@@ -1303,3 +1303,74 @@ def test_sqlite_database_sink_maps_graph_entities_and_enforces_edge_cardinality(
             sink.write_batch("follows", duplicate_target_edges)
         sink.rollback()
         assert connection.execute("SELECT COUNT(*) FROM follows").fetchone()[0] == 1
+
+
+def test_sqlite_arrow_sink_rejects_existing_table_with_wrong_primary_key():
+    import sqlite3
+    import pytest
+
+    from xlsxcontract import SourceRecord
+    from xlsxflow import TargetContract
+    from examples.sqlite_arrow_sink import SQLiteArrowSink
+
+    target = TargetContract.from_dict({
+        "contract_version": "1",
+        "relations": [{
+            "name": "items",
+            "columns": [
+                {"name": "id", "type": "int64", "nullable": False},
+                {"name": "name", "type": "utf8", "nullable": False},
+            ],
+            "primary_key": ["id"],
+        }],
+    })
+    source = SourceRecord("pk-check", "source.xlsx", 1, "0" * 64, b"x")
+    with sqlite3.connect(":memory:") as connection:
+        connection.execute(
+            "CREATE TABLE items (id INTEGER NOT NULL, name TEXT NOT NULL)"
+        )
+        sink = SQLiteArrowSink(connection)
+        with pytest.raises(ValueError, match="primary key"):
+            sink.begin(source, target)
+        assert not connection.in_transaction
+
+
+def test_sqlite_database_sink_rejects_stale_unique_index_with_wrong_columns():
+    import sqlite3
+    import pytest
+
+    from xlsxcontract import SourceRecord
+    from xlsxflow import DatabaseContract
+    from examples.sqlite_arrow_sink import SQLiteDatabaseSink
+
+    contract = DatabaseContract.from_dict({
+        "contract_version": "1",
+        "model_kind": "graph",
+        "entities": [{
+            "name": "Person",
+            "fields": [{"name": "id", "type": "int64", "nullable": False}],
+            "primary_key": ["id"],
+        }],
+        "relationships": [{
+            "name": "follows",
+            "source_entity": "Person",
+            "target_entity": "Person",
+            "source_key": ["id"],
+            "target_key": ["id"],
+            "cardinality": "one_to_many",
+        }],
+    })
+    source = SourceRecord("index-check", "source.xlsx", 1, "0" * 64, b"x")
+    with sqlite3.connect(":memory:") as connection:
+        connection.execute("CREATE TABLE Person (id INTEGER NOT NULL PRIMARY KEY)")
+        connection.execute(
+            "CREATE TABLE follows (source_id INTEGER NOT NULL, target_id INTEGER NOT NULL)"
+        )
+        connection.execute(
+            "CREATE UNIQUE INDEX _xlsxflow_uq_follows_target_cardinality "
+            "ON follows (source_id)"
+        )
+        sink = SQLiteDatabaseSink(connection)
+        with pytest.raises(ValueError, match="index.*columns"):
+            sink.begin(source, contract)
+        assert not connection.in_transaction

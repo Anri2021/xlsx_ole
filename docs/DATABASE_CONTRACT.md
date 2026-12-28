@@ -86,3 +86,6 @@ For a graph relationship:
 - many_to_many: no endpoint uniqueness is imposed.
 
 The adapter is a reference implementation of the generic sink contract; other database adapters can use the same logical DatabaseContract and choose native collections, nodes/edges or key/value operations instead of relational tables.
+
+
+The SQLite reference adapter also verifies that pre-existing tables have the exact declared primary-key order and that previously created unique indexes still belong to the expected table, cover the expected columns, and are full (non-partial) unique indexes. It rejects stale or conflicting schema objects rather than silently treating an old index as satisfying a changed contract.
