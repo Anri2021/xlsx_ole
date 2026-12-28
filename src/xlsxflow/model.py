@@ -153,7 +153,7 @@ class Projection:
     source_column: str | None = None
     literal: Any = None
     has_literal: bool = False
-    cast_to: str | None = None
+    cast_to: str | DataTypeSpec | None = None
     default_value: Any = None
     has_default: bool = False
 
@@ -215,9 +215,14 @@ class MappingPlan:
                         f"{target}.{target_column} must specify exactly one of "
                         "source_column or literal"
                     )
-                cast_to = item.get("cast_to")
-                if cast_to is not None and cast_to not in LOGICAL_TYPES:
-                    raise ValueError(f"unsupported cast_to type: {cast_to!r}")
+                cast_to_raw = item.get("cast_to")
+                cast_to = None
+                if cast_to_raw is not None:
+                    cast_to = parse_logical_type(
+                        cast_to_raw, f"{target}.{target_column}.cast_to"
+                    )
+                    if isinstance(cast_to, DataTypeSpec) and cast_to.kind != "decimal":
+                        raise ValueError("cast_to supports scalar and decimal types only")
                 has_default = "default_value" in item
                 projections.append(Projection(
                     target_column=target_column,

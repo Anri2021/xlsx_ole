@@ -4,7 +4,7 @@ from __future__ import annotations
 from typing import Any, Mapping
 
 from .engine import DataFusionEngine
-from .model import ConversionResult, MappingPlan, TargetContract
+from .model import ConversionResult, DataTypeSpec, MappingPlan, TargetContract
 
 
 _SQL_TYPES = {
@@ -25,6 +25,14 @@ _SQL_TYPES = {
     "timestamp": "TIMESTAMP",
     "json": "VARCHAR",
 }
+
+
+def _sql_cast_type(logical_type: str | DataTypeSpec) -> str:
+    if isinstance(logical_type, DataTypeSpec):
+        if logical_type.kind == "decimal":
+            return f"DECIMAL({logical_type.precision}, {logical_type.scale})"
+        raise ValueError(f"DataFusion cast_to does not support structured type {logical_type.kind!r}")
+    return _SQL_TYPES[logical_type]
 
 
 def _quote_identifier(value: str) -> str:
@@ -91,7 +99,7 @@ def compile_mapping_queries(
                         f"cast_to for {item.target_column!r} must match its target contract type "
                         f"({target_columns[item.target_column].logical_type!r})"
                     )
-                sql_type = _SQL_TYPES[item.cast_to]
+                sql_type = _sql_cast_type(item.cast_to)
                 cast = "TRY_CAST" if mapping.lossy_conversion_policy == "null" else "CAST"
                 expression = f"{cast}({expression} AS {sql_type})"
             if item.has_default:

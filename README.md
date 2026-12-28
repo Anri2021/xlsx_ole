@@ -180,3 +180,18 @@ python benchmarks/benchmark_large_xlsx.py --rows 1000000 --storage parquet --sou
 ```
 
 הכלי יוצר גיליון סינתטי בכתיבה זורמת, מריץ את קורא ה־XLSX/OPC ומדווח זמן, גודל מקור, מספר תאים ו־peak RSS. אפשר להשוות מול `--storage memory --source-storage memory`. יש להריץ כל מצב בתהליך נפרד כדי להשוות peak RSS בצורה הוגנת. המדידה מתייחסת לשלב ingestion ו־Arrow/Parquet staging, ולא לביצועי יעד מסד נתונים.
+
+
+### המרת ערכים מספריים ל־Decimal
+
+מיפוי יכול להצהיר על cast ל־decimal, כולל דיוק ומספר ספרות עשרוניות:
+
+```json
+{
+  "target_column": "amount",
+  "source_column": "value_text",
+  "cast_to": {"kind": "decimal", "precision": 18, "scale": 4}
+}
+```
+
+המיפוי נוצר כ־`CAST(... AS DECIMAL(18, 4))` או כ־`TRY_CAST` כאשר מדיניות ההמרה היא `null`. התוצאה מאומתת מול סכמת Arrow של היעד.

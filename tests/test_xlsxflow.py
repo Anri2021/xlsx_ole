@@ -1619,3 +1619,145 @@ def test_large_xlsx_benchmark_generator_creates_readable_standard_package(tmp_pa
         assert catalog.report.complete
         assert catalog.report.cell_count == 10
         assert catalog.tables["cells"].row_count == 10
+
+
+def test_mapping_plan_accepts_decimal_cast_and_rejects_nested_casts():
+    from xlsxflow import MappingPlan
+
+    valid = MappingPlan.from_dict({
+        "mapping_version": "1",
+        "relations": [{
+            "source_relation": "cells",
+            "target_relation": "amounts",
+            "projections": [{
+                "target_column": "amount",
+                "source_column": "value_text",
+                "cast_to": {"kind": "decimal", "precision": 12, "scale": 3},
+            }],
+        }],
+    })
+    assert valid.relations[0].projections[0].cast_to.kind == "decimal"
+
+    with pytest.raises(ValueError, match="cast_to supports scalar and decimal"):
+        MappingPlan.from_dict({
+            "mapping_version": "1",
+            "relations": [{
+                "source_relation": "cells",
+                "target_relation": "amounts",
+                "projections": [{
+                    "target_column": "amount",
+                    "source_column": "value_text",
+                    "cast_to": {"kind": "list", "element_type": "utf8"},
+                }],
+            }],
+        })
+
+
+def test_datafusion_decimal_cast_streams_decimal128_batches():
+    pytest.importorskip("datafusion")
+    import pyarrow as pa
+    from decimal import Decimal
+
+    from xlsxcontract import InventoryReport, SourceRecord
+    from xlsxflow import (
+        ArrowCatalog,
+        DataFusionEngine,
+        MappingPlan,
+        TargetContract,
+        write_datafusion_results,
+    )
+
+    source = SourceRecord(
+        source_id="decimal-source",
+        file_name="amounts.xlsx",
+        byte_size=1,
+        sha256="0" * 64,
+        raw_blob=b"x",
+    )
+    report = InventoryReport(
+        source_id="decimal-source", file_name="amounts.xlsx", source_size_bytes=1,
+        source_sha256="0" * 64, package_part_count=0, sheet_count=0,
+        relationship_count=0, cell_count=2, structure_count=0,
+        embedded_object_count=0, control_count=0, cfb_container_count=0,
+        records_written=0, diagnostic_count=0, complete=True, incomplete_reasons=(),
+    )
+    catalog = ArrowCatalog(
+        source=source,
+        tables={"cells": pa.table({
+            "value_text": ["17.25", "23.00"],
+        })},
+        report=report,
+    )
+    target = TargetContract.from_dict({
+        "contract_version": "1",
+        "relations": [{
+            "name": "amounts",
+            "columns": [{
+                "name": "amount",
+                "type": {"kind": "decimal", "precision": 10, "scale": 2},
+                "nullable": False,
+            }],
+        }],
+    })
+    mapping = MappingPlan.from_dict({
+        "mapping_version": "1",
+        "relations": [{
+            "source_relation": "cells",
+            "target_relation": "amounts",
+            "projections": [{
+                "target_column": "amount",
+                "source_column": "value_text",
+                "cast_to": {"kind": "decimal", "precision": 10, "scale": 2},
+            }],
+        }],
+    })
+
+    class Sink:
+        def __init__(self):
+            self.rows = []
+            self.committed = False
+            self.rolled_back = False
+
+        def begin(self, received_source, received_target):
+            assert received_source.source_id == "decimal-source"
+
+        def write_batch(self, relation, batch):
+            self.rows.extend(batch.to_pylist())
+
+        def commit(self):
+            self.committed = True
+
+        def rollback(self):
+            self.rolled_back = True
+
+    sink = Sink()
+    result = write_datafusion_results(
+        catalog, target, mapping, sink, engine=DataFusionEngine()
+    )
+    assert sink.committed and not sink.rolled_back
+    assert result.row_counts["amounts"] == 2
+    assert sink.rows == [
+        {"amount": Decimal("17.25")},
+        {"amount": Decimal("23.00")},
+    ]
+
+
+def test_cue_mapping_schema_accepts_decimal_cast():
+    if shutil.which("cue") is None:
+        pytest.skip("CUE CLI is not installed")
+    from xlsxflow import validate_with_cue
+
+    mapping = {
+        "mapping_version": "1",
+        "lossy_conversion_policy": "reject",
+        "relations": [{
+            "source_relation": "cells",
+            "target_relation": "amounts",
+            "projections": [{
+                "target_column": "amount",
+                "source_column": "value_text",
+                "cast_to": {"kind": "decimal", "precision": 12, "scale": 3},
+            }],
+        }],
+    }
+    validate_with_cue(mapping, "mapping", "#MappingPlan")

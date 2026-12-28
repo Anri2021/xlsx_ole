@@ -4,11 +4,19 @@ package xlsxflow
     "uint8" | "uint16" | "uint32" | "uint64" |
     "float32" | "float64" | "utf8" | "binary" | "date32" | "timestamp" | "json"
 
+#DecimalType: {
+    kind: "decimal"
+    precision: int & >=1 & <=38
+    scale: int & >=0 & <=precision
+}
+
+#CastType: #LogicalType | #DecimalType
+
 #Projection: {
     target_column: string & =~"^[A-Za-z_][A-Za-z0-9_]*$"
     source_column?: string & =~"^[A-Za-z_][A-Za-z0-9_]*$"
     literal?: string | number | bool | null
-    cast_to?: #LogicalType
+    cast_to?: #CastType
     default_value?: string | number | bool | null
 }
 
