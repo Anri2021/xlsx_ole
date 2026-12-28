@@ -21,6 +21,8 @@ class DataTypeSpec:
     key_type: str | None = None
     value_type: str | "DataTypeSpec" | None = None
     fields: tuple["ColumnContract", ...] = ()
+    element_nullable: bool = True
+    value_nullable: bool = True
 
 
 @dataclass(frozen=True)
@@ -82,9 +84,15 @@ class TargetContract:
                 if not isinstance(nullable, bool):
                     raise TypeError(f"nullable must be boolean for {name}.{column_name}")
                 columns.append(ColumnContract(column_name, logical_type, nullable))
-            primary_key = raw_relation.get("primary_key", [])
-            if not isinstance(primary_key, list):
+            raw_primary_key = raw_relation.get("primary_key", [])
+            if not isinstance(raw_primary_key, list):
                 raise TypeError(f"primary_key must be a list for relation {name}")
+            primary_key = tuple(
+                _identifier(key, f"primary key column in relation {name}")
+                for key in raw_primary_key
+            )
+            if len(set(primary_key)) != len(primary_key):
+                raise ValueError(f"duplicate primary_key column in relation {name}")
             if any(key not in column_names for key in primary_key):
                 raise ValueError(f"primary_key contains an unknown column in relation {name}")
             nullable_by_name = {column.name: column.nullable for column in columns}
@@ -99,7 +107,7 @@ class TargetContract:
                 raise ValueError(
                     f"primary_key columns must be non-nullable in relation {name}: {nullable_keys}"
                 )
-            relations.append(RelationContract(name, tuple(columns), tuple(primary_key)))
+            relations.append(RelationContract(name, tuple(columns), primary_key))
         return cls(str(version), tuple(relations))
 
     def relation(self, name: str) -> RelationContract:
@@ -297,9 +305,18 @@ def parse_logical_type(value: Any, label: str = "field") -> str | DataTypeSpec:
             raise ValueError(f"decimal precision/scale is invalid for {label}")
         return DataTypeSpec("decimal", precision=precision, scale=scale)
     if kind == "list":
-        if set(value) != {"kind", "element_type"}:
-            raise ValueError(f"list type for {label} requires kind and element_type")
-        return DataTypeSpec("list", element_type=parse_logical_type(value["element_type"], f"{label}[]"))
+        if not {"kind", "element_type"}.issubset(value) or not set(value).issubset(
+            {"kind", "element_type", "element_nullable"}
+        ):
+            raise ValueError(f"list type for {label} requires kind and element_type, with optional element_nullable")
+        element_nullable = value.get("element_nullable", True)
+        if not isinstance(element_nullable, bool):
+            raise TypeError(f"element_nullable must be boolean for {label}")
+        return DataTypeSpec(
+            "list",
+            element_type=parse_logical_type(value["element_type"], f"{label}[]"),
+            element_nullable=element_nullable,
+        )
     if kind == "struct":
         if set(value) != {"kind", "fields"}:
             raise ValueError(f"struct type for {label} requires kind and fields")
@@ -323,14 +340,21 @@ def parse_logical_type(value: Any, label: str = "field") -> str | DataTypeSpec:
             ))
         return DataTypeSpec("struct", fields=tuple(fields))
     if kind == "map":
-        if set(value) != {"kind", "key_type", "value_type"}:
-            raise ValueError(f"map type for {label} requires kind, key_type and value_type")
+        if not {"kind", "key_type", "value_type"}.issubset(value) or not set(value).issubset(
+            {"kind", "key_type", "value_type", "value_nullable"}
+        ):
+            raise ValueError(f"map type for {label} requires kind, key_type and value_type, with optional value_nullable")
         key_type = value.get("key_type")
         if not isinstance(key_type, str) or key_type not in LOGICAL_TYPES or key_type == "json":
             raise ValueError(f"map key type for {label} must be a supported non-JSON scalar type")
+        value_nullable = value.get("value_nullable", True)
+        if not isinstance(value_nullable, bool):
+            raise TypeError(f"value_nullable must be boolean for {label}")
         return DataTypeSpec(
-            "map", key_type=key_type,
-            value_type=parse_logical_type(value["value_type"], f"{label}{{value}}")
+            "map",
+            key_type=key_type,
+            value_type=parse_logical_type(value["value_type"], f"{label}{{value}}"),
+            value_nullable=value_nullable,
         )
     raise ValueError(f"unsupported structured logical type kind {kind!r} for {label}")
 
@@ -342,7 +366,11 @@ def logical_type_to_value(value: str | DataTypeSpec) -> str | dict[str, Any]:
     if value.kind == "decimal":
         return {"kind": "decimal", "precision": value.precision, "scale": value.scale}
     if value.kind == "list":
-        return {"kind": "list", "element_type": logical_type_to_value(value.element_type)}
+        return {
+            "kind": "list",
+            "element_type": logical_type_to_value(value.element_type),
+            "element_nullable": value.element_nullable,
+        }
     if value.kind == "struct":
         return {
             "kind": "struct",
@@ -353,8 +381,10 @@ def logical_type_to_value(value: str | DataTypeSpec) -> str | dict[str, Any]:
         }
     if value.kind == "map":
         return {
-            "kind": "map", "key_type": value.key_type,
+            "kind": "map",
+            "key_type": value.key_type,
             "value_type": logical_type_to_value(value.value_type),
+            "value_nullable": value.value_nullable,
         }
     raise ValueError(f"unsupported structured logical type kind {value.kind!r}")
 
@@ -372,10 +402,22 @@ def _validate_nested_nullability(array: Any, logical_type: DataTypeSpec, label: 
                 raise ValueError(f"non-nullable nested field {label}.{field.name} contains nulls")
             if isinstance(field.logical_type, DataTypeSpec):
                 _validate_nested_nullability(child, field.logical_type, f"{label}.{field.name}")
-    elif logical_type.kind == "list" and isinstance(logical_type.element_type, DataTypeSpec):
-        _validate_nested_nullability(array.values, logical_type.element_type, f"{label}[]")
-    elif logical_type.kind == "map" and isinstance(logical_type.value_type, DataTypeSpec):
-        _validate_nested_nullability(array.items, logical_type.value_type, f"{label}{{value}}")
+    elif logical_type.kind == "list":
+        values = array.flatten()
+        if not logical_type.element_nullable and values.null_count:
+            raise ValueError(f"non-nullable list element {label}[] contains nulls")
+        if isinstance(logical_type.element_type, DataTypeSpec):
+            _validate_nested_nullability(values, logical_type.element_type, f"{label}[]")
+    elif logical_type.kind == "map":
+        entries = array.flatten()
+        keys = entries.field(0)
+        values = entries.field(1)
+        if keys.null_count:
+            raise ValueError(f"map key {label}{{key}} contains nulls")
+        if not logical_type.value_nullable and values.null_count:
+            raise ValueError(f"non-nullable map value {label}{{value}} contains nulls")
+        if isinstance(logical_type.value_type, DataTypeSpec):
+            _validate_nested_nullability(values, logical_type.value_type, f"{label}{{value}}")
 
 
 def _arrow_type_matches(pa: Any, logical_type: str | DataTypeSpec, data_type: Any) -> bool:
@@ -391,7 +433,11 @@ def _arrow_type_matches(pa: Any, logical_type: str | DataTypeSpec, data_type: An
                 pa.types.is_list(data_type) or pa.types.is_large_list(data_type)
                 or pa.types.is_fixed_size_list(data_type)
             )
-            return is_list and _arrow_type_matches(pa, logical_type.element_type, data_type.value_type)
+            return (
+                is_list
+                and data_type.value_field.nullable == logical_type.element_nullable
+                and _arrow_type_matches(pa, logical_type.element_type, data_type.value_type)
+            )
         if logical_type.kind == "struct":
             if not pa.types.is_struct(data_type) or len(data_type) != len(logical_type.fields):
                 return False
@@ -404,6 +450,8 @@ def _arrow_type_matches(pa: Any, logical_type: str | DataTypeSpec, data_type: An
         if logical_type.kind == "map":
             return (
                 pa.types.is_map(data_type)
+                and not data_type.key_field.nullable
+                and data_type.item_field.nullable == logical_type.value_nullable
                 and _arrow_type_matches(pa, logical_type.key_type, data_type.key_type)
                 and _arrow_type_matches(pa, logical_type.value_type, data_type.item_type)
             )

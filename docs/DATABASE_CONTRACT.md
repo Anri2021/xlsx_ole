@@ -111,3 +111,10 @@ In addition to candidate-key uniqueness and relationship cardinality, `SQLiteDat
 - Changing a referenced candidate-key value is rejected while edges still use the old value.
 
 The adapter uses restrictive semantics (no implicit cascade, nullification or orphan creation). These checks are enforced by SQLite even when callers execute SQL directly on the same connection, not only when they write through the Arrow sink. Other destination adapters should implement equivalent referential semantics using their native constraint mechanisms.
+
+
+אפשר להגדיר nullability גם לאיברי מבנים מקוננים:
+- `{"kind":"list","element_type":"int64","element_nullable":false}`
+- `{"kind":"map","key_type":"utf8","value_type":"int64","value_nullable":false}`
+
+ברירת המחדל היא true. סכמת CUE, מודל Python ואימות Arrow שומרים על אותה סמנטיקה. null בתוך container תקין שאינו null נדחה כאשר האיברים הוגדרו כ־non-nullable; תוכן child שמאוחסן מאחורי parent list/map שהוא null אינו נחשב לערך גלוי.
