@@ -125,7 +125,7 @@ ArrowSink הוא הממשק היחיד שהמנוע דורש מהיעד: begin, 
 
 xlsxopc.iter_xlsx_cells() ו־xlsxopc.iter_xlsx_structures() קוראים worksheet/XML בהדרגה ומנקים nodes שכבר עובדו. write_xlsx_inventory() מזרים את הרשומות האלה ישירות ל־CatalogSink, בלי לבנות tuple של כל התאים או המבנים. במצב storage="parquet", הרשומות נכתבות לקובצי Parquet במנות, ו־DataFusion קורא אותן מהדיסק.
 
-שימור המקור byte-for-byte נעשה באחת משתי דרכים: ב־source_storage="memory" המקור נמצא פעם אחת ב־SourceRecord.raw_blob; ב־source_storage="file" המקור נשמר בקובץ snapshot זמני, וקוראי ZIP/XML עובדים ישירות ממנו בלי להחזיק עותק מלא של ה־XLSX בזיכרון. בשני המצבים נדרשת עדיין זיכרון לטבלאות lookup מוגבלות כגון shared strings. הזרמת רשומות הקטלוג וה־relations ל־Parquet אינה תלויה עוד במספר התאים כגודל אובייקט Python יחיד.
+שימור המקור byte-for-byte נעשה באחת משתי דרכים: ב־source_storage="memory" המקור נמצא פעם אחת ב־SourceRecord.raw_blob; ב־source_storage="file" המקור נשמר בקובץ snapshot זמני, וקוראי ZIP/XML עובדים ישירות ממנו בלי להחזיק עותק מלא של ה־XLSX בזיכרון. Shared Strings גדולים נקראים בזרימה ונשמרים באינדקס SQLite זמני; רק טבלאות קטנות נשארות בזיכרון. הזרמת רשומות הקטלוג וה־relations ל־Parquet אינה תלויה עוד במספר התאים כגודל אובייקט Python יחיד.
 
 ראו docs/ARCHITECTURE.md, docs/SCHEMA_ENGINE.md, docs/DATABASE_CONTRACT.md, docs/XLSXOPC.md, ומתאם SQLite ב־examples/sqlite_arrow_sink.py.
 
@@ -177,9 +177,10 @@ The adapter is a reference implementation of the generic sink contract; other da
 ```bash
 python -m pip install -e ".[engine]"
 python benchmarks/benchmark_large_xlsx.py --rows 1000000 --storage parquet --source-storage file
+python benchmarks/benchmark_large_xlsx.py --rows 1000000 --shared-strings --storage parquet --source-storage file
 ```
 
-הכלי יוצר גיליון סינתטי בכתיבה זורמת, מריץ את קורא ה־XLSX/OPC ומדווח זמן, גודל מקור, מספר תאים ו־peak RSS. אפשר להשוות מול `--storage memory --source-storage memory`. יש להריץ כל מצב בתהליך נפרד כדי להשוות peak RSS בצורה הוגנת. המדידה מתייחסת לשלב ingestion ו־Arrow/Parquet staging, ולא לביצועי יעד מסד נתונים.
+הכלי יוצר גיליון סינתטי בכתיבה זורמת, מריץ את קורא ה־XLSX/OPC ומדווח זמן, גודל מקור, מספר תאים ו־peak RSS. מצב `--shared-strings` יוצר טבלת Shared Strings ייחודית לכל שורה כדי למדוד את מסלול האינדקס מבוסס הדיסק. אפשר להשוות מול `--storage memory --source-storage memory`. יש להריץ כל מצב בתהליך נפרד כדי להשוות peak RSS בצורה הוגנת. המדידה מתייחסת לשלב ingestion ו־Arrow/Parquet staging, ולא לביצועי יעד מסד נתונים.
 
 
 ### המרת ערכים מספריים ל־Decimal
