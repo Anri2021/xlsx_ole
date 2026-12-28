@@ -1796,6 +1796,7 @@ def _sqlite_referential_integrity_contract():
 
 
 def test_sqlite_database_sink_rejects_missing_relationship_endpoints():
+    pytest.importorskip("pyarrow")
     import sqlite3
 
     import pyarrow as pa
@@ -1839,6 +1840,7 @@ def test_sqlite_database_sink_rejects_missing_relationship_endpoints():
 
 
 def test_sqlite_database_sink_prevents_delete_or_update_of_referenced_keys():
+    pytest.importorskip("pyarrow")
     import sqlite3
 
     import pyarrow as pa
@@ -1875,6 +1877,7 @@ def test_sqlite_database_sink_prevents_delete_or_update_of_referenced_keys():
 
 
 def test_sqlite_database_sink_rejects_updates_to_relationship_endpoints():
+    pytest.importorskip("pyarrow")
     import sqlite3
 
     import pyarrow as pa
