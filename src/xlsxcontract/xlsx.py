@@ -201,7 +201,7 @@ def write_xlsx_inventory(
     no_first_cell = object()
     first_cell = next(cells, no_first_cell)
     structures = iter_xlsx_structures(
-        parser_source, **common, **worksheet_limit,
+        parser_source, **common, **worksheet_limit, **shared_string_limit,
         max_total_elements=options.max_structure_elements,
     )
     relationships = read_xlsx_relationships(parser_source, **common)
