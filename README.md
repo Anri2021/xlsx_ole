@@ -195,3 +195,10 @@ python benchmarks/benchmark_large_xlsx.py --rows 1000000 --storage parquet --sou
 ```
 
 המיפוי נוצר כ־`CAST(... AS DECIMAL(18, 4))` או כ־`TRY_CAST` כאשר מדיניות ההמרה היא `null`. התוצאה מאומתת מול סכמת Arrow של היעד.
+
+
+List and map contracts also declare element/value nullability:
+- `list`: `element_nullable` (defaults to true).
+- `map`: `value_nullable` (defaults to true).
+
+These settings are checked against Arrow's nested field metadata and actual values in each RecordBatch. The validator walks child offsets and parent-validity masks without materializing filtered nested arrays, so null containers do not make hidden child buffers appear as visible values.

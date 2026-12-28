@@ -1913,3 +1913,245 @@ def test_sqlite_database_sink_rejects_updates_to_relationship_endpoints():
                 'UPDATE "membership" SET "target_id" = 999 WHERE "source_id" = 1'
             )
         assert connection.execute('SELECT "target_id" FROM "membership"').fetchall() == [(2,)]
+
+
+def test_target_contract_rejects_duplicate_primary_key_columns():
+    from xlsxflow import TargetContract
+
+    with pytest.raises(ValueError, match="duplicate primary_key column"):
+        TargetContract.from_dict({
+            "contract_version": "1",
+            "relations": [{
+                "name": "items",
+                "columns": [{"name": "id", "type": "int64", "nullable": False}],
+                "primary_key": ["id", "id"],
+            }],
+        })
+
+
+
+def test_list_element_nullability_is_checked_against_arrow_schema():
+    pytest.importorskip("pyarrow")
+    import pyarrow as pa
+
+    from xlsxflow import TargetContract
+
+    target = TargetContract.from_dict({
+        "contract_version": "1",
+        "relations": [{
+            "name": "items",
+            "columns": [{
+                "name": "values",
+                "type": {
+                    "kind": "list",
+                    "element_type": "int64",
+                    "element_nullable": False,
+                },
+            }],
+        }],
+    })
+    nonnullable_list = pa.list_(pa.field("item", pa.int64(), nullable=False))
+    target.validate_schema("items", pa.schema([pa.field("values", nonnullable_list)]))
+
+    nullable_list = pa.list_(pa.field("item", pa.int64(), nullable=True))
+    with pytest.raises(TypeError, match="Arrow type mismatch"):
+        target.validate_schema("items", pa.schema([pa.field("values", nullable_list)]))
+
+
+def test_null_parent_list_ignores_hidden_nested_child_values():
+    pytest.importorskip("pyarrow")
+    import pyarrow as pa
+
+    from xlsxflow import TargetContract
+
+    target = TargetContract.from_dict({
+        "contract_version": "1",
+        "relations": [{
+            "name": "items",
+            "columns": [{
+                "name": "values",
+                "type": {
+                    "kind": "list",
+                    "element_type": {
+                        "kind": "struct",
+                        "fields": [{"name": "city", "type": "utf8", "nullable": False}],
+                    },
+                },
+            }],
+        }],
+    })
+    city_field = pa.field("city", pa.string(), nullable=False)
+    struct_type = pa.struct([city_field])
+    list_type = pa.list_(pa.field("item", struct_type, nullable=True))
+    values = pa.StructArray.from_arrays(
+        [pa.array([None, "Haifa"], type=pa.string())],
+        fields=[city_field],
+    )
+    lists = pa.ListArray.from_arrays(
+        pa.array([0, 1, 2], type=pa.int32()),
+        values,
+        type=list_type,
+        mask=pa.array([True, False]),
+    )
+    batch = pa.RecordBatch.from_arrays([lists], names=["values"])
+    target.validate_schema("items", batch.schema)
+    target.validate_batch("items", batch)
+
+    visible_bad_child = pa.StructArray.from_arrays(
+        [pa.array([None], type=pa.string())],
+        fields=[city_field],
+    )
+    invalid_lists = pa.ListArray.from_arrays(
+        pa.array([0, 1], type=pa.int32()),
+        visible_bad_child,
+        type=list_type,
+    )
+    invalid_batch = pa.RecordBatch.from_arrays([invalid_lists], names=["values"])
+    with pytest.raises(ValueError, match="non-nullable nested field items.values\\[\\].city"):
+        target.validate_batch("items", invalid_batch)
+
+
+def test_map_value_nullability_is_checked_against_arrow_schema():
+    pytest.importorskip("pyarrow")
+    import pyarrow as pa
+
+    from xlsxflow import TargetContract
+
+    target = TargetContract.from_dict({
+        "contract_version": "1",
+        "relations": [{
+            "name": "documents",
+            "columns": [{
+                "name": "metadata",
+                "type": {
+                    "kind": "map",
+                    "key_type": "utf8",
+                    "value_type": "int64",
+                    "value_nullable": False,
+                },
+            }],
+        }],
+    })
+    nonnullable_map = pa.map_(pa.string(), pa.field("value", pa.int64(), nullable=False))
+    target.validate_schema("documents", pa.schema([pa.field("metadata", nonnullable_map)]))
+
+    nullable_map = pa.map_(pa.string(), pa.field("value", pa.int64(), nullable=True))
+    with pytest.raises(TypeError, match="Arrow type mismatch"):
+        target.validate_schema("documents", pa.schema([pa.field("metadata", nullable_map)]))
+
+def test_recursive_list_and_map_nullability_cue_schema_round_trip():
+    if shutil.which("cue") is None:
+        pytest.skip("CUE CLI is not installed")
+    from xlsxflow import DatabaseContract, validate_with_cue
+
+    database = {
+        "contract_version": "1",
+        "model_kind": "document",
+        "entities": [{
+            "name": "Document",
+            "fields": [
+                {"name": "id", "type": "int64", "nullable": False},
+                {
+                    "name": "tags",
+                    "type": {
+                        "kind": "list",
+                        "element_type": "utf8",
+                        "element_nullable": False,
+                    },
+                },
+                {
+                    "name": "metadata",
+                    "type": {
+                        "kind": "map",
+                        "key_type": "utf8",
+                        "value_type": "int64",
+                        "value_nullable": False,
+                    },
+                },
+            ],
+            "primary_key": ["id"],
+        }],
+    }
+    validate_with_cue(database, "database", "#DatabaseContract")
+    target = DatabaseContract.from_dict(database).to_target_contract()
+    tags_type = target.relation("Document").columns[1].logical_type
+    metadata_type = target.relation("Document").columns[2].logical_type
+    assert tags_type.element_nullable is False
+    assert metadata_type.value_nullable is False
+    validate_with_cue(
+        {
+            "contract_version": "1",
+            "relations": [{
+                "name": "Document",
+                "columns": [
+                    {"name": "tags", "type": {
+                        "kind": "list", "element_type": "utf8", "element_nullable": False
+                    }},
+                    {"name": "metadata", "type": {
+                        "kind": "map", "key_type": "utf8", "value_type": "int64",
+                        "value_nullable": False
+                    }},
+                ],
+            }],
+        },
+        "target",
+        "#TargetContract",
+    )
+
+
+
+def test_null_parent_map_ignores_hidden_nested_child_values():
+    pytest.importorskip("pyarrow")
+    import pyarrow as pa
+
+    from xlsxflow import TargetContract
+
+    target = TargetContract.from_dict({
+        "contract_version": "1",
+        "relations": [{
+            "name": "documents",
+            "columns": [{
+                "name": "metadata",
+                "type": {
+                    "kind": "map",
+                    "key_type": "utf8",
+                    "value_type": {
+                        "kind": "struct",
+                        "fields": [{"name": "city", "type": "utf8", "nullable": False}],
+                    },
+                },
+            }],
+        }],
+    })
+    city_field = pa.field("city", pa.string(), nullable=False)
+    struct_type = pa.struct([city_field])
+    map_type = pa.map_(pa.string(), pa.field("value", struct_type, nullable=True))
+    values = pa.StructArray.from_arrays(
+        [pa.array([None, "Haifa"], type=pa.string())],
+        fields=[city_field],
+    )
+    maps = pa.MapArray.from_arrays(
+        pa.array([0, 1, 2], type=pa.int32()),
+        pa.array(["hidden", "visible"], type=pa.string()),
+        values,
+        type=map_type,
+        mask=pa.array([True, False]),
+    )
+    batch = pa.RecordBatch.from_arrays([maps], names=["metadata"])
+    target.validate_schema("documents", batch.schema)
+    target.validate_batch("documents", batch)
+
+    visible_bad_value = pa.StructArray.from_arrays(
+        [pa.array([None], type=pa.string())],
+        fields=[city_field],
+    )
+    invalid_map = pa.MapArray.from_arrays(
+        pa.array([0, 1], type=pa.int32()),
+        pa.array(["visible"], type=pa.string()),
+        visible_bad_value,
+        type=map_type,
+    )
+    invalid_batch = pa.RecordBatch.from_arrays([invalid_map], names=["metadata"])
+    with pytest.raises(ValueError, match="non-nullable nested field documents.metadata\\{value\\}.city"):
+        target.validate_batch("documents", invalid_batch)
+

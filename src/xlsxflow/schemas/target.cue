@@ -19,6 +19,7 @@ package xlsxflow
 #ListType: {
     kind: "list"
     element_type: #DataType
+    element_nullable?: bool | *true
 }
 
 #StructType: {
@@ -30,6 +31,7 @@ package xlsxflow
     kind: "map"
     key_type: #MapKeyType
     value_type: #DataType
+    value_nullable?: bool | *true
 }
 
 #DataType: #ScalarType | #DecimalType | #ListType | #StructType | #MapType

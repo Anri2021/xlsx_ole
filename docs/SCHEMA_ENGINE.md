@@ -142,3 +142,8 @@ Substrait מייצג תוכניות יחסיות. הוא אינו מחליף א�
 ### Decimal casts
 
 Explicit mapping casts support all scalar logical types plus parameterized decimal types. A decimal cast is compiled to DataFusion `DECIMAL(precision, scale)`; the `null` lossy-conversion policy uses `TRY_CAST`. Lists, structs and maps can be passed through unchanged when source and target Arrow types match, but are not synthesized by a cast expression.
+
+
+## Nullability של איברי list ו־map
+
+חוזה list יכול להגדיר `element_nullable` וחוזה map יכול להגדיר `value_nullable`; ברירת המחדל לשניהם היא true. המאמת בודק את ה־Arrow child-field metadata וגם את הערכים בכל RecordBatch. הוא עובר על offsets ועל parent-validity masks של מערכים מקוננים בלי ליצור עותקי Arrow מסוננים, וכך מתעלם מערכי child שמאוחסנים מאחורי container null.
