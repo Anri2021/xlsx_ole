@@ -1165,11 +1165,17 @@ def test_database_contract_requires_relationships_to_reference_candidate_keys():
         DatabaseContract.from_dict(value)
 
 
-def test_file_backed_source_snapshot_parses_from_disk_and_is_cleaned_up(tmp_path):
+def test_file_backed_source_snapshot_parses_from_disk_and_is_cleaned_up(tmp_path, monkeypatch):
     pytest.importorskip("pyarrow")
     from pathlib import Path
 
     from xlsxflow import read_xlsx_arrow
+    import xlsxopc.package_catalog as package_catalog
+
+    def reject_whole_source_read(source):
+        raise AssertionError("file-backed OPC readers must not materialize the whole XLSX")
+
+    monkeypatch.setattr(package_catalog, "_read_source", reject_whole_source_read)
 
     source_bytes, opaque_payload = _minimal_xlsx()
     source_file = tmp_path / "input.xlsx"

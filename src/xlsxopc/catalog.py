@@ -10,7 +10,6 @@ import io
 import posixpath
 import zipfile
 import xml.etree.ElementTree as ET
-from pathlib import Path
 from urllib.parse import unquote
 
 from .model import XlsxObjectBlob, XlsxObjectRecord, XlsxSheetRecord
