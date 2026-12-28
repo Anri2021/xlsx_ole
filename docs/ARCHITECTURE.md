@@ -90,6 +90,8 @@ olecore נשאר כרכיב תאימות נפרד. הוא אינו מיובא ע
 
 ה־Package Parts נקראים ומחושבים להם hashes במקטעים של 1 MiB. במסלול xlsxflow, אין שמירת עותק מפוענח של כל חלקי ZIP כברירת מחדל, ו־Arrow אינו מחזיק עמודות BLOB כפולות. חלקים בינאריים ניתנים לשליפה לפי דרישה מהמקור השמור.
 
-עם זאת, write_xlsx_inventory() עדיין בונה את רשומות התאים והמבנים לפני העברתן ל־sink, ו־read_xlsx_arrow() בונה את Arrow tables בזיכרון. לכן המערכת אינה מבטיחה עדיין streaming מלא מקובץ ZIP ועד DB. יש להוסיף streaming XML של תאים ו־spill-to-disk של relations גדולים לפני שמצהירים על תמיכה בקטלוגים שגדולים מזיכרון העבודה.
+xlsxopc.iter_xlsx_cells() ו־xlsxopc.iter_xlsx_structures() מספקים קריאה מדורגת של XML, מנקים nodes שכבר עובדו ושומרים על ordinal/path. פונקציות read_xlsx_cells() ו־read_xlsx_structures() נשארו wrappers תואמים המממשים את החוזה הישן על ידי החזרת tuples.
+
+עם זאת, write_xlsx_inventory() עדיין בונה את רשומות התאים והמבנים לפני העברתן ל־sink, ו־read_xlsx_arrow() בונה את Arrow tables בזיכרון. לכן המערכת אינה מבטיחה עדיין streaming מלא מקובץ ZIP ועד DB. השלב הבא הוא כתיבה של batches ישירות ל־CatalogSink או ל־Parquet staging, ולאחר מכן רישום מקורות ה־Parquet ב־DataFusion.
 
 כשל באימות חוזה, cast, או כתיבת batch מפסיק את ההעברה ומפעיל rollback. ArrowSink אחראי להבטיח אטומיות ביעד.

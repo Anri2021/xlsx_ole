@@ -113,7 +113,7 @@ Substrait מייצג תוכניות יחסיות. הוא אינו מחליף א�
 
 - read_xlsx_arrow() שומרת את ה־XLSX המקורי פעם אחת. חלקי ZIP נקראים ומחושבים להם SHA-256 במקטעים של 1 MiB; כברירת מחדל אין העתקת BLOBs לטבלאות Arrow.
 - catalog.read_part_bytes(name) שולפת חלק יחיד לפי דרישה מהמקור השמור. אפשר להפעיל include_part_blobs=True אם היעד דורש עמודות בינאריות ב־Arrow.
-- קטלוג התאים/מבני XML וטבלאות Arrow עדיין נבנים בזיכרון. לכן מסלול ZIP-to-DB אינו streaming מלא, וקטלוגים גדולים במיוחד עדיין דורשים שלב נוסף של streaming XML ו־spill-to-disk.
+- iter_xlsx_cells() ו־iter_xlsx_structures() מספקים iterparse מדורג למקור; read_xlsx_cells() ו־read_xlsx_structures() נשארו wrappers שמחזירים tuples. עם זאת, write_xlsx_inventory() ו־read_xlsx_arrow() עדיין אוספים את רשומות/טבלאות הביניים בזיכרון. נדרש שלב נוסף שמחבר את ה־iterators לכתיבת batches ול־Parquet staging כדי לקבל ZIP-to-DB streaming מלא.
 - DataFusion אינו כותב בעצמו לכל DB. ה־sink/connector הוא שכבת היעד.
 - מפתחות ראשיים מוגדרים בחוזה, אך האכיפה הפיזית היא באחריות היעד.
 - שמירת BLOB המקור וחלקי OPC אינה תלויה בתוצאות DataFusion.

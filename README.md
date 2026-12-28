@@ -87,6 +87,6 @@ ArrowSink הוא הממשק היחיד שהמנוע דורש מהיעד: begin, 
 
 read_xlsx_arrow() שומר את XLSX המקורי פעם אחת וקורא/מחשב hash של חלקי OPC במקטעים של 1 MiB; כברירת מחדל הוא לא שומר עותקים מפוענחים של כל חלקי ZIP ולא מכניס אותם ל־Arrow. קריאת חלק בודד נעשית לפי דרישה.
 
-עם זאת, רשומות התאים/מבני XML ו־Arrow Tables עדיין נבנים בזיכרון לפני הרצת DataFusion. לכן אין לטעון שמסלול ZIP-to-DB הוא streaming מלא. שיפור קריאת תאים ב־streaming ו־spill-to-disk של קטלוגים גדולים נשאר שלב ביצועים נפרד, שאינו משנה את חוזי המקור/יעד.
+יש כעת iterators ציבוריים xlsxopc.iter_xlsx_cells() ו־xlsxopc.iter_xlsx_structures() שקוראים worksheet/XML בהדרגה ומנקים nodes שכבר עובדו. read_xlsx_cells() ו־read_xlsx_structures() נשארו wrappers תואמים שמחזירים tuples. עם זאת, write_xlsx_inventory() ו־read_xlsx_arrow() עדיין אוספים את הרשומות/Arrow Tables לפני ההעברה; לכן מסלול ZIP-to-DB עדיין אינו streaming מלא. השלב הבא הוא לחבר את ה־iterators ל־CatalogSink ול־Parquet/Arrow staging בלי לשנות את חוזי המקור/יעד.
 
 ראו docs/ARCHITECTURE.md, docs/SCHEMA_ENGINE.md, docs/DATABASE_CONTRACT.md, docs/XLSXOPC.md, ומתאם SQLite ב־examples/sqlite_arrow_sink.py.

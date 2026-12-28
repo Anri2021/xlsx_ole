@@ -536,7 +536,7 @@ class XlsxStructureRecord:
     relationship_external: bool | None = None
 
 
-def read_xlsx_structures(
+def iter_xlsx_structures(
     source,
     *,
     max_entries: int = 100_000,
@@ -544,13 +544,17 @@ def read_xlsx_structures(
     max_xml_size: int = 16 * 1024 * 1024,
     max_elements: int = 1_000_000,
     max_total_elements: int = 2_000_000,
-) -> tuple[XlsxStructureRecord, ...]:
-    """Catalog workbook, worksheet, style, drawing, table and comment XML metadata.
+) -> Iterator[XlsxStructureRecord]:
+    """Yield XML structure records incrementally, without building a full XML tree.
 
-    Cell value/formula nodes are represented in XlsxCellRecord and are excluded
-    here. Non-cell worksheet structures, workbook settings, styles, tables,
-    drawings, VML, comments and other XML parts are catalogued as element and
-    attribute records. Original part bytes remain in the package-part catalog.
+    Records are yielded when their closing tags are encountered (post-order).
+    Their ordinal field retains the original pre-order position within each
+    package part. The compatibility read_xlsx_structures() wrapper sorts by
+    that ordinal and returns the historical tuple form.
+
+    Cell elements themselves are excluded, as are formula/value nodes. Rich
+    text, inline strings, extension lists and other non-cell XML structures
+    remain represented. Processed element nodes are cleared as they complete.
     """
     from .manifest import read_xlsx_manifest
 
@@ -578,50 +582,37 @@ def read_xlsx_structures(
             and info.filename.lower().endswith((".xml", ".vml"))
             and "/_rels/" not in info.filename
         ]
-        records: list[XlsxStructureRecord] = []
         total_elements = 0
         for info in xml_parts:
             sheet = sheet_by_part.get(info.filename)
+            sheet_index = sheet.index if sheet else None
+            sheet_name = sheet.name if sheet else None
+
             if total_elements >= max_total_elements:
-                records.append(XlsxStructureRecord(
+                yield XlsxStructureRecord(
                     source_part=info.filename,
-                    sheet_index=sheet.index if sheet else None,
-                    sheet_name=sheet.name if sheet else None,
+                    sheet_index=sheet_index,
+                    sheet_name=sheet_name,
                     ordinal=1,
                     element_path="__catalog__",
                     element_name="xml_structure_total_limit_reached",
                     attributes={"max_total_elements": str(max_total_elements)},
                     text="Aggregate XML structure catalog limit reached",
-                ))
+                )
                 continue
             if info.file_size > max_xml_size:
-                records.append(XlsxStructureRecord(
+                yield XlsxStructureRecord(
                     source_part=info.filename,
-                    sheet_index=sheet.index if sheet else None,
-                    sheet_name=sheet.name if sheet else None,
+                    sheet_index=sheet_index,
+                    sheet_name=sheet_name,
                     ordinal=1,
                     element_path="__catalog__",
                     element_name="xml_part_skipped_size_limit",
                     attributes={"size_bytes": str(info.file_size), "max_xml_size": str(max_xml_size)},
                     text="XML part exceeds max_xml_size",
-                ))
-                continue
-            try:
-                root = ET.fromstring(package.read(info))
-            except (ET.ParseError, KeyError, OSError, RuntimeError) as exc:
-                records.append(XlsxStructureRecord(
-                    source_part=info.filename,
-                    sheet_index=sheet.index if sheet else None,
-                    sheet_name=sheet.name if sheet else None,
-                    ordinal=1,
-                    element_path="__catalog__",
-                    element_name="xml_part_parse_error",
-                    attributes={},
-                    text=str(exc)[:2048],
-                ))
+                )
                 continue
 
-            # Resolve relationship IDs once per source part, not once per XML node.
             rels_name = posixpath.join(
                 posixpath.dirname(info.filename), "_rels",
                 posixpath.basename(info.filename) + ".rels",
@@ -645,85 +636,187 @@ def read_xlsx_structures(
 
             ordinal = 0
             visited = 0
-            # Iterative pre-order walk avoids Python recursion on malformed XML.
-            stack: list[tuple[ET.Element, str, int]] = [(root, "", 1)]
             per_part_limit = min(max_elements, max_total_elements - total_elements)
-            while stack and visited < per_part_limit:
-                node, parent_path, sibling_index = stack.pop()
-                element_name = node.tag.rsplit("}", 1)[-1]
-                if element_name == "c":
-                    # Keep rich-text runs, phonetic metadata and cell extLst
-                    # records visible to the structure catalog, while leaving
-                    # formula/value payloads to XlsxCellRecord.
-                    children = []
-                    sibling_counts: dict[str, int] = {}
-                    cell_path = (
-                        f"{parent_path}/c[@r={node.get('r', '')}]"
-                        if parent_path else f"c[@r={node.get('r', '')}]"
-                    )
-                    for child_node in list(node):
-                        child_name = child_node.tag.rsplit("}", 1)[-1]
-                        if child_name in {"f", "v"}:
+            truncated = False
+            stack: list[dict[str, Any]] = []
+            sheet_data_node = None
+            try:
+                with package.open(info, "r") as member:
+                    for event, node in ET.iterparse(member, events=("start", "end")):
+                        element_name = node.tag.rsplit("}", 1)[-1]
+                        if event == "start":
+                            parent = stack[-1] if stack else None
+                            skip = bool(parent and parent["skip"])
+                            if parent and parent["is_cell"] and element_name in {"f", "v"}:
+                                skip = True
+
+                            if parent:
+                                parent_path = parent["path"]
+                                if not skip:
+                                    counts = parent["sibling_counts"]
+                                    counts[element_name] = counts.get(element_name, 0) + 1
+                                    sibling_index = counts[element_name]
+                                else:
+                                    sibling_index = 1
+                            else:
+                                parent_path = ""
+                                sibling_index = 1
+
+                            is_cell = element_name == "c" and not skip
+                            if is_cell:
+                                path = (
+                                    f"{parent_path}/c[@r={node.get('r', '')}]"
+                                    if parent_path else f"c[@r={node.get('r', '')}]"
+                                )
+                                should_record = False
+                                node_ordinal = ordinal
+                            elif not skip:
+                                segment = element_name
+                                if sibling_index > 1:
+                                    segment = f"{segment}[{sibling_index}]"
+                                path = f"{parent_path}/{segment}" if parent_path else segment
+                                if visited < per_part_limit:
+                                    visited += 1
+                                    ordinal += 1
+                                    node_ordinal = ordinal
+                                    should_record = True
+                                else:
+                                    node_ordinal = ordinal + 1
+                                    should_record = False
+                                    truncated = True
+                            else:
+                                path = parent_path
+                                node_ordinal = ordinal
+                                should_record = False
+
+                            if element_name == "sheetData":
+                                sheet_data_node = node
+                            stack.append({
+                                "element": node,
+                                "element_name": element_name,
+                                "path": path,
+                                "is_cell": is_cell,
+                                "skip": skip,
+                                "sibling_counts": {},
+                                "should_record": should_record,
+                                "ordinal": node_ordinal,
+                            })
                             continue
-                        sibling_counts[child_name] = sibling_counts.get(child_name, 0) + 1
-                        children.append((child_node, cell_path, sibling_counts[child_name]))
-                    stack.extend(reversed(children))
-                    continue
-                visited += 1
-                ordinal += 1
-                segment = element_name
-                if sibling_index > 1:
-                    segment = f"{segment}[{sibling_index}]"
-                element_path = f"{parent_path}/{segment}" if parent_path else segment
-                attributes = dict(node.attrib)
-                relation_id = next(
-                    (value for key, value in attributes.items() if key.rsplit("}", 1)[-1] == "id"),
-                    None,
-                )
-                relation_target = None
-                relation_external = None
-                if relation_id and relation_id in relationships:
-                    relation_target, relation_external = relationships[relation_id]
-                text_value = node.text if node.text and node.text.strip() else None
-                if text_value is not None and len(text_value) > 4096:
-                    text_value = text_value[:4096]
-                records.append(XlsxStructureRecord(
+
+                        frame = stack.pop()
+                        record = None
+                        if frame["should_record"]:
+                            attributes = dict(node.attrib)
+                            relation_id = next(
+                                (value for key, value in attributes.items()
+                                 if key.rsplit("}", 1)[-1] == "id"),
+                                None,
+                            )
+                            relation_target = None
+                            relation_external = None
+                            if relation_id and relation_id in relationships:
+                                relation_target, relation_external = relationships[relation_id]
+                            text_value = node.text if node.text and node.text.strip() else None
+                            if text_value is not None and len(text_value) > 4096:
+                                text_value = text_value[:4096]
+                            record = XlsxStructureRecord(
+                                source_part=info.filename,
+                                sheet_index=sheet_index,
+                                sheet_name=sheet_name,
+                                ordinal=frame["ordinal"],
+                                element_path=frame["path"],
+                                element_name=frame["element_name"],
+                                attributes=attributes,
+                                text=text_value,
+                                relationship_id=relation_id,
+                                relationship_target=relation_target,
+                                relationship_external=relation_external,
+                            )
+
+                        # Rows may contain many thousands of cells. Clear the
+                        # sheetData parent at each row boundary to release all
+                        # completed row/cell references. Other parents retain
+                        # only the currently open subtree; their children are
+                        # individually cleared below.
+                        if (
+                            frame["element_name"] == "row"
+                            and stack
+                            and stack[-1]["element_name"] == "sheetData"
+                            and sheet_data_node is not None
+                        ):
+                            sheet_data_node.clear()
+                        elif frame["element_name"] == "sheetData":
+                            node.clear()
+                        else:
+                            node.clear()
+
+                        if record is not None:
+                            yield record
+
+            except (ET.ParseError, KeyError, OSError, RuntimeError, zipfile.BadZipFile) as exc:
+                yield XlsxStructureRecord(
                     source_part=info.filename,
-                    sheet_index=sheet.index if sheet else None,
-                    sheet_name=sheet.name if sheet else None,
-                    ordinal=ordinal,
-                    element_path=element_path,
-                    element_name=element_name,
-                    attributes=attributes,
-                    text=text_value,
-                    relationship_id=relation_id,
-                    relationship_target=relation_target,
-                    relationship_external=relation_external,
-                ))
-                children = []
-                sibling_counts: dict[str, int] = {}
-                for child_node in list(node):
-                    child_name = child_node.tag.rsplit("}", 1)[-1]
-                    sibling_counts[child_name] = sibling_counts.get(child_name, 0) + 1
-                    children.append((child_node, element_path, sibling_counts[child_name]))
-                # Do not visit the cell subtree; the cell catalog owns formulas and values.
-                stack.extend(
-                    item for item in reversed(children)
-                    if item[0].tag.rsplit("}", 1)[-1] != "c"
+                    sheet_index=sheet_index,
+                    sheet_name=sheet_name,
+                    ordinal=ordinal + 1,
+                    element_path="__catalog__",
+                    element_name="xml_part_parse_error",
+                    attributes={},
+                    text=str(exc)[:2048],
                 )
+                total_elements += visited
+                continue
+
             total_elements += visited
-            if stack:
-                records.append(XlsxStructureRecord(
+            if truncated:
+                yield XlsxStructureRecord(
                     source_part=info.filename,
-                    sheet_index=sheet.index if sheet else None,
-                    sheet_name=sheet.name if sheet else None,
+                    sheet_index=sheet_index,
+                    sheet_name=sheet_name,
                     ordinal=ordinal + 1,
                     element_path="__catalog__",
                     element_name="xml_structure_catalog_truncated",
                     attributes={"max_elements": str(max_elements)},
                     text="XML structure catalog reached max_elements",
-                ))
-        return tuple(records)
+                )
+
+
+def read_xlsx_structures(
+    source,
+    *,
+    max_entries: int = 100_000,
+    max_total_uncompressed: int = 512 * 1024 * 1024,
+    max_xml_size: int = 16 * 1024 * 1024,
+    max_elements: int = 1_000_000,
+    max_total_elements: int = 2_000_000,
+) -> tuple[XlsxStructureRecord, ...]:
+    """Return XML structure records in original package/pre-order order.
+
+    Use iter_xlsx_structures() to consume the same records incrementally.
+    """
+    source_blob = _read_source(source)
+    with _open_zip(source_blob) as package:
+        infos, _, _ = _validate_package(package, max_entries, max_total_uncompressed)
+    part_order = {
+        info.filename: index
+        for index, info in enumerate(
+            (item for item in infos if not item.is_dir()
+             and item.filename.lower().endswith((".xml", ".vml"))
+             and "/_rels/" not in item.filename)
+        )
+    }
+    records = tuple(iter_xlsx_structures(
+        source_blob,
+        max_entries=max_entries,
+        max_total_uncompressed=max_total_uncompressed,
+        max_xml_size=max_xml_size,
+        max_elements=max_elements,
+        max_total_elements=max_total_elements,
+    ))
+    return tuple(sorted(
+        records,
+        key=lambda item: (part_order.get(item.source_part, len(part_order)), item.ordinal),
+    ))
 
 
 @dataclass(frozen=True)

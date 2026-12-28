@@ -239,3 +239,42 @@ def test_iter_xlsx_cells_handles_multiple_rows_and_inline_strings(tmp_path):
     assert first.cell_ref == "A1"
     remainder = sum(1 for _ in iterator)
     assert remainder == 3999
+
+
+def test_iter_xlsx_structures_matches_sorted_compatibility_reader(tmp_path):
+    from xlsxopc import iter_xlsx_structures
+
+    path = tmp_path / "streamed-structures.xlsx"
+    workbook = openpyxl.Workbook()
+    sheet = workbook.active
+    sheet.title = "Structure"
+    sheet["A1"] = "linked"
+    sheet["A1"].hyperlink = "https://example.test/resource"
+    sheet.merge_cells("B1:C1")
+    sheet["B1"] = "merged"
+    from openpyxl.comments import Comment
+    sheet["D1"].comment = Comment("comment content", "test")
+    workbook.save(path)
+
+    iterator = iter_xlsx_structures(path)
+    assert iter(iterator) is iterator
+    first = next(iterator)
+    assert first.source_part
+    streamed = [first, *iterator]
+    compatibility = list(read_xlsx_structures(path))
+
+    key = lambda item: (item.source_part, item.ordinal)
+    assert sorted(streamed, key=key) == sorted(compatibility, key=key)
+    names = {item.element_name for item in streamed}
+    assert "mergeCell" in names
+    assert "hyperlink" in names
+
+
+def test_iter_xlsx_structures_reports_limits_without_losing_markers(tmp_path):
+    from xlsxopc import iter_xlsx_structures
+
+    path = tmp_path / "streamed-structure-limits.xlsx"
+    _workbook(path)
+
+    records = list(iter_xlsx_structures(path, max_elements=1))
+    assert any(item.element_name == "xml_structure_catalog_truncated" for item in records)
