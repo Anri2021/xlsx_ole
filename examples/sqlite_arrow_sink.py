@@ -238,6 +238,7 @@ class SQLiteDatabaseSink:
         if self._contract is not None:
             raise RuntimeError("SQLiteDatabaseSink transaction is already active")
         self._inner.begin(source, contract.to_target_contract())
+        self._contract = contract
         try:
             for entity in contract.entities:
                 for index, fields in enumerate(entity.unique_constraints):
@@ -253,9 +254,10 @@ class SQLiteDatabaseSink:
                     self._create_unique_index(
                         relationship.name, target_columns, "target_cardinality"
                     )
-            self._contract = contract
+                self._create_relationship_integrity_triggers(relationship)
         except Exception:
             self._inner.rollback()
+            self._contract = None
             raise
 
     def _create_unique_index(
@@ -293,6 +295,92 @@ class SQLiteDatabaseSink:
                 f"existing SQLite index {index_name!r} has columns {actual_columns}; "
                 f"contract requires {list(columns)}"
             )
+
+    def _contract_entity(self, name: str) -> Any:
+        assert self._contract is not None
+        for entity in self._contract.entities:
+            if entity.name == name:
+                return entity
+        raise KeyError(f"database contract has no entity named {name!r}")
+
+    def _replace_trigger(self, name: str, statement: str) -> None:
+        """Replace a trigger owned by this adapter inside the active savepoint."""
+        self.connection.execute(f"DROP TRIGGER IF EXISTS {_quote(name)}")
+        self.connection.execute(statement)
+
+    def _create_relationship_integrity_triggers(self, relationship: Any) -> None:
+        """Enforce edge endpoint existence and restrict referenced key mutations."""
+        endpoints = (
+            (
+                "source",
+                self._contract_entity(relationship.source_entity),
+                relationship.source_key,
+                tuple(f"source_{name}" for name in relationship.source_key),
+            ),
+            (
+                "target",
+                self._contract_entity(relationship.target_entity),
+                relationship.target_key,
+                tuple(f"target_{name}" for name in relationship.target_key),
+            ),
+        )
+        edge_update_columns = tuple(
+            column for _, _, _, columns in endpoints for column in columns
+        )
+        edge_update_event = "UPDATE OF " + ", ".join(
+            _quote(column) for column in edge_update_columns
+        )
+
+        # Every edge INSERT/UPDATE must reference an existing source and target.
+        for side, entity, entity_keys, edge_columns in endpoints:
+            endpoint_exists = " AND ".join(
+                f"parent.{_quote(key)} = NEW.{_quote(edge_column)}"
+                for key, edge_column in zip(entity_keys, edge_columns)
+            )
+            for suffix, event in (("insert", "INSERT"), ("update", edge_update_event)):
+                name = f"_xlsxflow_fk_{relationship.name}_{side}_{suffix}"
+                statement = (
+                    f"CREATE TRIGGER {_quote(name)} "
+                    f"BEFORE {event} ON {_quote(relationship.name)} "
+                    "FOR EACH ROW "
+                    f"WHEN NOT EXISTS (SELECT 1 FROM {_quote(entity.name)} AS parent "
+                    f"WHERE {endpoint_exists}) "
+                    "BEGIN SELECT RAISE(ABORT, 'xlsxflow relationship endpoint does not exist'); END"
+                )
+                self._replace_trigger(name, statement)
+
+        # An entity key already referenced by an edge cannot be deleted or changed.
+        for side, entity, entity_keys, edge_columns in endpoints:
+            references_old_key = " AND ".join(
+                f"edge.{_quote(edge_column)} = OLD.{_quote(key)}"
+                for key, edge_column in zip(entity_keys, edge_columns)
+            )
+            exists = (
+                f"EXISTS (SELECT 1 FROM {_quote(relationship.name)} AS edge "
+                f"WHERE {references_old_key})"
+            )
+            changed = " OR ".join(
+                f"NEW.{_quote(key)} IS NOT OLD.{_quote(key)}"
+                for key in entity_keys
+            )
+            triggers = (
+                ("delete", "DELETE", "1"),
+                (
+                    "key_update",
+                    "UPDATE OF " + ", ".join(_quote(key) for key in entity_keys),
+                    f"({changed})",
+                ),
+            )
+            for suffix, event, guard in triggers:
+                name = f"_xlsxflow_fk_{relationship.name}_{side}_{suffix}"
+                statement = (
+                    f"CREATE TRIGGER {_quote(name)} "
+                    f"BEFORE {event} ON {_quote(entity.name)} "
+                    "FOR EACH ROW "
+                    f"WHEN {guard} AND {exists} "
+                    "BEGIN SELECT RAISE(ABORT, 'xlsxflow entity key is referenced by a relationship'); END"
+                )
+                self._replace_trigger(name, statement)
 
     def write_batch(self, relation: str, batch: Any) -> None:
         if self._contract is None:

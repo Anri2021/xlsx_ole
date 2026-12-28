@@ -1764,3 +1764,147 @@ def test_cue_mapping_schema_accepts_decimal_cast():
         }],
     }
     validate_with_cue(mapping, "mapping", "#MappingPlan")
+
+
+def _sqlite_referential_integrity_contract():
+    from xlsxflow import DatabaseContract
+
+    return DatabaseContract.from_dict({
+        "contract_version": "1",
+        "model_kind": "graph",
+        "entities": [
+            {
+                "name": "Person",
+                "fields": [{"name": "id", "type": "int64", "nullable": False}],
+                "primary_key": ["id"],
+            },
+            {
+                "name": "Team",
+                "fields": [{"name": "id", "type": "int64", "nullable": False}],
+                "primary_key": ["id"],
+            },
+        ],
+        "relationships": [{
+            "name": "membership",
+            "source_entity": "Person",
+            "target_entity": "Team",
+            "source_key": ["id"],
+            "target_key": ["id"],
+            "cardinality": "many_to_many",
+        }],
+    })
+
+
+def test_sqlite_database_sink_rejects_missing_relationship_endpoints():
+    import sqlite3
+
+    import pyarrow as pa
+    from xlsxcontract import SourceRecord
+    from examples.sqlite_arrow_sink import SQLiteDatabaseSink
+
+    source = SourceRecord("missing-endpoint", "source.xlsx", 1, "0" * 64, b"x")
+    person_batch = pa.record_batch([pa.array([1], type=pa.int64())], names=["id"])
+    team_batch = pa.record_batch([pa.array([2], type=pa.int64())], names=["id"])
+
+    with sqlite3.connect(":memory:") as connection:
+        sink = SQLiteDatabaseSink(connection)
+        sink.begin(source, _sqlite_referential_integrity_contract())
+        sink.write_batch("Person", person_batch)
+        sink.write_batch("Team", team_batch)
+
+        missing_person = pa.record_batch(
+            [
+                pa.array([999], type=pa.int64()),
+                pa.array([2], type=pa.int64()),
+            ],
+            names=["source_id", "target_id"],
+        )
+        with pytest.raises(sqlite3.IntegrityError, match="relationship endpoint does not exist"):
+            sink.write_batch("membership", missing_person)
+
+        missing_team = pa.record_batch(
+            [
+                pa.array([1], type=pa.int64()),
+                pa.array([999], type=pa.int64()),
+            ],
+            names=["source_id", "target_id"],
+        )
+        with pytest.raises(sqlite3.IntegrityError, match="relationship endpoint does not exist"):
+            sink.write_batch("membership", missing_team)
+
+        sink.rollback()
+        assert connection.execute("SELECT COUNT(*) FROM membership").fetchone()[0] == 0
+
+
+def test_sqlite_database_sink_prevents_delete_or_update_of_referenced_keys():
+    import sqlite3
+
+    import pyarrow as pa
+    from xlsxcontract import SourceRecord
+    from examples.sqlite_arrow_sink import SQLiteDatabaseSink
+
+    source = SourceRecord("referenced-key", "source.xlsx", 1, "0" * 64, b"x")
+    person_batch = pa.record_batch([pa.array([1], type=pa.int64())], names=["id"])
+    team_batch = pa.record_batch([pa.array([2], type=pa.int64())], names=["id"])
+    membership_batch = pa.record_batch(
+        [
+            pa.array([1], type=pa.int64()),
+            pa.array([2], type=pa.int64()),
+        ],
+        names=["source_id", "target_id"],
+    )
+
+    with sqlite3.connect(":memory:") as connection:
+        sink = SQLiteDatabaseSink(connection)
+        sink.begin(source, _sqlite_referential_integrity_contract())
+        sink.write_batch("Person", person_batch)
+        sink.write_batch("Team", team_batch)
+        sink.write_batch("membership", membership_batch)
+        sink.commit()
+
+        with pytest.raises(sqlite3.IntegrityError, match="entity key is referenced"):
+            connection.execute('DELETE FROM "Person" WHERE "id" = 1')
+        with pytest.raises(sqlite3.IntegrityError, match="entity key is referenced"):
+            connection.execute('UPDATE "Team" SET "id" = 3 WHERE "id" = 2')
+
+        assert connection.execute('SELECT "id" FROM "Person"').fetchall() == [(1,)]
+        assert connection.execute('SELECT "id" FROM "Team"').fetchall() == [(2,)]
+        assert connection.execute('SELECT "source_id", "target_id" FROM "membership"').fetchall() == [(1, 2)]
+
+
+def test_sqlite_database_sink_rejects_updates_to_relationship_endpoints():
+    import sqlite3
+
+    import pyarrow as pa
+    from xlsxcontract import SourceRecord
+    from examples.sqlite_arrow_sink import SQLiteDatabaseSink
+
+    source = SourceRecord("updated-edge", "source.xlsx", 1, "0" * 64, b"x")
+    with sqlite3.connect(":memory:") as connection:
+        sink = SQLiteDatabaseSink(connection)
+        sink.begin(source, _sqlite_referential_integrity_contract())
+        sink.write_batch(
+            "Person",
+            pa.record_batch([pa.array([1], type=pa.int64())], names=["id"]),
+        )
+        sink.write_batch(
+            "Team",
+            pa.record_batch([pa.array([2], type=pa.int64())], names=["id"]),
+        )
+        sink.write_batch(
+            "membership",
+            pa.record_batch(
+                [
+                    pa.array([1], type=pa.int64()),
+                    pa.array([2], type=pa.int64()),
+                ],
+                names=["source_id", "target_id"],
+            ),
+        )
+        sink.commit()
+
+        with pytest.raises(sqlite3.IntegrityError, match="relationship endpoint does not exist"):
+            connection.execute(
+                'UPDATE "membership" SET "target_id" = 999 WHERE "source_id" = 1'
+            )
+        assert connection.execute('SELECT "target_id" FROM "membership"').fetchall() == [(2,)]
