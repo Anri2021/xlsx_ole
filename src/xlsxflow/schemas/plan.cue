@@ -8,7 +8,8 @@ package xlsxflow
         op: "eq" | "ne" | "lt" | "lte" | "gt" | "gte" |
             "add" | "subtract" | "multiply" | "divide" | "modulo" |
             "and" | "or" | "not" | "like" | "is_null" | "is_not_null" |
-            "in" | "lower" | "upper" | "concat" | "coalesce"
+            "in" | "lower" | "upper" | "concat" | "coalesce" |
+            "if_else" | "cast" | "try_cast"
         args: [...#Expr]
     }
 
@@ -85,6 +86,33 @@ package xlsxflow
     order_by: [#SortKey, ...#SortKey]
 }
 
+#ExplodeNode: {
+    id: #Identifier
+    op: "explode"
+    input: #Identifier
+    column: #Identifier
+    output_column?: #Identifier
+    outer?: bool | *false
+}
+
+#WindowColumn: {
+    name: #Identifier
+    function: "row_number" | "rank" | "dense_rank" |
+        "count" | "sum" | "avg" | "min" | "max" | "lag" | "lead"
+    column?: #Identifier
+    offset?: int & >=0
+    default?: #Expr
+}
+
+#WindowNode: {
+    id: #Identifier
+    op: "window"
+    input: #Identifier
+    partition_by?: [...#Identifier]
+    order_by?: [...#SortKey]
+    columns: [#WindowColumn, ...#WindowColumn]
+}
+
 #LimitNode: {
     id: #Identifier
     op: "limit"
@@ -106,7 +134,8 @@ package xlsxflow
 }
 
 #PlanNode: #ScanNode | #FilterNode | #ProjectNode | #JoinNode |
-    #AggregateNode | #SortNode | #LimitNode | #DistinctNode | #UnionAllNode
+    #AggregateNode | #SortNode | #LimitNode | #DistinctNode | #UnionAllNode |
+    #ExplodeNode | #WindowNode
 
 #PlanOutput: {
     relation: #Identifier
