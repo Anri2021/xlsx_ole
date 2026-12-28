@@ -4,7 +4,6 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass, field, fields, is_dataclass, replace
 from datetime import date, datetime
-from io import BytesIO
 import json
 from pathlib import Path
 import tempfile
@@ -37,18 +36,19 @@ class ArrowCatalog:
         if not isinstance(part_name, str) or not part_name:
             raise ValueError("part_name must be a non-empty string")
         try:
-            with zipfile.ZipFile(BytesIO(self.source.raw_blob), "r") as archive:
-                info = archive.getinfo(part_name)
-                if info.is_dir():
-                    raise IsADirectoryError(part_name)
-                return archive.read(info)
+            with self.source.open() as source_stream:
+                with zipfile.ZipFile(source_stream, "r") as archive:
+                    info = archive.getinfo(part_name)
+                    if info.is_dir():
+                        raise IsADirectoryError(part_name)
+                    return archive.read(info)
         except KeyError as exc:
             raise FileNotFoundError(f"OPC package part not found: {part_name}") from exc
         except zipfile.BadZipFile as exc:
             raise ValueError("preserved source is not a readable XLSX/OPC ZIP package") from exc
 
     def close(self) -> None:
-        """Release temporary Parquet staging files owned by this catalog."""
+        """Release temporary Parquet and file-backed source snapshots owned by this catalog."""
         if self._staging is not None:
             self._staging.cleanup()
 
@@ -300,25 +300,29 @@ def read_xlsx_arrow(
     source_id: str | None = None,
     include_part_blobs: bool | None = None,
     storage: str = "memory",
+    source_storage: str = "memory",
     batch_size: int = 32_768,
     staging_directory: str | Path | None = None,
 ) -> ArrowCatalog:
-    """Read standard XLSX/OPC into memory or bounded Parquet-staged relations.
+    """Read standard XLSX/OPC into memory or Parquet-staged relations.
 
-    storage="memory" retains the compatibility behavior and returns pyarrow.Table
-    instances. storage="parquet" streams the typed inventory records into
-    bounded Parquet row groups and returns ParquetRelation descriptors. DataFusion
-    registers those relations as disk-backed tables and scans them lazily.
+    storage="memory" returns in-memory Arrow tables. storage="parquet" streams
+    inventory rows into bounded Parquet row groups for lazy DataFusion scans.
 
-    The exact original XLSX is retained once in catalog.source.raw_blob.
-    Package-part BLOB columns are omitted by default in both modes; call
-    catalog.read_part_bytes(name) for a single opaque payload, or explicitly set
-    include_part_blobs=True to copy decompressed payloads into the catalog.
-    A Parquet-backed catalog owns a temporary staging directory; use it as a
-    context manager or call close() when finished.
+    source_storage="memory" retains the exact source bytes in SourceRecord.raw_blob
+    for backwards compatibility. source_storage="file" snapshots the original
+    XLSX to a catalog-owned temporary file while hashing it in 1 MiB chunks.
+    ZIP/XML readers then open that file directly, avoiding a second full-size
+    in-memory copy. Use the returned catalog as a context manager in file mode.
+
+    Package-part BLOB columns are omitted by default; call read_part_bytes() for
+    one opaque part, or explicitly set include_part_blobs=True to copy all
+    decompressed part payloads into the catalog.
     """
     if storage not in {"memory", "parquet"}:
         raise ValueError("storage must be 'memory' or 'parquet'")
+    if source_storage not in {"memory", "file"}:
+        raise ValueError("source_storage must be 'memory' or 'file'")
     if not isinstance(batch_size, int) or isinstance(batch_size, bool) or batch_size < 1:
         raise ValueError("batch_size must be a positive integer")
 
@@ -343,14 +347,19 @@ def read_xlsx_arrow(
     except ImportError as exc:
         raise RuntimeError("read_xlsx_arrow requires the optional 'engine' extra") from exc
 
-    if storage == "parquet":
-        staging_parent = Path(staging_directory) if staging_directory is not None else None
-        if staging_parent is not None:
-            staging_parent.mkdir(parents=True, exist_ok=True)
+    staging_parent = Path(staging_directory) if staging_directory is not None else None
+    if staging_parent is not None:
+        staging_parent.mkdir(parents=True, exist_ok=True)
+
+    temporary = None
+    if storage == "parquet" or source_storage == "file":
         temporary = tempfile.TemporaryDirectory(
-            prefix="xlsxflow-parquet-",
+            prefix="xlsxflow-parquet-" if storage == "parquet" else "xlsxflow-source-",
             dir=str(staging_parent) if staging_parent is not None else None,
         )
+    source_directory = temporary.name if source_storage == "file" and temporary is not None else None
+
+    if storage == "parquet":
         collector = _ParquetCollector(
             temporary.name,
             batch_size=batch_size,
@@ -358,7 +367,12 @@ def read_xlsx_arrow(
         )
         try:
             report = write_xlsx_inventory(
-                source, collector, options=effective_options, source_id=source_id
+                source,
+                collector,
+                options=effective_options,
+                source_id=source_id,
+                source_storage=source_storage,
+                source_directory=source_directory,
             )
             if not collector.committed or collector.source is None:
                 raise RuntimeError("XLSX inventory did not complete its Parquet transaction")
@@ -371,31 +385,50 @@ def read_xlsx_arrow(
             )
         except Exception:
             collector.rollback()
-            temporary.cleanup()
+            if temporary is not None:
+                temporary.cleanup()
             raise
 
     collector = _Collector()
-    report = write_xlsx_inventory(
-        source, collector, options=effective_options, source_id=source_id
-    )
-    if not collector.committed or collector.source is None:
-        raise RuntimeError("XLSX inventory did not complete its sink transaction")
+    try:
+        report = write_xlsx_inventory(
+            source,
+            collector,
+            options=effective_options,
+            source_id=source_id,
+            source_storage=source_storage,
+            source_directory=source_directory,
+        )
+        if not collector.committed or collector.source is None:
+            raise RuntimeError("XLSX inventory did not complete its sink transaction")
 
-    source_row = asdict(collector.source)
-    # The exact original XLSX is available through ArrowCatalog.source. Do not
-    # duplicate it as a binary Arrow column.
-    source_row.pop("raw_blob", None)
-    grouped: dict[str, list[dict[str, Any]]] = {"sources": [source_row]}
-    for record in collector.records:
-        if not is_dataclass(record):
-            raise TypeError(f"inventory emitted unsupported record type: {type(record)!r}")
-        row = {key: _arrow_value(value) for key, value in asdict(record).items()}
-        if type(record).__name__ == "PackagePartRecord" and not include_part_blobs:
-            row.pop("raw_blob", None)
-        grouped.setdefault(_table_name(record), []).append(row)
+        source_row = asdict(collector.source)
+        # The exact original XLSX is available through ArrowCatalog.source. Do not
+        # duplicate it as a binary Arrow column or expose a temporary filesystem path.
+        source_row.pop("raw_blob", None)
+        source_row.pop("source_path", None)
+        grouped: dict[str, list[dict[str, Any]]] = {"sources": [source_row]}
+        for record in collector.records:
+            if not is_dataclass(record):
+                raise TypeError(f"inventory emitted unsupported record type: {type(record)!r}")
+            row = {key: _arrow_value(value) for key, value in asdict(record).items()}
+            if type(record).__name__ == "PackagePartRecord" and not include_part_blobs:
+                row.pop("raw_blob", None)
+            grouped.setdefault(_table_name(record), []).append(row)
 
-    tables = {
-        name: pa.Table.from_pylist(rows)
-        for name, rows in grouped.items()
-    }
-    return ArrowCatalog(collector.source, tables, report)
+        tables = {
+            name: pa.Table.from_pylist(rows)
+            for name, rows in grouped.items()
+        }
+        return ArrowCatalog(
+            collector.source,
+            tables,
+            report,
+            storage="memory",
+            _staging=temporary,
+        )
+    except Exception:
+        collector.rollback()
+        if temporary is not None:
+            temporary.cleanup()
+        raise

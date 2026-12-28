@@ -2,17 +2,53 @@
 from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Mapping, Protocol, TypeAlias, runtime_checkable
+import io
+from pathlib import Path
+from typing import Any, Iterator, Mapping, Protocol, TypeAlias, runtime_checkable
 CONTRACT_VERSION = "1.0"
 
 @dataclass(frozen=True)
 class SourceRecord:
-    """Canonical source XLSX bytes; content-addressed by source_id by default."""
+    """Exact source XLSX, held in memory or in a catalog-owned snapshot file."""
     source_id: str
     file_name: str | None
     byte_size: int
     sha256: str
-    raw_blob: bytes
+    raw_blob: bytes | None
+    source_path: str | None = None
+
+    def open(self):
+        """Open the preserved source bytes without requiring an in-memory copy."""
+        if self.raw_blob is not None:
+            return io.BytesIO(self.raw_blob)
+        if self.source_path is not None:
+            return Path(self.source_path).open("rb")
+        raise RuntimeError("source record has neither raw_blob nor source_path")
+
+    def read_bytes(self) -> bytes:
+        """Materialize the exact source bytes when a destination requires one BLOB."""
+        if self.raw_blob is not None:
+            return self.raw_blob
+        if self.source_path is not None:
+            return Path(self.source_path).read_bytes()
+        raise RuntimeError("source record has neither raw_blob nor source_path")
+
+    def iter_chunks(self, chunk_size: int = 1024 * 1024) -> Iterator[bytes]:
+        """Yield the original source in bounded chunks."""
+        if not isinstance(chunk_size, int) or isinstance(chunk_size, bool) or chunk_size < 1:
+            raise ValueError("chunk_size must be a positive integer")
+        if self.raw_blob is not None:
+            for offset in range(0, len(self.raw_blob), chunk_size):
+                yield self.raw_blob[offset:offset + chunk_size]
+            return
+        if self.source_path is None:
+            raise RuntimeError("source record has neither raw_blob nor source_path")
+        with Path(self.source_path).open("rb") as stream:
+            while True:
+                chunk = stream.read(chunk_size)
+                if not chunk:
+                    break
+                yield chunk
 
 @dataclass(frozen=True)
 class PackagePartRecord:

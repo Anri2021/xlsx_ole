@@ -1163,3 +1163,77 @@ def test_database_contract_requires_relationships_to_reference_candidate_keys():
     value["relationships"][0]["target_key"] = ["unindexed_name"]
     with pytest.raises(ValueError, match="source_key must reference a declared"):
         DatabaseContract.from_dict(value)
+
+
+def test_file_backed_source_snapshot_parses_from_disk_and_is_cleaned_up(tmp_path, monkeypatch):
+    pytest.importorskip("pyarrow")
+    from pathlib import Path
+
+    from xlsxflow import read_xlsx_arrow
+    import xlsxopc.package_catalog as package_catalog
+
+    def reject_whole_source_read(source):
+        raise AssertionError("file-backed OPC readers must not materialize the whole XLSX")
+
+    monkeypatch.setattr(package_catalog, "_read_source", reject_whole_source_read, raising=False)
+
+    source_bytes, opaque_payload = _minimal_xlsx()
+    source_file = tmp_path / "input.xlsx"
+    source_file.write_bytes(source_bytes)
+
+    with read_xlsx_arrow(
+        source_file,
+        storage="parquet",
+        source_storage="file",
+        batch_size=2,
+        staging_directory=tmp_path,
+    ) as catalog:
+        assert catalog.source.raw_blob is None
+        assert catalog.source.source_path is not None
+        snapshot = Path(catalog.source.source_path)
+        assert snapshot.is_file()
+        assert catalog.source.byte_size == len(source_bytes)
+        assert catalog.source.sha256
+        assert catalog.source.read_bytes() == source_bytes
+        assert b"".join(catalog.source.iter_chunks(7)) == source_bytes
+        assert catalog.tables["cells"].row_count == 1
+        assert catalog.read_part_bytes("xl/embeddings/object.bin") == opaque_payload
+
+    assert not snapshot.exists()
+
+
+def test_sqlite_arrow_sink_streams_file_backed_source_blob_when_available(tmp_path):
+    import sqlite3
+
+    from xlsxcontract import SourceRecord
+    from xlsxflow import TargetContract
+    from examples.sqlite_arrow_sink import SQLiteArrowSink
+
+    source_bytes, _ = _minimal_xlsx()
+    source_file = tmp_path / "snapshot.xlsx"
+    source_file.write_bytes(source_bytes)
+    source = SourceRecord(
+        source_id="file-source",
+        file_name="snapshot.xlsx",
+        byte_size=len(source_bytes),
+        sha256=__import__("hashlib").sha256(source_bytes).hexdigest(),
+        raw_blob=None,
+        source_path=str(source_file),
+    )
+    target = TargetContract.from_dict({
+        "contract_version": "1",
+        "relations": [{
+            "name": "file_source_rows",
+            "columns": [{"name": "id", "type": "int64", "nullable": False}],
+        }],
+    })
+
+    with sqlite3.connect(":memory:") as connection:
+        sink = SQLiteArrowSink(connection)
+        sink.begin(source, target)
+        sink.commit()
+        stored = connection.execute(
+            "SELECT raw_blob FROM _xlsxflow_sources WHERE source_id = ?",
+            ("file-source",),
+        ).fetchone()[0]
+        assert stored == source_bytes
