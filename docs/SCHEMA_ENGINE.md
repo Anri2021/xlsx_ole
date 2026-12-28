@@ -1,4 +1,4 @@
-# חוזי CUE, Arrow, Substrait ו־DataFusion
+# חוזי CUE, Arrow, Parquet, Substrait ו־DataFusion
 
 מסמך זה מגדיר את מסלול ההמרה ההצהרתי. הוא מטפל במבנים יחסיים ובטבלאות; הוא אינו מפענח קבצים מוטמעים או תוכן בינארי.
 
@@ -16,7 +16,7 @@ ExecutionPlan מוגדר עם plan_version="1", רשימת צמתים ויחסי
 
 | פעולה | הגדרות מרכזיות | משמעות |
 |---|---|---|
-| scan | relation | קורא relation מתוך Arrow Catalog. |
+| scan | relation | קורא relation מתוך Arrow או Parquet Catalog. |
 | filter | input, predicate | מסנן שורות לפי AST של ביטויים. |
 | project | input, columns | מחשב עמודות חדשות ומקרין עמודות רצויות. |
 | join | left, right, kind, on, select | inner/left/right/full equijoin עם בחירת שדות מפורשת. |
@@ -28,35 +28,26 @@ ExecutionPlan מוגדר עם plan_version="1", רשימת צמתים ויחסי
 
 ביטויים אינם SQL חופשי. AST תומך בעמודות, literals ואופרטורים מוגדרים (השוואה, בוליאני, חשבון, IN, בדיקות NULL, lower/upper, concat ו־coalesce). שמות relations ועמודות עוברים ולידציה כמזהים. literals עוברים escaping. הקומפיילר יוצר CTEs מייצגים לכל צומת, ו־DataFusion מבצע אופטימיזציה על התוכנית היחסית.
 
-## דוגמת תוכנית
+## Parquet staging
 
-    plan = {
-        "plan_version": "1",
-        "nodes": [
-            {"id": "cells", "op": "scan", "relation": "cells"},
-            {
-                "id": "valid_cells",
-                "op": "filter",
-                "input": "cells",
-                "predicate": {
-                    "op": "is_not_null",
-                    "args": [{"column": "value_text"}],
-                },
-            },
-            {
-                "id": "selected",
-                "op": "project",
-                "input": "valid_cells",
-                "columns": [
-                    {"name": "sheet", "expr": {"column": "sheet_name"}},
-                    {"name": "value", "expr": {"column": "value_text"}},
-                ],
-            },
-        ],
-        "outputs": [{"relation": "clean_cells", "node": "selected"}],
-    }
+ברירת מחדל נשארת storage="memory", שמחזירה pyarrow.Tables. עבור קטלוגים גדולים:
 
-יחסי הפלט חייבים להתאים לכל היחסים בחוזה היעד, ושמות וסדר העמודות חייבים להיות זהים. טיפוסי Arrow ו־nullability נבדקים על כל batch לפני כתיבתו ליעד.
+    with read_xlsx_arrow(
+        "book.xlsx",
+        storage="parquet",
+        batch_size=32768,
+        staging_directory="/var/tmp/xlsx-staging",
+    ) as catalog:
+        result = write_execution_plan_results(catalog, target, plan, sink)
+
+במצב זה:
+- write_xlsx_inventory() מזרים רשומות תאים ומבני XML ל־Parquet collector.
+- ה־collector יוצר Parquet relation נפרד לכל סוג רשומה וכותב במנות מוגבלות.
+- ArrowCatalog.tables מחזיק ParquetRelation descriptors עם נתיב, שמות עמודות ומספר שורות.
+- DataFusion רושם כל relation דרך SessionContext.register_parquet() וקורא אותו מהדיסק.
+- קובצי ה־staging נמחקים בעת יציאה מה־with או catalog.close().
+
+ה־XLSX המקורי נשמר פעם אחת ב־SourceRecord.raw_blob כדי להבטיח byte-for-byte fidelity. לכן המודל אינו חסר זיכרון לחלוטין: ה־source snapshot וה־shared strings מוגבלים/נשמרים בזיכרון. עם זאת, relation rows ו־uncompressed package-part BLOBs אינם חייבים להיות materialized יחד.
 
 ## התקנה
 
@@ -73,16 +64,10 @@ ExecutionPlan מוגדר עם plan_version="1", רשימת צמתים ויחסי
         write_execution_plan_results,
     )
 
-    catalog = read_xlsx_arrow("book.xlsx")
-    target = TargetContract.from_dict(target_definition)
-    plan = ExecutionPlan.from_dict(plan_definition)
-
-    result = write_execution_plan_results(
-        catalog,
-        target,
-        plan,
-        MyArrowSink(),
-    )
+    with read_xlsx_arrow("book.xlsx", storage="parquet") as catalog:
+        target = TargetContract.from_dict(target_definition)
+        plan = ExecutionPlan.from_dict(plan_definition)
+        result = write_execution_plan_results(catalog, target, plan, MyArrowSink())
 
 ArrowSink מממש begin(source, target_contract), write_batch(relation, record_batch), commit() ו־rollback(). הוא אחראי לחיבור, ליצירת טבלאות היעד ולטרנזקציות. מנוע ההמרה אינו תלוי בספק DB.
 
@@ -97,11 +82,8 @@ ArrowSink מממש begin(source, target_contract), write_batch(relation, record_
 - schemas/plan.cue — #ExecutionPlan ופעולות ה־DAG.
 
     from xlsxflow import validate_with_cue
-
     validate_with_cue(target_definition, "target", "#TargetContract")
     validate_with_cue(plan_definition, "plan", "#ExecutionPlan")
-
-שכבת Python מספקת ולידציה מוקדמת ל־TargetContract ול־ExecutionPlan. CUE מוסיף אימות הצהרתי פורמלי ושימוש חוזר בסכמות מחוץ ל־Python.
 
 ## Substrait
 
@@ -109,11 +91,10 @@ DataFusionEngine.substrait_json(sql) מפיק ייצוג JSON, ו־substrait_byt
 
 Substrait מייצג תוכניות יחסיות. הוא אינו מחליף את קטלוג OPC ואינו מתאר את הבתים של חלקי ZIP. תוכן של חלק מוטמע נשאר BLOB אטום.
 
-## ביצועים, שימור ואחריות
+## שימור ואחריות
 
-- read_xlsx_arrow() שומרת את ה־XLSX המקורי פעם אחת. חלקי ZIP נקראים ומחושבים להם SHA-256 במקטעים של 1 MiB; כברירת מחדל אין העתקת BLOBs לטבלאות Arrow.
-- catalog.read_part_bytes(name) שולפת חלק יחיד לפי דרישה מהמקור השמור. אפשר להפעיל include_part_blobs=True אם היעד דורש עמודות בינאריות ב־Arrow.
-- iter_xlsx_cells() ו־iter_xlsx_structures() מספקים iterparse מדורג למקור; read_xlsx_cells() ו־read_xlsx_structures() נשארו wrappers שמחזירים tuples. עם זאת, write_xlsx_inventory() ו־read_xlsx_arrow() עדיין אוספים את רשומות/טבלאות הביניים בזיכרון. נדרש שלב נוסף שמחבר את ה־iterators לכתיבת batches ול־Parquet staging כדי לקבל ZIP-to-DB streaming מלא.
+- read_xlsx_arrow() שומרת את ה־XLSX המקורי פעם אחת.
+- package-part contents נשארים מחוץ ל־Arrow/Parquet כברירת מחדל ונשלפים לפי דרישה.
 - DataFusion אינו כותב בעצמו לכל DB. ה־sink/connector הוא שכבת היעד.
 - מפתחות ראשיים מוגדרים בחוזה, אך האכיפה הפיזית היא באחריות היעד.
 - שמירת BLOB המקור וחלקי OPC אינה תלויה בתוצאות DataFusion.

@@ -207,6 +207,15 @@ class MappingPlan:
 
 
 @dataclass(frozen=True)
+class ParquetRelation:
+    """Disk-backed Arrow relation registered lazily by DataFusion."""
+
+    path: str
+    column_names: tuple[str, ...]
+    row_count: int
+
+
+@dataclass(frozen=True)
 class ConversionResult:
     source_id: str
     source_sha256: str
@@ -247,10 +256,22 @@ def _arrow_type_matches(pa: Any, logical_type: str, data_type: Any) -> bool:
         "uint64": pa.types.is_uint64,
         "float32": pa.types.is_float32,
         "float64": pa.types.is_float64,
-        "utf8": lambda item: pa.types.is_string(item) or pa.types.is_large_string(item),
-        "binary": lambda item: pa.types.is_binary(item) or pa.types.is_large_binary(item),
+        "utf8": lambda item: (
+            pa.types.is_string(item)
+            or pa.types.is_large_string(item)
+            or getattr(pa.types, "is_string_view", lambda value: False)(item)
+        ),
+        "binary": lambda item: (
+            pa.types.is_binary(item)
+            or pa.types.is_large_binary(item)
+            or getattr(pa.types, "is_binary_view", lambda value: False)(item)
+        ),
         "date32": pa.types.is_date32,
         "timestamp": pa.types.is_timestamp,
-        "json": lambda item: pa.types.is_string(item) or pa.types.is_large_string(item),
+        "json": lambda item: (
+            pa.types.is_string(item)
+            or pa.types.is_large_string(item)
+            or getattr(pa.types, "is_string_view", lambda value: False)(item)
+        ),
     }
     return bool(checks[logical_type](data_type))

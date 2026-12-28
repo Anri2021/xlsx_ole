@@ -640,3 +640,79 @@ def test_arrow_default_omits_part_blobs_even_when_inventory_options_are_supplied
     source_bytes, _ = _minimal_xlsx()
     catalog = read_xlsx_arrow(source_bytes, options=InventoryOptions(max_entries=100))
     assert "raw_blob" not in catalog.tables["package_parts"].column_names
+
+
+def test_parquet_staged_catalog_registers_disk_relations_and_runs_datafusion(tmp_path):
+    pytest.importorskip("datafusion")
+    import sqlite3
+    from pathlib import Path
+
+    from xlsxflow import ParquetRelation, read_xlsx_arrow, write_datafusion_results
+    from examples.sqlite_arrow_sink import SQLiteArrowSink
+
+    source_bytes, opaque_payload = _minimal_xlsx()
+    staged_path = None
+    with read_xlsx_arrow(
+        source_bytes,
+        storage="parquet",
+        batch_size=2,
+        staging_directory=tmp_path,
+    ) as catalog:
+        assert catalog.storage == "parquet"
+        assert catalog.report.complete
+        assert catalog.source.raw_blob == source_bytes
+        assert isinstance(catalog.tables["cells"], ParquetRelation)
+        assert "raw_blob" not in catalog.tables["package_parts"].column_names
+        assert "raw_blob" not in catalog.tables["sources"].column_names
+        staged_path = Path(catalog.tables["cells"].path)
+        assert staged_path.is_file()
+        assert catalog.tables["cells"].row_count == 1
+        assert catalog.read_part_bytes("xl/embeddings/object.bin") == opaque_payload
+
+        target = TargetContract.from_dict({
+            "contract_version": "1",
+            "relations": [{
+                "name": "cell_values",
+                "columns": [
+                    {"name": "cell_ref", "type": "utf8", "nullable": False},
+                    {"name": "value", "type": "utf8"},
+                ],
+                "primary_key": ["cell_ref"],
+            }],
+        })
+        mapping = MappingPlan.from_dict({
+            "mapping_version": "1",
+            "relations": [{
+                "source_relation": "cells",
+                "target_relation": "cell_values",
+                "projections": [
+                    {"target_column": "cell_ref", "source_column": "cell_reference"},
+                    {"target_column": "value", "source_column": "value_raw"},
+                ],
+            }],
+        })
+
+        with sqlite3.connect(":memory:") as connection:
+            result = write_datafusion_results(
+                catalog, target, mapping, SQLiteArrowSink(connection)
+            )
+            assert result.row_counts == {"cell_values": 1}
+            assert connection.execute(
+                "SELECT cell_ref, value FROM cell_values"
+            ).fetchone() == ("A1", "17")
+            assert connection.execute(
+                "SELECT raw_blob FROM _xlsxflow_sources"
+            ).fetchone()[0] == source_bytes
+
+    assert staged_path is not None
+    assert not staged_path.exists()
+
+
+def test_parquet_staging_rejects_invalid_batch_size_and_storage(tmp_path):
+    from xlsxflow import read_xlsx_arrow
+
+    source_bytes, _ = _minimal_xlsx()
+    with pytest.raises(ValueError, match="storage must be"):
+        read_xlsx_arrow(source_bytes, storage="unknown")
+    with pytest.raises(ValueError, match="batch_size must be"):
+        read_xlsx_arrow(source_bytes, storage="parquet", batch_size=0)
