@@ -12,30 +12,93 @@ from .model import (
     SheetRecord, SourceRecord, StructureRecord, CatalogSink,
 )
 
-def _snapshot_source(source: Any) -> tuple[bytes, str | None]:
-    if isinstance(source, (bytes, bytearray, memoryview)):
-        return bytes(source), None
+def _snapshot_source(
+    source: Any,
+    *,
+    storage: str = "memory",
+    directory: str | Path | None = None,
+) -> tuple[bytes | None, str | None, int, str, str | None]:
+    """Create an immutable source snapshot and hash it in bounded chunks if file-backed."""
+    if storage not in {"memory", "file"}:
+        raise ValueError("source_storage must be 'memory' or 'file'")
+
+    file_name: str | None = None
     if isinstance(source, (str, Path)):
-        path = Path(source).expanduser()
-        return path.read_bytes(), path.name
-    if hasattr(source, "read"):
-        position = None
-        try:
-            position = source.tell()
-        except (AttributeError, OSError):
-            pass
-        raw = source.read()
-        if position is not None:
-            try:
-                source.seek(position)
-            except (AttributeError, OSError):
-                pass
-        if not isinstance(raw, (bytes, bytearray, memoryview)):
-            raise TypeError("file-like source must return bytes")
+        source_path = Path(source).expanduser()
+        file_name = source_path.name
+    elif hasattr(source, "read"):
         name = getattr(source, "name", None)
         file_name = Path(str(name)).name if isinstance(name, (str, Path)) else None
-        return bytes(raw), file_name
-    raise TypeError("source must be bytes-like, a filesystem path, or a binary file object")
+    elif not isinstance(source, (bytes, bytearray, memoryview)):
+        raise TypeError("source must be bytes-like, a filesystem path, or a binary file object")
+
+    if storage == "memory":
+        if isinstance(source, (bytes, bytearray, memoryview)):
+            raw = bytes(source)
+        elif isinstance(source, (str, Path)):
+            raw = Path(source).expanduser().read_bytes()
+        else:
+            position = None
+            try:
+                position = source.tell()
+            except (AttributeError, OSError):
+                pass
+            raw = source.read()
+            if position is not None:
+                try:
+                    source.seek(position)
+                except (AttributeError, OSError):
+                    pass
+            if not isinstance(raw, (bytes, bytearray, memoryview)):
+                raise TypeError("file-like source must return bytes")
+            raw = bytes(raw)
+        digest = hashlib.sha256(raw).hexdigest()
+        return raw, file_name, len(raw), digest, None
+
+    if directory is None:
+        raise ValueError("source_directory is required when source_storage='file'")
+    target_directory = Path(directory)
+    target_directory.mkdir(parents=True, exist_ok=True)
+    snapshot_path = target_directory / "source_snapshot.xlsx"
+    digest = hashlib.sha256()
+    byte_size = 0
+
+    owned_stream = None
+    original_position = None
+    if isinstance(source, (bytes, bytearray, memoryview)):
+        reader = io.BytesIO(bytes(source))
+    elif isinstance(source, (str, Path)):
+        owned_stream = Path(source).expanduser().open("rb")
+        reader = owned_stream
+    else:
+        reader = source
+        try:
+            original_position = reader.tell()
+        except (AttributeError, OSError):
+            pass
+
+    try:
+        with snapshot_path.open("wb") as output:
+            while True:
+                chunk = reader.read(1024 * 1024)
+                if not chunk:
+                    break
+                if not isinstance(chunk, (bytes, bytearray, memoryview)):
+                    raise TypeError("file-like source must return bytes")
+                chunk = bytes(chunk)
+                output.write(chunk)
+                digest.update(chunk)
+                byte_size += len(chunk)
+    finally:
+        if owned_stream is not None:
+            owned_stream.close()
+        elif original_position is not None:
+            try:
+                reader.seek(original_position)
+            except (AttributeError, OSError):
+                pass
+
+    return None, file_name, byte_size, digest.hexdigest(), str(snapshot_path)
 
 def _column_name(number: int) -> str:
     result = ""
@@ -58,6 +121,8 @@ def write_xlsx_inventory(
     *,
     options: InventoryOptions | None = None,
     source_id: str | None = None,
+    source_storage: str = "memory",
+    source_directory: str | Path | None = None,
 ) -> InventoryReport:
     """Write an XLSX inventory to any transactional sink; no database is imported.
 
@@ -75,8 +140,10 @@ def write_xlsx_inventory(
         raise TypeError("options must be an InventoryOptions instance")
     if not isinstance(options.include_package_part_blobs, bool):
         raise TypeError("include_package_part_blobs must be boolean")
-    source_blob, file_name = _snapshot_source(source)
-    source_sha256 = hashlib.sha256(source_blob).hexdigest()
+    source_blob, file_name, source_size, source_sha256, source_path = _snapshot_source(
+        source, storage=source_storage, directory=source_directory
+    )
+    parser_source = source_path if source_path is not None else source_blob
     stable_source_id = source_sha256 if source_id is None else source_id
     if not isinstance(stable_source_id, str) or not stable_source_id.strip():
         raise ValueError("source_id must be a non-empty string")
@@ -88,27 +155,27 @@ def write_xlsx_inventory(
 
     # Complete the source-side inventory before opening a destination transaction.
     parts = read_xlsx_package_parts(
-        source_blob, **common, max_part_size=options.max_part_size,
+        parser_source, **common, max_part_size=options.max_part_size,
         include_blobs=options.include_package_part_blobs,
     )
     manifest = read_xlsx_manifest(
-        io.BytesIO(source_blob), **common, include_blobs=False,
+        io.BytesIO(source_blob) if source_blob is not None else parser_source, **common, include_blobs=False,
     )
-    sheets = read_xlsx_sheets(source_blob, **common)
+    sheets = read_xlsx_sheets(parser_source, **common)
     # Keep the large worksheet and XML catalogs lazy. Each record is emitted
     # to the destination as its underlying XML element closes.
-    cells = iter_xlsx_cells(source_blob, manifest.sheets, **common)
+    cells = iter_xlsx_cells(parser_source, manifest.sheets, **common)
     structures = iter_xlsx_structures(
-        source_blob, **common, max_total_elements=options.max_structure_elements,
+        parser_source, **common, max_total_elements=options.max_structure_elements,
     )
-    relationships = read_xlsx_relationships(source_blob, **common)
+    relationships = read_xlsx_relationships(parser_source, **common)
     objects = read_xlsx_objects(
-        source_blob, **common, max_object_size=options.max_object_size,
+        parser_source, **common, max_object_size=options.max_object_size,
     )
 
     source_record = SourceRecord(
-        source_id=stable_source_id, file_name=file_name, byte_size=len(source_blob),
-        sha256=source_sha256, raw_blob=source_blob,
+        source_id=stable_source_id, file_name=file_name, byte_size=source_size,
+        sha256=source_sha256, raw_blob=source_blob, source_path=source_path,
     )
     part_records = tuple(PackagePartRecord(
         source_id=stable_source_id, part_name=item.part_name,
@@ -378,7 +445,7 @@ def write_xlsx_inventory(
         raise
 
     incomplete_reasons = tuple(dict.fromkeys(incomplete_reasons))
-    return InventoryReport(stable_source_id, file_name, len(source_blob), source_sha256,
+    return InventoryReport(stable_source_id, file_name, source_size, source_sha256,
         len(part_records), len(sheet_records), len(relationship_records), cell_count,
         structure_count, len(object_records), len(control_records), cfb_container_count,
         records_written, len(diagnostic_records), not incomplete_reasons, incomplete_reasons)

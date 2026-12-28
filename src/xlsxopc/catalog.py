@@ -28,27 +28,17 @@ _NON_OBJECT_RELATIONSHIPS = {
 }
 
 
-def _source_bytes(source) -> bytes:
+def _zip_source(source):
     if isinstance(source, (bytes, bytearray, memoryview)):
-        return bytes(source)
-    if isinstance(source, (str, Path)):
-        return Path(source).read_bytes()
-    if hasattr(source, "read"):
-        position = None
-        try:
-            position = source.tell()
-        except (AttributeError, OSError):
-            pass
-        data = source.read()
-        if position is not None:
-            try:
-                source.seek(position)
-            except (AttributeError, OSError):
-                pass
-        if not isinstance(data, (bytes, bytearray, memoryview)):
-            raise TypeError("file-like source must return bytes")
-        return bytes(data)
-    raise TypeError("source must be bytes-like, a path, or a binary file object")
+        return io.BytesIO(bytes(source))
+    return source
+
+
+def _open_zip(source):
+    try:
+        return zipfile.ZipFile(_zip_source(source))
+    except (OSError, TypeError, ValueError, zipfile.BadZipFile) as exc:
+        raise XlsxOpcError("source is not a valid XLSX/OPC ZIP package") from exc
 
 
 def _local(tag: str) -> str:
@@ -151,8 +141,7 @@ def read_xlsx_sheets(source, *, max_entries=100_000,
                      max_total_uncompressed=512 * 1024 * 1024,
                      max_xml_size=16 * 1024 * 1024) -> tuple[XlsxSheetRecord, ...]:
     """Read all workbook sheet declarations, including chart sheets and hidden sheets."""
-    raw = _source_bytes(source)
-    with zipfile.ZipFile(io.BytesIO(raw)) as package:
+    with _open_zip(source) as package:
         _, names = _validate_names(package, max_entries, max_total_uncompressed)
         content_types = _content_types(package, names, max_xml_size)
         workbook_part = "xl/workbook.xml"
@@ -204,8 +193,7 @@ def read_xlsx_objects(source, *, max_entries=100_000,
         or max_object_size < 1
     ):
         raise ValueError("max_object_size must be a positive integer or None")
-    raw = _source_bytes(source)
-    with zipfile.ZipFile(io.BytesIO(raw)) as package:
+    with _open_zip(source) as package:
         infos, names = _validate_names(package, max_entries, max_total_uncompressed)
         content_types = _content_types(package, names, max_xml_size)
         sheet_records = read_xlsx_sheets(
@@ -382,13 +370,12 @@ def read_xlsx_object_blobs(source, *, max_entries=100_000,
         or max_object_size < 1
     ):
         raise ValueError("max_object_size must be a positive integer or None")
-    raw = _source_bytes(source)
     objects = read_xlsx_objects(
-        raw, max_entries=max_entries, max_total_uncompressed=max_total_uncompressed,
+        source, max_entries=max_entries, max_total_uncompressed=max_total_uncompressed,
         max_object_size=max_object_size,
     )
     blobs = []
-    with zipfile.ZipFile(io.BytesIO(raw)) as package:
+    with _open_zip(source) as package:
         for item in objects:
             if item.is_external or not item.target_part or item.read_status != "read":
                 continue

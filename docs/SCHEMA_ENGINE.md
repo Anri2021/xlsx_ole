@@ -116,3 +116,13 @@ Substrait מייצג תוכניות יחסיות. הוא אינו מחליף א�
 - DataFusion אינו כותב בעצמו לכל DB. ה־sink/connector הוא שכבת היעד.
 - מפתחות ראשיים מוגדרים בחוזה, אך האכיפה הפיזית היא באחריות היעד.
 - שמירת BLOB המקור וחלקי OPC אינה תלויה בתוצאות DataFusion.
+
+## מקור XLSX file-backed
+
+לצמצום שיא הזיכרון בקבצים גדולים, `read_xlsx_arrow(..., source_storage="file")` יוצר snapshot מדויק של המקור בדיסק ומחשב hash בהעתקה בחתיכות מוגבלות. `xlsxopc` פותח את ה־ZIP ישירות מהנתיב, וגם קריאת גיליונות, אובייקטים, תאים ומבני XML אינה קוראת את כל קובץ המקור ל־bytes.
+
+האפשרויות הן:
+- `source_storage="memory"` — תאימות לאחור; `SourceRecord.raw_blob` מכיל bytes.
+- `source_storage="file"` — `raw_blob=None`, ו־`source_path` מצביע ל־snapshot זמני. אפשר להשתמש ב־`SourceRecord.open()`, `read_bytes()` או `iter_chunks()`.
+
+כאשר `source_storage="file"` יש להשתמש ב־ArrowCatalog כ־context manager או לקרוא ל־`close()`. סגירתו מוחקת את קובץ המקור הזמני; אין לשמור את `source_path` מעבר למחזור החיים של הקטלוג. מתאם יעד שזקוק ל־BLOB יכול לקרוא `iter_chunks()` ולהזרים אותו ישירות לאחסון.

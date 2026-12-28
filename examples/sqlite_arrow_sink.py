@@ -83,20 +83,40 @@ class SQLiteArrowSink:
                     raw_blob BLOB NOT NULL
                 )"""
             )
-            self.connection.execute(
-                """INSERT OR REPLACE INTO _xlsxflow_sources
-                   (source_id, file_name, byte_size, sha256, raw_blob)
-                   VALUES (?, ?, ?, ?, ?)""",
-                (
-                    source.source_id, source.file_name, source.byte_size,
-                    source.sha256, source.raw_blob,
-                ),
-            )
+            self._persist_source(source)
             for relation in target.relations:
                 self._ensure_relation(relation)
         except Exception:
             self.rollback()
             raise
+
+    def _persist_source(self, source: Any) -> None:
+        """Persist the exact source, streaming file-backed snapshots when supported."""
+        insert = """INSERT OR REPLACE INTO _xlsxflow_sources
+            (source_id, file_name, byte_size, sha256, raw_blob)
+            VALUES (?, ?, ?, ?, ?)"""
+        parameters = (source.source_id, source.file_name, source.byte_size, source.sha256)
+
+        if source.raw_blob is not None:
+            self.connection.execute(insert, (*parameters, source.raw_blob))
+            return
+
+        blob_open = getattr(self.connection, "blobopen", None)
+        if source.source_path is not None and callable(blob_open):
+            cursor = self.connection.execute(
+                """INSERT OR REPLACE INTO _xlsxflow_sources
+                   (source_id, file_name, byte_size, sha256, raw_blob)
+                   VALUES (?, ?, ?, ?, zeroblob(?))""",
+                (*parameters, source.byte_size),
+            )
+            rowid = cursor.lastrowid
+            with blob_open("_xlsxflow_sources", "raw_blob", rowid, readonly=False) as blob:
+                for chunk in source.iter_chunks():
+                    blob.write(chunk)
+            return
+
+        # Python 3.10 and older SQLite builds without incremental BLOB I/O.
+        self.connection.execute(insert, (*parameters, source.read_bytes()))
 
     def _ensure_relation(self, relation: Any) -> None:
         definitions = []

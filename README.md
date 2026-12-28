@@ -128,3 +128,19 @@ xlsxopc.iter_xlsx_cells() ו־xlsxopc.iter_xlsx_structures() קוראים worksh
 המקור המקורי נשמר כ־bytes אחד ב־SourceRecord כדי להבטיח שימור byte-for-byte וקריאה עצלה של חלקים בינאריים. לכן עדיין יש עלות זיכרון בגודל קובץ ה־XLSX המקורי ובטבלאות lookup מוגבלות (למשל shared strings). אין לטעון שזרם הבתים המקורי מועבר ללא buffering כלל. הזרמת רשומות הקטלוג וה־relations ל־Parquet, עם זאת, אינה תלויה עוד במספר התאים כגודל אובייקט Python יחיד.
 
 ראו docs/ARCHITECTURE.md, docs/SCHEMA_ENGINE.md, docs/DATABASE_CONTRACT.md, docs/XLSXOPC.md, ומתאם SQLite ב־examples/sqlite_arrow_sink.py.
+
+### שימור מקור חסכוני בזיכרון
+
+לצד ברירת המחדל התואמת לאחור (`source_storage="memory"`), ניתן לבחור `source_storage="file"`. במצב זה המקור מועתק לקובץ snapshot זמני תוך חישוב SHA-256 בחתיכות של 1 MiB; קוראי ZIP/XML פותחים את הקובץ ישירות ואינם טוענים עותק נוסף של כל ה־XLSX לזיכרון.
+
+```python
+with read_xlsx_arrow(
+    "large.xlsx",
+    storage="parquet",
+    source_storage="file",
+    batch_size=32768,
+) as catalog:
+    result = write_execution_plan_results(catalog, target, plan, sink)
+```
+
+במצב זה `catalog.source.raw_blob` הוא `None`, ו־`catalog.source.source_path`, `read_bytes()` ו־`iter_chunks()` מספקים גישה למקור. יש להשתמש ב־catalog כ־context manager כדי שקובץ ה־snapshot וקובצי Parquet יימחקו בסיום. מתאמי יעד יכולים להזרים את המקור ל־BLOB; מתאם SQLite לדוגמה משתמש ב־incremental BLOB I/O כשזמין.

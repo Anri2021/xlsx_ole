@@ -78,10 +78,16 @@ def _read_source(source: Any) -> bytes:
     raise TypeError("source must be bytes-like, a path, or a binary file object")
 
 
+def _zip_source(source):
+    if isinstance(source, (bytes, bytearray, memoryview)):
+        return io.BytesIO(bytes(source))
+    return source
+
+
 def _open_zip(source):
     try:
-        return zipfile.ZipFile(io.BytesIO(_read_source(source)))
-    except (OSError, zipfile.BadZipFile) as exc:
+        return zipfile.ZipFile(_zip_source(source))
+    except (OSError, TypeError, ValueError, zipfile.BadZipFile) as exc:
         raise XlsxCatalogError("source is not a valid XLSX/OPC ZIP package") from exc
 
 
@@ -375,16 +381,15 @@ def iter_xlsx_cells(
 
     if not isinstance(max_xml_size, int) or isinstance(max_xml_size, bool) or max_xml_size < 1:
         raise ValueError("max_xml_size must be a positive integer")
-    source_blob = _read_source(source)
     if sheets is None:
         sheets = read_xlsx_manifest(
-            io.BytesIO(source_blob),
+            _zip_source(source),
             max_entries=max_entries,
             max_total_uncompressed=max_total_uncompressed,
             max_xml_size=max_xml_size,
         ).sheets
 
-    with _open_zip(source_blob) as package:
+    with _open_zip(source) as package:
         infos, names, _ = _validate_package(package, max_entries, max_total_uncompressed)
         info_by_name = {item.filename: item for item in infos}
         _, shared_strings_part = _workbook_and_shared_strings_parts(
@@ -565,16 +570,15 @@ def iter_xlsx_structures(
     if not isinstance(max_total_elements, int) or isinstance(max_total_elements, bool) or max_total_elements < 1:
         raise ValueError("max_total_elements must be a positive integer")
 
-    source_blob = _read_source(source)
     manifest = read_xlsx_manifest(
-        io.BytesIO(source_blob),
+        _zip_source(source),
         max_entries=max_entries,
         max_total_uncompressed=max_total_uncompressed,
         max_xml_size=max_xml_size,
     )
     sheet_by_part = {sheet.part_name: sheet for sheet in manifest.sheets}
 
-    with _open_zip(source_blob) as package:
+    with _open_zip(source) as package:
         infos, names, _ = _validate_package(package, max_entries, max_total_uncompressed)
         xml_parts = [
             info for info in infos
@@ -785,8 +789,7 @@ def read_xlsx_structures(
 
     Use iter_xlsx_structures() to consume the same records incrementally.
     """
-    source_blob = _read_source(source)
-    with _open_zip(source_blob) as package:
+    with _open_zip(source) as package:
         infos, _, _ = _validate_package(package, max_entries, max_total_uncompressed)
     part_order = {
         info.filename: index
@@ -797,7 +800,7 @@ def read_xlsx_structures(
         )
     }
     records = tuple(iter_xlsx_structures(
-        source_blob,
+        source,
         max_entries=max_entries,
         max_total_uncompressed=max_total_uncompressed,
         max_xml_size=max_xml_size,

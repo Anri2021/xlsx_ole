@@ -67,3 +67,9 @@ olecore נשאר חבילת תאימות מבודדת ואינו חלק ממסל
 ה־sink מממש begin(source, database_contract), write_batch(relation, batch), commit() ו־rollback(). הוא יכול לתרגם את היחסים לטבלאות SQL, מסמכים/collections, nodes/edges או key/value entries.
 
 המודל הוא בסיס כללי משותף ולא תחליף להרחבות ספק. תכונות כגון indexes מיוחדים, TTL, partitioning, consistency/transaction semantics או מנגנוני הרשאות חייבות להיות מתוארות בהרחבות מפורשות של adapter, ולא להיכנס למודל הליבה באופן מנחש.
+
+## Snapshot מקור file-backed
+
+`read_xlsx_arrow(source_storage="file")` שומר את קובץ המקור המקורי בקובץ snapshot זמני, תוך hashing בחתיכות. `SourceRecord.raw_blob` אינו נטען לזיכרון; `source_path` מצביע לקובץ, ו־`open()`, `read_bytes()` ו־`iter_chunks()` מספקים ממשק אחיד. ה־snapshot שייך ל־ArrowCatalog ונמחק בעת `close()`.
+
+מתאמי יעד צריכים להעדיף `iter_chunks()` כאשר הם כותבים את ה־XLSX המקורי כ־BLOB. מתאם SQLite לדוגמה משתמש ב־`Connection.blobopen()` אם גרסת Python/SQLite תומכת בכך, וב־fallback קורא את המקור בשלמותו.
