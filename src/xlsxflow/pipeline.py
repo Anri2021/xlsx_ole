@@ -140,6 +140,11 @@ def write_datafusion_results(
     executor.register_tables(catalog.tables)
     queries = compile_mapping_queries(catalog.tables, target, mapping)
 
+    # Validate planned schemas even when a query returns zero batches. Without
+    # this check an incompatible empty result could bypass validate_batch().
+    for relation_name, sql in queries.items():
+        target.validate_schema(relation_name, executor.schema(sql))
+
     # Produce portable plans before opening the destination transaction. These
     # plans are portable relational IR, not a serializer for arbitrary binaries.
     plans = {
