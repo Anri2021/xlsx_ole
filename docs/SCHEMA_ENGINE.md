@@ -152,3 +152,28 @@ Explicit mapping casts support all scalar logical types plus parameterized decim
 ## מגבלת גודל XML של worksheet
 
 `InventoryOptions.max_xml_size` מגבילה קובצי metadata קטנים (workbook, relationships, drawings ו־properties). `max_worksheet_xml_size` היא מגבלה נפרדת ל־worksheet; ברירת המחדל `None` משתמשת ב־`max_total_uncompressed`. סריקת manifest של worksheet נעשית ב־iterparse ושומרת רק subtree של descriptor נוכחי (`oleObject` או `control`), במקום לטעון עץ worksheet מלא. גם קטלוג תאים ומבני XML פועל בזרימה ומשחרר nodes אחרי עיבודם.
+
+
+## Extended DAG operators
+
+The declarative plan supports additional operations for nested and analytical data:
+
+- `explode` expands a list/map column into one row per element while preserving the other source columns. The expanded value replaces the source collection column by default; `output_column` can rename it. `outer: true` uses DataFusion `unnest_outer` so NULL/empty collections produce a row with a NULL element.
+- `window` appends `row_number`, `rank`, `dense_rank`, `lag`, `lead`, and windowed `count`/`sum`/`avg`/`min`/`max`. Partition and ordering keys are explicit and validated against input columns.
+- Expression `if_else` compiles to CASE WHEN.
+- Expression `cast` and `try_cast` use a strict whitelist of scalar logical types. No raw SQL types or fragments are accepted.
+
+Example plan fragment:
+
+```json
+{
+  "id": "expanded",
+  "op": "explode",
+  "input": "source",
+  "column": "tags",
+  "output_column": "tag",
+  "outer": false
+}
+```
+
+Window plans declare `partition_by`, `order_by`, and named functions; the compiler adds their outputs while preserving source columns. DataFusion validates the resulting Arrow schema against the declared target contract before a destination transaction begins.
