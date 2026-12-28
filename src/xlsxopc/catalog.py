@@ -196,7 +196,7 @@ def read_xlsx_objects(source, *, max_entries=100_000,
         infos, names = _validate_names(package, max_entries, max_total_uncompressed)
         content_types = _content_types(package, names, max_xml_size)
         sheet_records = read_xlsx_sheets(
-            raw, max_entries=max_entries,
+            source, max_entries=max_entries,
             max_total_uncompressed=max_total_uncompressed, max_xml_size=max_xml_size,
         )
         sheet_by_part = {sheet.part_name: sheet for sheet in sheet_records if sheet.part_name}
