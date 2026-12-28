@@ -247,3 +247,67 @@ def test_inventory_rejects_worksheet_over_explicit_worksheet_limit_before_begin(
     assert sink.source is None
     assert not sink.committed
     assert not sink.rolled_back
+
+
+def _workbook_with_shared_strings(path: Path, *, text_size: int = 4_000) -> None:
+    entries = _workbook(path)
+    workbook_rels = entries["xl/_rels/workbook.xml.rels"]
+    entries["xl/_rels/workbook.xml.rels"] = workbook_rels.replace(
+        b"</Relationships>",
+        f'<Relationship Id="rStrings" Type="{R_NS}/sharedStrings" Target="sharedStrings.xml"/></Relationships>'.encode(),
+    )
+    sheet = entries["xl/worksheets/sheet1.xml"]
+    entries["xl/worksheets/sheet1.xml"] = sheet.replace(
+        b'<c r="A1"><v>17</v></c>',
+        b'<c r="A1" t="s"><v>0</v></c>',
+    )
+    value = "shared-" + ("x" * text_size)
+    entries["xl/sharedStrings.xml"] = (
+        f'<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+        f'<si><r><t>{value}</t></r></si></sst>'
+    ).encode()
+    with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        for name, payload in entries.items():
+            archive.writestr(name, payload)
+
+
+def test_inventory_uses_separate_shared_string_limit_and_interprets_string(tmp_path):
+    path = tmp_path / "shared-strings-contract.xlsx"
+    _workbook_with_shared_strings(path)
+    sink = MemorySink()
+
+    report = write_xlsx_inventory(
+        path,
+        sink,
+        options=InventoryOptions(
+            max_xml_size=1_024,
+            max_shared_strings_size=8_192,
+            include_package_part_blobs=False,
+        ),
+    )
+
+    assert report.complete
+    cell = next(record for record in sink.records if getattr(record, "cell_reference", None) == "A1")
+    assert cell.value_text == "shared-" + ("x" * 4_000)
+
+
+def test_inventory_rejects_shared_strings_over_limit_before_opening_sink(tmp_path):
+    path = tmp_path / "shared-strings-contract-limited.xlsx"
+    _workbook_with_shared_strings(path)
+    sink = MemorySink()
+
+    with pytest.raises(ValueError, match="max_shared_strings_size"):
+        write_xlsx_inventory(
+            path,
+            sink,
+            options=InventoryOptions(
+                max_xml_size=8_192,
+                max_shared_strings_size=1_024,
+                include_package_part_blobs=False,
+            ),
+        )
+
+    assert sink.source is None
+    assert sink.records == []
+    assert not sink.committed
+    assert not sink.rolled_back
