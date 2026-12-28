@@ -158,6 +158,16 @@ class SQLiteArrowSink:
                     "must be NOT NULL"
                 )
 
+        actual_primary_key = [
+            row[1] for row in sorted(actual, key=lambda item: item[5]) if row[5]
+        ]
+        expected_primary_key = list(relation.primary_key)
+        if actual_primary_key != expected_primary_key:
+            raise ValueError(
+                f"existing SQLite table {relation.name!r} has primary key "
+                f"{actual_primary_key}; target contract requires {expected_primary_key}"
+            )
+
     def write_batch(self, relation: str, batch: Any) -> None:
         self._require_active()
         assert self._target is not None
@@ -248,6 +258,32 @@ class SQLiteDatabaseSink:
             f"CREATE UNIQUE INDEX IF NOT EXISTS {_quote(index_name)} "
             f"ON {_quote(relation)} ({columns_sql})"
         )
+        metadata = self.connection.execute(
+            "SELECT tbl_name, sql FROM sqlite_master WHERE type = 'index' AND name = ?",
+            (index_name,),
+        ).fetchone()
+        if metadata is None or metadata[0] != relation:
+            raise ValueError(
+                f"existing SQLite index {index_name!r} is not attached to {relation!r}"
+            )
+        index_list = self.connection.execute(
+            f"PRAGMA index_list({_quote(relation)})"
+        ).fetchall()
+        index_info = next((item for item in index_list if item[1] == index_name), None)
+        if index_info is None or not bool(index_info[2]) or bool(index_info[4]):
+            raise ValueError(
+                f"existing SQLite index {index_name!r} must be a full unique index"
+            )
+        actual_columns = [
+            row[2] for row in self.connection.execute(
+                f"PRAGMA index_info({_quote(index_name)})"
+            ).fetchall()
+        ]
+        if actual_columns != list(columns):
+            raise ValueError(
+                f"existing SQLite index {index_name!r} has columns {actual_columns}; "
+                f"contract requires {list(columns)}"
+            )
 
     def write_batch(self, relation: str, batch: Any) -> None:
         if self._contract is None:
