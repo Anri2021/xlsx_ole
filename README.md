@@ -9,7 +9,7 @@
 | xlsxopc | קריאת ZIP/OPC של XLSX: חלקי החבילה, Content Types, Relationships, גיליונות, תאים ומבני XML. |
 | xlsxcontract | מודל רשומות ניטרלי ליעד, כולל שימור מקור ו־Package Parts. |
 | xlsxflow | המרת הקטלוג ל־Arrow, חוזי CUE, קומפילציית DAG והרצת DataFusion. |
-| CUE | הגדרת טיפוסים, אילוצים וחוזי קטלוג, יעד ותוכנית DAG. |
+| CUE | הגדרת חוזי קטלוג, יעד, DAG ויכולות מתאמי אחסון. |
 | Arrow | ייצוג עמודתי בזיכרון ו־RecordBatches להעברת תוצאות. |
 | Parquet | staging עמודתי על הדיסק ליחסי המקור לפני ביצוע DataFusion. |
 | Substrait | ייצוג נייד של תוכניות המרה יחסיות. |
@@ -39,7 +39,7 @@ xlsxduckdb נשאר מתאם אופציונלי ל־DuckDB, ו־applications/xls
 
     python -m pip install -e ".[engine]"
 
-אימות CUE בזמן ריצה דורש התקנה נפרדת של CUE CLI והוספת הפקודה cue ל־PATH. אין תלות Python חובה ב־Go או ב־CUE.
+אימות CUE בזמן ריצה דורש התקנה נפרדת של CUE CLI והוספת הפקודה cue ל־PATH. אפשר לאמת גם פרופיל יכולות מתאם באמצעות `validate_with_cue(profile, "capabilities", "#TargetCapabilities")`. אין תלות Python חובה ב־Go או ב־CUE.
 
 ## המרה פשוטה באמצעות MappingPlan
 
@@ -110,6 +110,8 @@ ArrowSink הוא הממשק היחיד שהמנוע דורש מהיעד: begin, 
 - target.cue — סכמת היעד היחסית.
 - mapping.cue — מיפוי עמודות פשוט.
 - plan.cue — חוזה תוכנית DAG.
+- database.cue — חוזה מודל מסד נתונים כללי.
+- capabilities.cue — יכולות מתאם יעד ודרישות שהוא מסוגל לאכוף.
 
 לכל מיפוי או תוכנית DAG מופקת תוכנית Substrait דרך DataFusionEngine.substrait_json() ו־substrait_bytes(). Substrait הוא ייצוג לתוכניות יחסיות; הוא אינו פורמט כללי לייצוג כל גרף OPC או תוכן בינארי.
 
