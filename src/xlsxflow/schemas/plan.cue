@@ -2,8 +2,7 @@ package xlsxflow
 
 #Identifier: string & =~"^[A-Za-z_][A-Za-z0-9_]*$"
 
-#Expr: (
-    {column: #Identifier} |
+#Expr: {column: #Identifier} |
     {literal: string | number | bool | null} |
     {
         op: "eq" | "ne" | "lt" | "lte" | "gt" | "gte" |
@@ -12,7 +11,6 @@ package xlsxflow
             "in" | "lower" | "upper" | "concat" | "coalesce"
         args: [...#Expr]
     }
-)
 
 #ScanNode: {
     id: #Identifier
