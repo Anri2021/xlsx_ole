@@ -294,8 +294,8 @@ def parse_logical_type(value: Any, label: str = "field") -> str | DataTypeSpec:
         if set(value) != {"kind", "fields"}:
             raise ValueError(f"struct type for {label} requires kind and fields")
         raw_fields = value.get("fields")
-        if not isinstance(raw_fields, list) or not raw_fields:
-            raise ValueError(f"struct type for {label} must define non-empty fields")
+        if not isinstance(raw_fields, list):
+            raise ValueError(f"struct type for {label} fields must be a list")
         fields: list[ColumnContract] = []
         seen: set[str] = set()
         for raw_field in raw_fields:

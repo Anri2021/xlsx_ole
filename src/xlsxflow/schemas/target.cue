@@ -23,7 +23,7 @@ package xlsxflow
 
 #StructType: {
     kind: "struct"
-    fields: [#Field, ...#Field]
+    fields: [...#Field]
 }
 
 #MapType: {
