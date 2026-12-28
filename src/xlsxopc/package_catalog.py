@@ -639,7 +639,6 @@ def iter_xlsx_structures(
             per_part_limit = min(max_elements, max_total_elements - total_elements)
             truncated = False
             stack: list[dict[str, Any]] = []
-            sheet_data_node = None
             try:
                 with package.open(info, "r") as member:
                     for event, node in ET.iterparse(member, events=("start", "end")):
@@ -689,8 +688,6 @@ def iter_xlsx_structures(
                                 node_ordinal = ordinal
                                 should_record = False
 
-                            if element_name == "sheetData":
-                                sheet_data_node = node
                             stack.append({
                                 "element": node,
                                 "element_name": element_name,
@@ -733,22 +730,16 @@ def iter_xlsx_structures(
                                 relationship_external=relation_external,
                             )
 
-                        # Rows may contain many thousands of cells. Clear the
-                        # sheetData parent at each row boundary to release all
-                        # completed row/cell references. Other parents retain
-                        # only the currently open subtree; their children are
-                        # individually cleared below.
-                        if (
-                            frame["element_name"] == "row"
-                            and stack
-                            and stack[-1]["element_name"] == "sheetData"
-                            and sheet_data_node is not None
-                        ):
-                            sheet_data_node.clear()
-                        elif frame["element_name"] == "sheetData":
-                            node.clear()
-                        else:
-                            node.clear()
+                        # Drop completed children from their open parent.
+                        # ElementTree.clear() on the parent would also erase
+                        # its attributes/text before that parent's own end event,
+                        # so delete only its child list. This bounds sibling-heavy
+                        # elements (sharedStrings, drawings, comments, etc.) while
+                        # preserving the parent's metadata for its own record.
+                        if stack:
+                            parent_element = stack[-1]["element"]
+                            del parent_element[:]
+                        node.clear()
 
                         if record is not None:
                             yield record
