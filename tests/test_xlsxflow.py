@@ -2155,3 +2155,97 @@ def test_null_parent_map_ignores_hidden_nested_child_values():
     with pytest.raises(ValueError, match="non-nullable nested field documents.metadata\\{value\\}.city"):
         target.validate_batch("documents", invalid_batch)
 
+
+
+def test_sliced_list_nested_nullability_uses_absolute_child_offsets():
+    pytest.importorskip("pyarrow")
+    import pyarrow as pa
+
+    from xlsxflow import TargetContract
+
+    target = TargetContract.from_dict({
+        "contract_version": "1",
+        "relations": [{
+            "name": "items",
+            "columns": [{
+                "name": "values",
+                "type": {
+                    "kind": "list",
+                    "element_type": {
+                        "kind": "struct",
+                        "fields": [{"name": "city", "type": "utf8", "nullable": False}],
+                    },
+                },
+            }],
+        }],
+    })
+    city_field = pa.field("city", pa.string(), nullable=False)
+    item_type = pa.struct([city_field])
+    list_type = pa.list_(pa.field("item", item_type, nullable=True))
+    items = pa.StructArray.from_arrays(
+        [pa.array([None, "Haifa", None], type=pa.string())],
+        fields=[city_field],
+    )
+    lists = pa.ListArray.from_arrays(
+        pa.array([0, 1, 2, 3], type=pa.int32()),
+        items,
+        type=list_type,
+    )
+
+    sliced_batch = pa.RecordBatch.from_arrays(
+        [lists.slice(1, 1)], names=["values"]
+    )
+    target.validate_schema("items", sliced_batch.schema)
+    target.validate_batch("items", sliced_batch)
+
+    full_batch = pa.RecordBatch.from_arrays([lists], names=["values"])
+    with pytest.raises(ValueError, match="non-nullable nested field items.values\\[\\].city"):
+        target.validate_batch("items", full_batch)
+
+
+def test_sliced_map_nested_nullability_uses_absolute_child_offsets():
+    pytest.importorskip("pyarrow")
+    import pyarrow as pa
+
+    from xlsxflow import TargetContract
+
+    target = TargetContract.from_dict({
+        "contract_version": "1",
+        "relations": [{
+            "name": "documents",
+            "columns": [{
+                "name": "metadata",
+                "type": {
+                    "kind": "map",
+                    "key_type": "utf8",
+                    "value_type": {
+                        "kind": "struct",
+                        "fields": [{"name": "city", "type": "utf8", "nullable": False}],
+                    },
+                },
+            }],
+        }],
+    })
+    city_field = pa.field("city", pa.string(), nullable=False)
+    value_type = pa.struct([city_field])
+    map_type = pa.map_(pa.string(), pa.field("value", value_type, nullable=True))
+    values = pa.StructArray.from_arrays(
+        [pa.array([None, "Haifa", None], type=pa.string())],
+        fields=[city_field],
+    )
+    maps = pa.MapArray.from_arrays(
+        pa.array([0, 1, 2, 3], type=pa.int32()),
+        pa.array(["first", "second", "third"], type=pa.string()),
+        values,
+        type=map_type,
+    )
+
+    sliced_batch = pa.RecordBatch.from_arrays(
+        [maps.slice(1, 1)], names=["metadata"]
+    )
+    target.validate_schema("documents", sliced_batch.schema)
+    target.validate_batch("documents", sliced_batch)
+
+    full_batch = pa.RecordBatch.from_arrays([maps], names=["metadata"])
+    with pytest.raises(ValueError, match="non-nullable nested field documents.metadata\\{value\\}.city"):
+        target.validate_batch("documents", full_batch)
