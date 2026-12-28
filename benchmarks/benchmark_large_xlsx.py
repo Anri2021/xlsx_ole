@@ -48,7 +48,6 @@ def write_synthetic_xlsx(
     exercises the disk-backed Shared Strings lookup when the table exceeds its
     configured memory threshold.
     """
-"
     path.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(
         path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=1
@@ -96,13 +95,13 @@ def write_synthetic_xlsx(
                 sheet.write(
                     (
                         f'<row r="{index}">'
-                        (
+                        + (
                             f'<c r="A{index}" t="s"><v>{index - 1}</v></c>'
                             if shared_strings
                             else f'<c r="A{index}" t="inlineStr"><is><t>row-{index}</t></is></c>'
                         )
-                        f'<c r="B{index}"><v>{index}</v></c>'
-                        f"</row>"
+                        + f'<c r="B{index}"><v>{index}</v></c>'
+                        + "</row>"
                     ).encode("ascii")
                 )
             sheet.write(b"</sheetData></worksheet>")
@@ -124,7 +123,7 @@ def run_benchmark(args: argparse.Namespace, workbook: Path) -> dict[str, Any]:
     options = InventoryOptions(
         max_worksheet_xml_size=args.max_worksheet_xml_size,
         max_shared_strings_size=args.max_shared_strings_size,
-        include_package_part_blobs=not args.shared_strings,
+        include_package_part_blobs=False,
     )
     with read_xlsx_arrow(
         workbook,
