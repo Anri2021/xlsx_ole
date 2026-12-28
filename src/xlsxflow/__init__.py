@@ -1,7 +1,12 @@
-"""Declarative, Arrow-native XLSX conversion planning and execution."""
+"""Declarative Arrow-native XLSX conversion and execution tools."""
 
 from .catalog import ArrowCatalog, read_xlsx_arrow
 from .contracts import cue_schema_path, validate_with_cue
+from .dag import (
+    ExecutionPlan,
+    compile_execution_plan_queries,
+    write_execution_plan_results,
+)
 from .engine import DataFusionEngine
 from .model import (
     ArrowSink,
@@ -15,7 +20,8 @@ from .pipeline import compile_mapping_queries, write_datafusion_results
 
 __all__ = [
     "ArrowCatalog", "ArrowSink", "ColumnContract", "ConversionResult",
-    "DataFusionEngine", "MappingPlan", "RelationContract", "TargetContract",
-    "compile_mapping_queries", "cue_schema_path", "read_xlsx_arrow",
-    "validate_with_cue", "write_datafusion_results",
+    "DataFusionEngine", "ExecutionPlan", "MappingPlan", "RelationContract",
+    "TargetContract", "compile_execution_plan_queries", "compile_mapping_queries",
+    "cue_schema_path", "read_xlsx_arrow", "validate_with_cue",
+    "write_datafusion_results", "write_execution_plan_results",
 ]

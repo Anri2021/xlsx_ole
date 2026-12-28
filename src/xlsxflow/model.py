@@ -77,6 +77,12 @@ class TargetContract:
                 raise TypeError(f"primary_key must be a list for relation {name}")
             if any(key not in column_names for key in primary_key):
                 raise ValueError(f"primary_key contains an unknown column in relation {name}")
+            nullable_by_name = {column.name: column.nullable for column in columns}
+            nullable_keys = [key for key in primary_key if nullable_by_name[key]]
+            if nullable_keys:
+                raise ValueError(
+                    f"primary_key columns must be non-nullable in relation {name}: {nullable_keys}"
+                )
             relations.append(RelationContract(name, tuple(columns), tuple(primary_key)))
         return cls(str(version), tuple(relations))
 

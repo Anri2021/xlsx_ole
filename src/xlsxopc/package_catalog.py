@@ -163,12 +163,19 @@ def read_xlsx_package_parts(
     max_total_uncompressed: int = 512 * 1024 * 1024,
     max_part_size: int | None = None,
     max_xml_size: int = 16 * 1024 * 1024,
+    include_blobs: bool = True,
 ) -> tuple[XlsxPackagePart, ...]:
-    """Return a complete inventory of ZIP parts and their bytes/hashes.
+    """Return a complete inventory of ZIP parts and their byte hashes.
+
+    include_blobs=True retains each decompressed member payload, preserving the
+    historical behavior. With include_blobs=False, members are decompressed
+    and hashed in bounded chunks but the bytes are not retained in each record;
+    the original XLSX source ZIP remains the canonical copy and members can be
+    read individually from it on demand.
 
     Parts over max_part_size stay in the catalog with an explicit skipped
-    status. The complete original ZIP bytes should also be retained separately
-    for byte-for-byte workbook reconstruction.
+    status. Retain the complete original ZIP bytes separately for byte-for-byte
+    workbook reconstruction.
     """
     if not isinstance(max_entries, int) or isinstance(max_entries, bool) or max_entries < 1:
         raise ValueError("max_entries must be a positive integer")
@@ -178,6 +185,8 @@ def read_xlsx_package_parts(
         not isinstance(max_part_size, int) or isinstance(max_part_size, bool) or max_part_size < 1
     ):
         raise ValueError("max_part_size must be a positive integer or None")
+    if not isinstance(include_blobs, bool):
+        raise TypeError("include_blobs must be boolean")
     if not isinstance(max_xml_size, int) or isinstance(max_xml_size, bool) or max_xml_size < 1:
         raise ValueError("max_xml_size must be a positive integer")
 
@@ -203,12 +212,25 @@ def read_xlsx_package_parts(
                 ))
                 continue
             try:
-                raw = package.read(info)
-                if len(raw) != info.file_size:
+                digest_builder = hashlib.sha256()
+                chunks = [] if include_blobs else None
+                bytes_read = 0
+                # Decompress in bounded chunks. Keep only the digest when the
+                # caller has chosen the original ZIP as canonical BLOB owner.
+                with package.open(info, "r") as member:
+                    while True:
+                        chunk = member.read(1024 * 1024)
+                        if not chunk:
+                            break
+                        bytes_read += len(chunk)
+                        digest_builder.update(chunk)
+                        if chunks is not None:
+                            chunks.append(chunk)
+                if bytes_read != info.file_size:
                     raise XlsxCatalogError(
-                        f"part length mismatch for {info.filename}: {len(raw)} != {info.file_size}"
+                        f"part length mismatch for {info.filename}: {bytes_read} != {info.file_size}"
                     )
-                digest = hashlib.sha256(raw).hexdigest()
+                raw = b"".join(chunks) if chunks is not None else None
                 records.append(XlsxPackagePart(
                     part_name=info.filename,
                     content_type=content_types.get(info.filename),
@@ -216,7 +238,7 @@ def read_xlsx_package_parts(
                     compressed_size=info.compress_size,
                     size=info.file_size,
                     crc32=info.CRC,
-                    sha256=digest,
+                    sha256=digest_builder.hexdigest(),
                     raw_blob=raw,
                 ))
             except (zipfile.BadZipFile, OSError, RuntimeError, KeyError, XlsxCatalogError) as exc:

@@ -95,6 +95,29 @@ def test_database_neutral_inventory_preserves_parts_and_emits_references(tmp_pat
     assert unknown.object_kind == "unknown"
     assert any(getattr(r, "code", None) == "unknown_object_kind" for r in sink.records)
 
+
+def test_inventory_can_hash_package_parts_without_retaining_decompressed_blobs(tmp_path):
+    path = tmp_path / "no-part-blobs.xlsx"
+    entries = _workbook(path)
+    sink = MemorySink()
+
+    report = write_xlsx_inventory(
+        path,
+        sink,
+        options=InventoryOptions(include_package_part_blobs=False),
+    )
+
+    assert report.complete is True
+    part = next(
+        record for record in sink.records
+        if isinstance(record, PackagePartRecord)
+        and record.part_name == "xl/embeddings/object.bin"
+    )
+    import hashlib
+    assert part.raw_blob is None
+    assert part.read_status == "read"
+    assert part.sha256 == hashlib.sha256(entries["xl/embeddings/object.bin"]).hexdigest()
+
 def test_part_size_limit_is_explicit_and_makes_report_incomplete(tmp_path):
     path = tmp_path / "limited.xlsx"
     _workbook(path)
