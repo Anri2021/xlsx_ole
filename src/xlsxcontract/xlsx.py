@@ -2,11 +2,9 @@
 from __future__ import annotations
 import hashlib
 import io
-from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 from .model import (
-    CfbContainerRecord, CfbDirectoryRecord, CfbStorageRecord, CfbStreamRecord,
     CellRecord, ControlRecord, DiagnosticRecord, EmbeddedObjectRecord,
     InventoryOptions, InventoryReport, PackagePartRecord, RelationshipRecord,
     SheetRecord, SourceRecord, StructureRecord, CatalogSink,
@@ -338,68 +336,6 @@ def write_xlsx_inventory(
             diagnostics.append(_diagnostic(stable_source_id, "control", item.control_id,
                 "control_part_error", item.read_error))
             incomplete_reasons.append("one_or_more_control_parts_unavailable")
-    cfb_records = []
-    cfb_container_count = 0
-    if options.inspect_cfb_parts:
-        try:
-            from olecore import CFB_MAGIC, read_cfb_catalog
-        except ImportError as exc:
-            raise ImportError("inspect_cfb_parts=True requires olecore: pip install olecore-xlsx[ole]") from exc
-        for part in part_records:
-            if part.raw_blob is None or not part.raw_blob.startswith(CFB_MAGIC):
-                continue
-            cfb_container_count += 1
-            try:
-                catalog = read_cfb_catalog(part.raw_blob,
-                    include_stream_blobs=options.include_cfb_stream_blobs,
-                    max_stream_bytes=options.max_cfb_stream_bytes,
-                    max_total_stream_bytes=options.max_cfb_total_stream_bytes,
-                    max_directory_entries=options.max_cfb_directory_entries)
-                cfb_records.append(CfbContainerRecord(stable_source_id, part.part_name,
-                    part.byte_size, part.sha256, "catalogued", dict(catalog.container_info),
-                    dict(catalog.metadata), tuple(catalog.errors)))
-                for entry in catalog.directory_entries:
-                    cfb_records.append(CfbDirectoryRecord(stable_source_id, part.part_name,
-                        entry.directory_id, entry.path, entry.name, entry.entry_type,
-                        entry.entry_type_name, entry.clsid, entry.stream_size, asdict(entry)))
-                for storage in catalog.storages:
-                    cfb_records.append(CfbStorageRecord(stable_source_id, part.part_name,
-                        storage.path, storage.clsid, storage.created, storage.modified,
-                        storage.directory_id))
-                for stream in catalog.streams:
-                    cfb_records.append(CfbStreamRecord(stable_source_id, part.part_name,
-                        stream.path, stream.size, stream.sha256, stream.read_status,
-                        stream.parse_error, stream.clsid, stream.created, stream.modified,
-                        stream.directory_id, stream.blob if options.include_cfb_stream_blobs else None))
-                    if stream.read_status != "read":
-                        key = part.part_name + "!" + "/".join(stream.path)
-                        diagnostics.append(_diagnostic(stable_source_id, "cfb_stream", key,
-                            stream.read_status, stream.parse_error or stream.read_status))
-                        incomplete_reasons.append("one_or_more_cfb_streams_unavailable")
-                incomplete_fields = (
-                    "directory_entry_catalog_available",
-                    "directory_entry_catalog_complete",
-                    "stream_catalog_complete",
-                    "stream_content_complete",
-                    "sector_chain_catalog_complete",
-                    "sector_chain_ownership_audit_complete",
-                )
-                for field in incomplete_fields:
-                    if catalog.metadata.get(field) is False:
-                        diagnostics.append(_diagnostic(
-                            stable_source_id, "cfb_container", part.part_name,
-                            field, f"CFB catalog reports {field}=false",
-                        ))
-                        incomplete_reasons.append("one_or_more_cfb_catalog_sections_incomplete")
-                if catalog.errors:
-                    incomplete_reasons.append("one_or_more_cfb_catalog_errors")
-            except Exception as exc:
-                cfb_records.append(CfbContainerRecord(stable_source_id, part.part_name,
-                    part.byte_size, part.sha256, "invalid_or_unread", {}, {}, (str(exc),)))
-                diagnostics.append(_diagnostic(stable_source_id, "cfb_container", part.part_name,
-                    "invalid_or_unread", str(exc)))
-                incomplete_reasons.append("one_or_more_cfb_containers_unread")
-
     # Stream records in dependency order. Cell and structure generators are
     # consumed exactly once, so peak memory is no longer proportional to the
     # number of populated cells or XML elements.
@@ -424,7 +360,7 @@ def write_xlsx_inventory(
             records_written += 1
             structure_count += 1
 
-        for group in (object_records, control_records, tuple(cfb_records)):
+        for group in (object_records, control_records):
             for record in group:
                 sink.write(record)
                 records_written += 1
@@ -447,5 +383,5 @@ def write_xlsx_inventory(
     incomplete_reasons = tuple(dict.fromkeys(incomplete_reasons))
     return InventoryReport(stable_source_id, file_name, source_size, source_sha256,
         len(part_records), len(sheet_records), len(relationship_records), cell_count,
-        structure_count, len(object_records), len(control_records), cfb_container_count,
+        structure_count, len(object_records), len(control_records),
         records_written, len(diagnostic_records), not incomplete_reasons, incomplete_reasons)

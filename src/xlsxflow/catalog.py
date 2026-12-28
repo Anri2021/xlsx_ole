@@ -113,10 +113,6 @@ def _table_name(record: Any) -> str:
         "EmbeddedObjectRecord": "embedded_objects",
         "ControlRecord": "controls",
         "DiagnosticRecord": "diagnostics",
-        "CfbContainerRecord": "cfb_containers",
-        "CfbDirectoryRecord": "cfb_directory",
-        "CfbStorageRecord": "cfb_storages",
-        "CfbStreamRecord": "cfb_streams",
     }
     return explicit.get(
         type(record).__name__,
@@ -337,11 +333,6 @@ def read_xlsx_arrow(
         effective_options,
         include_package_part_blobs=include_part_blobs,
     )
-    if effective_options.inspect_cfb_parts or effective_options.include_cfb_stream_blobs:
-        raise ValueError(
-            "xlsxflow is limited to standard XLSX/OPC inventory; "
-            "CFB inspection and extracted stream blobs are outside this pipeline"
-        )
     try:
         import pyarrow as pa
     except ImportError as exc:

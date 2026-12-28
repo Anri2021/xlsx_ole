@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.25.0 — 2026-12-28
+
+### Changed
+- Restrict `xlsxcontract` and `xlsxflow` to standard XLSX/ZIP/OPC records and controls.
+- Remove CFB/OLE inspection records, options and stream parsing from the XLSX inventory contract. The standalone `olecore` compatibility package remains separate and is not part of XLSX conversion.
+- Preserve embedded package parts as opaque bytes and OPC references only.
+- Clarify source retention for both in-memory and file-backed snapshots.
+
 ## 0.24.0 — 2026-12-28
 
 ### Added

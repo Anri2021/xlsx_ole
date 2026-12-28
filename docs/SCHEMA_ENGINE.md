@@ -47,7 +47,7 @@ ExecutionPlan מוגדר עם plan_version="1", רשימת צמתים ויחסי
 - DataFusion רושם כל relation דרך SessionContext.register_parquet() וקורא אותו מהדיסק.
 - קובצי ה־staging נמחקים בעת יציאה מה־with או catalog.close().
 
-ה־XLSX המקורי נשמר פעם אחת ב־SourceRecord.raw_blob כדי להבטיח byte-for-byte fidelity. לכן המודל אינו חסר זיכרון לחלוטין: ה־source snapshot וה־shared strings מוגבלים/נשמרים בזיכרון. עם זאת, relation rows ו־uncompressed package-part BLOBs אינם חייבים להיות materialized יחד.
+ה־XLSX המקורי נשמר byte-for-byte ב־SourceRecord: raw_blob במצב memory או snapshot file-backed במצב file. במצב file אין עותק מלא של המקור בזיכרון; shared strings וטבלאות lookup עדיין דורשים זיכרון. relation rows ו־uncompressed package-part BLOBs אינם חייבים להיות materialized יחד.
 
 ## חוזה מסד נתונים כללי
 

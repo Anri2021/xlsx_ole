@@ -327,12 +327,15 @@ def test_execution_plan_distinct_and_union_all():
     assert "SELECT DISTINCT" in sql and "UNION ALL" in sql
 
 
-def test_arrow_path_rejects_cfb_inspection_even_without_engine_dependency():
-    from xlsxcontract import InventoryOptions
-    from xlsxflow import read_xlsx_arrow
+def test_xlsx_contract_options_expose_only_standard_opc_controls():
+    from dataclasses import fields
 
-    with pytest.raises(ValueError, match="limited to standard XLSX/OPC"):
-        read_xlsx_arrow(b"not-read", options=InventoryOptions(inspect_cfb_parts=True))
+    from xlsxcontract import InventoryOptions
+
+    option_names = {field.name for field in fields(InventoryOptions)}
+    assert "include_package_part_blobs" in option_names
+    assert "max_structure_elements" in option_names
+    assert not any("cfb" in name.lower() or "ole" in name.lower() for name in option_names)
 
 
 def test_read_xlsx_arrow_catalogs_standard_parts_and_lazily_reads_opaque_payloads():
@@ -438,7 +441,7 @@ def test_datafusion_dag_executes_join_filter_project_aggregate_sort_and_limit():
         source_id="source-1", file_name="source.xlsx", source_size_bytes=1,
         source_sha256="0" * 64, package_part_count=0, sheet_count=0,
         relationship_count=0, cell_count=0, structure_count=0,
-        embedded_object_count=0, control_count=0, cfb_container_count=0,
+        embedded_object_count=0, control_count=0,
         records_written=0, diagnostic_count=0, complete=True, incomplete_reasons=(),
     )
     catalog = ArrowCatalog(
@@ -514,7 +517,7 @@ def test_datafusion_exports_substrait_and_rolls_back_failed_arrow_sink():
         source_id="source-1", file_name="source.xlsx", source_size_bytes=1,
         source_sha256="0" * 64, package_part_count=0, sheet_count=0,
         relationship_count=0, cell_count=0, structure_count=0,
-        embedded_object_count=0, control_count=0, cfb_container_count=0,
+        embedded_object_count=0, control_count=0,
         records_written=0, diagnostic_count=0, complete=True, incomplete_reasons=(),
     )
     catalog = ArrowCatalog(
@@ -810,7 +813,7 @@ def test_mapping_rejects_output_schema_mismatch_for_empty_result_before_sink_beg
         source_id="empty-source", file_name="empty.xlsx", source_size_bytes=1,
         source_sha256="0" * 64, package_part_count=0, sheet_count=0,
         relationship_count=0, cell_count=0, structure_count=0,
-        embedded_object_count=0, control_count=0, cfb_container_count=0,
+        embedded_object_count=0, control_count=0,
         records_written=0, diagnostic_count=0, complete=True, incomplete_reasons=(),
     )
     catalog = ArrowCatalog(
@@ -872,7 +875,7 @@ def test_dag_rejects_output_schema_mismatch_for_empty_result_before_sink_begin()
         source_id="empty-source", file_name="empty.xlsx", source_size_bytes=1,
         source_sha256="0" * 64, package_part_count=0, sheet_count=0,
         relationship_count=0, cell_count=0, structure_count=0,
-        embedded_object_count=0, control_count=0, cfb_container_count=0,
+        embedded_object_count=0, control_count=0,
         records_written=0, diagnostic_count=0, complete=True, incomplete_reasons=(),
     )
     catalog = ArrowCatalog(
@@ -1029,7 +1032,7 @@ def test_database_dag_sink_receives_logical_graph_contract_and_arrow_relations()
         source_id="graph-source", file_name="graph.xlsx", source_size_bytes=1,
         source_sha256="0" * 64, package_part_count=0, sheet_count=0,
         relationship_count=0, cell_count=0, structure_count=0,
-        embedded_object_count=0, control_count=0, cfb_container_count=0,
+        embedded_object_count=0, control_count=0,
         records_written=0, diagnostic_count=0, complete=True, incomplete_reasons=(),
     )
     catalog = ArrowCatalog(
@@ -1678,7 +1681,7 @@ def test_datafusion_decimal_cast_streams_decimal128_batches():
         source_id="decimal-source", file_name="amounts.xlsx", source_size_bytes=1,
         source_sha256="0" * 64, package_part_count=0, sheet_count=0,
         relationship_count=0, cell_count=2, structure_count=0,
-        embedded_object_count=0, control_count=0, cfb_container_count=0,
+        embedded_object_count=0, control_count=0,
         records_written=0, diagnostic_count=0, complete=True, incomplete_reasons=(),
     )
     catalog = ArrowCatalog(
