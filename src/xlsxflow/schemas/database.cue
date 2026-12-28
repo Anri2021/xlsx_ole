@@ -63,6 +63,7 @@ package xlsxflow
 
 #DatabaseContract: {
     contract_version: "1"
+    model_version?: string | *"1"
     model_kind: "relational" | "document" | "graph" | "key_value" | "columnar" | "hybrid"
     entities: [#Entity, ...#Entity]
     relationships?: [...#Relationship]
