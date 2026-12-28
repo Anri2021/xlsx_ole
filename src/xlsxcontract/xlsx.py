@@ -428,10 +428,11 @@ def write_xlsx_inventory(
                 sink.rollback()
             except Exception:
                 pass
-        try:
-            cells.close()
-        except Exception:
-            pass
+        for iterator in (cells, structures):
+            try:
+                iterator.close()
+            except Exception:
+                pass
         raise
 
     incomplete_reasons = tuple(dict.fromkeys(incomplete_reasons))
