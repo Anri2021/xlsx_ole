@@ -345,24 +345,30 @@ def iter_xlsx_cells(
     max_entries: int = 100_000,
     max_total_uncompressed: int = 512 * 1024 * 1024,
     max_xml_size: int = 16 * 1024 * 1024,
+    max_worksheet_xml_size: int | None = None,
 ) -> Iterator[XlsxCellRecord]:
     """Yield physical worksheet cells without materializing worksheet XML or all rows.
 
     Each worksheet part is parsed incrementally with ElementTree iterparse.
     Completed cell/row elements are cleared as soon as their values have been
-    copied into immutable records. Shared strings remain a bounded lookup
-    table subject to max_xml_size. The original ZIP is not modified.
+    copied into immutable records. max_worksheet_xml_size (None uses the total
+    uncompressed package budget) limits worksheet XML; max_xml_size applies to
+    workbook/relationship metadata and the shared-string lookup table.
     """
     from .manifest import read_xlsx_manifest
 
     if not isinstance(max_xml_size, int) or isinstance(max_xml_size, bool) or max_xml_size < 1:
         raise ValueError("max_xml_size must be a positive integer")
+    worksheet_xml_limit = max_total_uncompressed if max_worksheet_xml_size is None else max_worksheet_xml_size
+    if not isinstance(worksheet_xml_limit, int) or isinstance(worksheet_xml_limit, bool) or worksheet_xml_limit < 1:
+        raise ValueError("max_worksheet_xml_size must be a positive integer or None")
     if sheets is None:
         sheets = read_xlsx_manifest(
             _zip_source(source),
             max_entries=max_entries,
             max_total_uncompressed=max_total_uncompressed,
             max_xml_size=max_xml_size,
+            max_worksheet_xml_size=max_worksheet_xml_size,
         ).sheets
 
     with _open_zip(source) as package:
@@ -378,9 +384,10 @@ def iter_xlsx_cells(
             info = info_by_name.get(sheet.part_name)
             if info is None:
                 raise XlsxCatalogError(f"worksheet part missing: {sheet.part_name}")
-            if info.file_size > max_xml_size:
+            if info.file_size > worksheet_xml_limit:
                 raise XlsxCatalogError(
-                    f"worksheet XML exceeds max_xml_size: {sheet.part_name}"
+                    f"worksheet XML exceeds max_worksheet_xml_size: {sheet.part_name} "
+                    f"({info.file_size} > {worksheet_xml_limit} bytes)"
                 )
             sheet_data = None
             try:
@@ -483,6 +490,7 @@ def read_xlsx_cells(
     max_entries: int = 100_000,
     max_total_uncompressed: int = 512 * 1024 * 1024,
     max_xml_size: int = 16 * 1024 * 1024,
+    max_worksheet_xml_size: int | None = None,
 ) -> tuple[XlsxCellRecord, ...]:
     """Return a sorted tuple of physically serialized worksheet cell records.
 
@@ -495,6 +503,7 @@ def read_xlsx_cells(
         max_entries=max_entries,
         max_total_uncompressed=max_total_uncompressed,
         max_xml_size=max_xml_size,
+        max_worksheet_xml_size=max_worksheet_xml_size,
     ))
     return tuple(sorted(records, key=lambda item: (item.sheet_index, item.row, item.column)))
 
@@ -523,6 +532,7 @@ def iter_xlsx_structures(
     max_entries: int = 100_000,
     max_total_uncompressed: int = 512 * 1024 * 1024,
     max_xml_size: int = 16 * 1024 * 1024,
+    max_worksheet_xml_size: int | None = None,
     max_elements: int = 1_000_000,
     max_total_elements: int = 2_000_000,
 ) -> Iterator[XlsxStructureRecord]:
@@ -535,12 +545,17 @@ def iter_xlsx_structures(
 
     Cell elements themselves are excluded, as are formula/value nodes. Rich
     text, inline strings, extension lists and other non-cell XML structures
-    remain represented. Processed element nodes are cleared as they complete.
+    remain represented. Worksheet parts use max_worksheet_xml_size (None uses
+    the total package budget); other XML parts use max_xml_size. Nodes are
+    cleared as they complete.
     """
     from .manifest import read_xlsx_manifest
 
     if not isinstance(max_xml_size, int) or isinstance(max_xml_size, bool) or max_xml_size < 1:
         raise ValueError("max_xml_size must be a positive integer")
+    worksheet_xml_limit = max_total_uncompressed if max_worksheet_xml_size is None else max_worksheet_xml_size
+    if not isinstance(worksheet_xml_limit, int) or isinstance(worksheet_xml_limit, bool) or worksheet_xml_limit < 1:
+        raise ValueError("max_worksheet_xml_size must be a positive integer or None")
     if not isinstance(max_elements, int) or isinstance(max_elements, bool) or max_elements < 1:
         raise ValueError("max_elements must be a positive integer")
     if not isinstance(max_total_elements, int) or isinstance(max_total_elements, bool) or max_total_elements < 1:
@@ -551,6 +566,7 @@ def iter_xlsx_structures(
         max_entries=max_entries,
         max_total_uncompressed=max_total_uncompressed,
         max_xml_size=max_xml_size,
+        max_worksheet_xml_size=max_worksheet_xml_size,
     )
     sheet_by_part = {sheet.part_name: sheet for sheet in manifest.sheets}
 
@@ -580,7 +596,9 @@ def iter_xlsx_structures(
                     text="Aggregate XML structure catalog limit reached",
                 )
                 continue
-            if info.file_size > max_xml_size:
+            part_size_limit = worksheet_xml_limit if sheet is not None else max_xml_size
+            if info.file_size > part_size_limit:
+                limit_name = "max_worksheet_xml_size" if sheet is not None else "max_xml_size"
                 yield XlsxStructureRecord(
                     source_part=info.filename,
                     sheet_index=sheet_index,
@@ -588,8 +606,8 @@ def iter_xlsx_structures(
                     ordinal=1,
                     element_path="__catalog__",
                     element_name="xml_part_skipped_size_limit",
-                    attributes={"size_bytes": str(info.file_size), "max_xml_size": str(max_xml_size)},
-                    text="XML part exceeds max_xml_size",
+                    attributes={"size_bytes": str(info.file_size), limit_name: str(part_size_limit)},
+                    text=f"XML part exceeds {limit_name}",
                 )
                 continue
 
@@ -758,6 +776,7 @@ def read_xlsx_structures(
     max_entries: int = 100_000,
     max_total_uncompressed: int = 512 * 1024 * 1024,
     max_xml_size: int = 16 * 1024 * 1024,
+    max_worksheet_xml_size: int | None = None,
     max_elements: int = 1_000_000,
     max_total_elements: int = 2_000_000,
 ) -> tuple[XlsxStructureRecord, ...]:
@@ -780,6 +799,7 @@ def read_xlsx_structures(
         max_entries=max_entries,
         max_total_uncompressed=max_total_uncompressed,
         max_xml_size=max_xml_size,
+        max_worksheet_xml_size=max_worksheet_xml_size,
         max_elements=max_elements,
         max_total_elements=max_total_elements,
     ))

@@ -193,3 +193,57 @@ def test_sqlite_reference_sink_persists_contract_records_without_duplicate_objec
         assert connection.execute(
             "SELECT count(*) FROM catalog_records WHERE record_type='DiagnosticRecord'"
         ).fetchone()[0] >= 1
+
+
+def _append_large_worksheet_rows(path: Path, rows: int = 3_000) -> None:
+    entries = _workbook(path)
+    worksheet = entries["xl/worksheets/sheet1.xml"]
+    extra_rows = "".join(
+        f'<row r="{index}"><c r="A{index}"><v>{index}</v></c></row>'
+        for index in range(2, rows + 2)
+    ).encode()
+    entries["xl/worksheets/sheet1.xml"] = worksheet.replace(
+        b"</sheetData>", extra_rows + b"</sheetData>"
+    )
+    with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        for name, payload in entries.items():
+            archive.writestr(name, payload)
+
+
+def test_inventory_streams_large_worksheet_with_separate_xml_size_limit(tmp_path):
+    path = tmp_path / "large-inventory.xlsx"
+    _append_large_worksheet_rows(path)
+    sink = MemorySink()
+
+    report = write_xlsx_inventory(
+        path,
+        sink,
+        options=InventoryOptions(
+            max_xml_size=1024,
+            max_worksheet_xml_size=2 * 1024 * 1024,
+        ),
+    )
+
+    assert report.complete is True
+    assert report.cell_count == 3_001
+    assert report.embedded_object_count == 3
+    assert sink.committed
+
+
+def test_inventory_rejects_worksheet_over_explicit_worksheet_limit_before_begin(tmp_path):
+    path = tmp_path / "large-inventory-limited.xlsx"
+    _append_large_worksheet_rows(path)
+    sink = MemorySink()
+
+    with pytest.raises(ValueError, match="max_worksheet_xml_size"):
+        write_xlsx_inventory(
+            path,
+            sink,
+            options=InventoryOptions(
+                max_xml_size=1024,
+                max_worksheet_xml_size=1024,
+            ),
+        )
+    assert sink.source is None
+    assert not sink.committed
+    assert not sink.rolled_back

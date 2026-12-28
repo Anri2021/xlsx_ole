@@ -101,3 +101,8 @@ Package Parts ויעדים של אובייקטים נקראים ומחושבים
 המקור המדויק נשמר ב־SourceRecord: ב־source_storage="memory" הוא נמצא ב־raw_blob, וב־source_storage="file" הוא נשמר ב־snapshot זמני שמנוהל על ידי ArrowCatalog. במצב file אין עותק מלא של ה־XLSX בזיכרון, וקוראי ZIP/XML פותחים את קובץ ה־snapshot ישירות. טבלאות lookup מוגבלות כגון shared strings עדיין דורשות זיכרון; הנתונים המורחבים (תאים, מבני XML, יחסים) יכולים לעבור דרך staging בלי לגדול כאובייקט Python יחיד.
 
 כשל באימות חוזה, cast, parsing או כתיבת batch מפסיק את ההעברה ומפעיל rollback. ArrowSink אחראי להבטיח אטומיות ביעד; Parquet staging מנוקה עם סגירת ArrowCatalog.
+
+ 
+## Large worksheet XML
+
+The default 16 MiB XML cap applies to small package metadata (workbook, relationships, drawing and property parts). Worksheet XML has a separate `max_worksheet_xml_size` limit, defaulting to `max_total_uncompressed` when unset. The manifest does not build a worksheet ElementTree: it streams only complete object/control descriptor subtrees and detaches all other nodes as they close. Cell and structure catalog readers likewise use incremental parsing and bounded per-row/per-element buffers. Shared strings and selected descriptor subtrees still consume memory proportional to their bounded lookup/catalog sizes.

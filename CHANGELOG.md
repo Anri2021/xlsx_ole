@@ -3,6 +3,9 @@
 ## 0.25.0 — 2026-12-28
 
 ### Added
+- Stream worksheet object/control descriptor discovery with incremental XML parsing, instead of materializing a full worksheet XML tree.
+- Add a separate `max_worksheet_xml_size` resource cap; by default worksheet size is bounded by the total uncompressed ZIP package limit, while `max_xml_size` remains for smaller metadata XML parts.
+- Extend the large-workbook benchmark to accept an explicit worksheet XML cap.
 - Enforce SQLite referential integrity for graph/document relationships: endpoint existence checks, restricted delete of referenced entities, and protected candidate-key updates.
 - Validate list element and map value nullability recursively against Arrow schemas and actual RecordBatch values, including sliced arrays and null parent containers.
 
