@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import os
 import posixpath
 import re
 import sqlite3
@@ -376,7 +377,7 @@ def _shared_strings(
 
     try:
         if temporary_directory is not None:
-            database_path = f"{temporary_directory.name}/shared-strings.sqlite3"
+            database_path = os.path.join(temporary_directory.name, "shared-strings.sqlite3")
             connection = sqlite3.connect(database_path)
             connection.execute("PRAGMA journal_mode=OFF")
             connection.execute("PRAGMA synchronous=OFF")
@@ -487,8 +488,9 @@ def iter_xlsx_cells(
     Each worksheet part is parsed incrementally with ElementTree iterparse.
     Completed cell/row elements are cleared as soon as their values have been
     copied into immutable records. max_worksheet_xml_size (None uses the total
-    uncompressed package budget) limits worksheet XML; max_xml_size applies to
-    workbook/relationship metadata and the shared-string lookup table.
+    uncompressed package budget) limits worksheet XML. max_xml_size applies to
+    workbook/relationship metadata; shared strings have a separate size cap and
+    are indexed on disk when they exceed the bounded in-memory threshold.
     """
     from .manifest import read_xlsx_manifest
 
