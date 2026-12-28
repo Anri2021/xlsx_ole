@@ -142,3 +142,16 @@ The adapter uses restrictive semantics (no implicit cascade, nullification or or
 - שינוי טיפוס מקונן מסווג בזהירות כ-breaking אלא אם הוא זהה לחלוטין.
 
 הדו"ח הוא ניתוח תאימות, לא מיגרציה אוטומטית. מתאם היעד אחראי לתכנון והרצת DDL/מיגרציה; כך הליבה אינה מניחה שפעולות migration זהות בין SQL, graph ו־document stores.
+
+
+### Declarative adapter capability schema
+
+Adapter capability profiles can be validated with the packaged CUE schema `schemas/capabilities.cue`:
+
+```python
+from xlsxflow import validate_with_cue
+
+validate_with_cue(adapter.capabilities(), "capabilities", "#TargetCapabilities")
+```
+
+When an adapter advertises `TargetCapabilities`, the database writer preflights the contract before opening the destination: it requires support for the model kind, declared logical types and constraints, relationship cardinalities and referential integrity where applicable. It also requires the adapter to guarantee transactional behavior because the writer's public contract is `begin/write_batch/commit/rollback`. A custom sink that does not advertise capabilities retains the previous protocol behavior; a sink that advertises capabilities cannot claim transactional support as false and still be used by these writers.
