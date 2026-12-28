@@ -89,6 +89,14 @@ xlsxduckdb נשאר מתאם אופציונלי ל־DuckDB, ו־applications/xls
 
 שימור מדויק של קובץ המקור מחייב להשאיר את SourceRecord.raw_blob זמין; לכן העותק המקורי של XLSX נשאר בזיכרון פעם אחת. חלקי ZIP מפוענחים והטבלאות המורחבות אינם מוחזקים במקביל כעותקים מלאים. ה־Parquet staging אינו עורך או משכתב את המקור ואינו מפענח חלקים מוטמעים.
 
+## חוזה מסד נתונים כללי
+
+`DatabaseContract` מתאר מודל יעד ללא תלות בספק: `relational`, `document`, `graph`, `key_value`, `columnar` או `hybrid`. הוא מגדיר ישויות (רשומות/מסמכים/צמתים), שדות מטיפוסים לוגיים, מפתחות וקשרים בעלי source/target keys, cardinality וכיווניות. שדות מורכבים של מסמכים יכולים לעבור כשדה `json`; תוכן בינארי נשאר `binary`.
+
+החוזה מורד באופן דטרמיניסטי ליחסי Arrow: ישות הופכת ליחס, וקשר הופך ליחס קשת עם עמודות `source_*` ו־`target_*`. כך אותו DAG יחסי יכול לבצע JOIN/סינון/צבירה על מודל graph או document, בעוד שמתאם היעד מקבל את `DatabaseContract` המקורי ויכול ליצור nodes/edges, collections, KV items או טבלאות.
+
+`write_database_plan_results()` ו־`write_database_mapping_results()` הם נקודות הכניסה למודל הכללי. ה־sink שלהם מקבל `begin(source, database_contract)` ולא רק את הסכמה היחסית המונמכת.
+
 ## יעד אחסון לדוגמה
 
 ArrowSink הוא הממשק היחיד שהמנוע דורש מהיעד: begin, write_batch, commit ו־rollback. הוא אחראי לחיבור, ליצירת הסכמות הפיזיות, לכתיבת batch ולטרנזקציות.
