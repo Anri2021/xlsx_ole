@@ -49,7 +49,7 @@ For a database-independent transfer contract and sink protocol see
 
 ## קריאה מדורגת של תאים
 
-`iter_xlsx_cells(source, sheets=None, ...)` הוא iterator שמנתח את worksheet XML דרך `ZipFile.open()` ו־`ElementTree.iterparse()`. תאי XML ושורות שכבר עובדו מנוקים מהעץ, ולכן אין צורך לטעון את כל XML של כל גיליון לעץ ElementTree או לשמור את כל רשומות התאים בזיכרון. טבלת shared strings נשארת lookup table בגודל מוגבל על ידי `max_xml_size`.
+`iter_xlsx_cells(source, sheets=None, ...)` הוא iterator שמנתח את worksheet XML דרך `ZipFile.open()` ו־`ElementTree.iterparse()`. תאי XML ושורות שכבר עובדו מנוקים מהעץ, ולכן אין צורך לטעון את כל XML של כל גיליון לעץ ElementTree או לשמור את כל רשומות התאים בזיכרון. טבלת Shared Strings כפופה ל־`max_shared_strings_size` נפרד: עד 1 MiB היא נשמרת ברשימה בזיכרון, ומעל לכך נבנית בהדרגה בטבלת SQLite זמנית. האינדקס הזמני נסגר ונמחק בסיום, בכשל או בסגירה מוקדמת של ה־iterator.
 
 `read_xlsx_cells()` נשארת פונקציית נוחות תואמת שמחזירה tuple ממוין. לקבצים גדולים יש להעדיף את iterator ולבנות batches ביעד.
 
