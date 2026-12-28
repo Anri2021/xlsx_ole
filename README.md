@@ -220,7 +220,7 @@ The physical XLSX/OPC inventory remains lossless and does not infer dates from n
 
 ## Additional DAG operations
 
-The execution plan also supports list/map expansion (`explode` with optional outer semantics), ranking and aggregate window functions (`window`), conditional expressions (`if_else`) and whitelisted scalar `cast`/`try_cast` expressions. These are compiled from structured plan nodes, never from caller-supplied SQL. See [docs/SCHEMA_ENGINE.md](docs/SCHEMA_ENGINE.md).
+The execution plan also supports list expansion (`explode` with optional outer semantics), ranking and aggregate window functions (`window`), conditional expressions (`if_else`) and whitelisted scalar `cast`/`try_cast` expressions. These are compiled from structured plan nodes, never from caller-supplied SQL. See [docs/SCHEMA_ENGINE.md](docs/SCHEMA_ENGINE.md).
 
 
 ## Large Shared Strings

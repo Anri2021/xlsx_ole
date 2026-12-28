@@ -318,6 +318,7 @@ def _validate_sink_capabilities(sink: Any, contract: DatabaseContract) -> None:
         contract,
         advertised,
         require_referential_integrity=bool(contract.relationships),
+        require_transactions=True,
     )
 
 
