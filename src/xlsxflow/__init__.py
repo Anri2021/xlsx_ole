@@ -15,6 +15,7 @@ from .engine import DataFusionEngine
 from .model import (
     ArrowSink,
     ColumnContract,
+    DataTypeSpec,
     ConversionResult,
     MappingPlan,
     ParquetRelation,
@@ -24,7 +25,7 @@ from .model import (
 from .pipeline import compile_mapping_queries, write_datafusion_results
 
 __all__ = [
-    "ArrowCatalog", "ArrowSink", "ColumnContract", "ConversionResult",
+    "ArrowCatalog", "ArrowSink", "ColumnContract", "DataTypeSpec", "ConversionResult",
     "DatabaseArrowSink", "DatabaseContract", "EntityContract", "RelationshipContract",
     "DataFusionEngine", "ExecutionPlan", "MappingPlan", "ParquetRelation", "RelationContract",
     "TargetContract", "compile_execution_plan_queries", "compile_mapping_queries",

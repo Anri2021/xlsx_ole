@@ -10,6 +10,8 @@ from .model import (
     LOGICAL_TYPES,
     MappingPlan,
     TargetContract,
+    logical_type_to_value,
+    parse_logical_type,
 )
 
 _MODEL_KINDS = frozenset({"relational", "document", "graph", "key_value", "columnar", "hybrid"})
@@ -87,6 +89,10 @@ class DatabaseContract:
             if missing:
                 raise ValueError(f"unknown primary_key fields in entity {name}: {missing}")
             nullable = {field.name: field.nullable for field in fields}
+            types = {field.name: field.logical_type for field in fields}
+            complex_keys = [item for item in primary_key if not isinstance(types[item], str)]
+            if complex_keys:
+                raise ValueError(f"primary_key fields must have scalar types in entity {name}: {complex_keys}")
             nullable_keys = [item for item in primary_key if nullable[item]]
             if nullable_keys:
                 raise ValueError(
@@ -103,6 +109,11 @@ class DatabaseContract:
                 missing_unique = [item for item in key if item not in field_names]
                 if missing_unique:
                     raise ValueError(f"unknown unique constraint fields in entity {name}: {missing_unique}")
+                complex_unique = [item for item in key if not isinstance(types[item], str)]
+                if complex_unique:
+                    raise ValueError(
+                        f"unique constraint fields must have scalar types in entity {name}: {complex_unique}"
+                    )
                 nullable_unique = [item for item in key if nullable[item]]
                 if nullable_unique:
                     raise ValueError(
@@ -166,6 +177,11 @@ class DatabaseContract:
                     raise ValueError(f"unknown source key {source_entity}.{source_name} in relationship {name}")
                 if target_name not in target_fields:
                     raise ValueError(f"unknown target key {target_entity}.{target_name} in relationship {name}")
+                if (
+                    not isinstance(source_fields[source_name].logical_type, str)
+                    or not isinstance(target_fields[target_name].logical_type, str)
+                ):
+                    raise TypeError(f"relationship {name!r} keys must use scalar logical types")
                 if source_fields[source_name].logical_type != target_fields[target_name].logical_type:
                     raise TypeError(
                         f"relationship {name!r} key type mismatch: "
@@ -228,7 +244,7 @@ class DatabaseContract:
             relations.append({
                 "name": entity.name,
                 "columns": [
-                    {"name": field.name, "type": field.logical_type, "nullable": field.nullable}
+                    {"name": field.name, "type": logical_type_to_value(field.logical_type), "nullable": field.nullable}
                     for field in entity.fields
                 ],
                 "primary_key": list(entity.primary_key),
@@ -245,7 +261,7 @@ class DatabaseContract:
                 {"name": f"target_{name}", "type": target_fields[name].logical_type, "nullable": False}
                 for name in relationship.target_key
             ] + [
-                {"name": field.name, "type": field.logical_type, "nullable": field.nullable}
+                {"name": field.name, "type": logical_type_to_value(field.logical_type), "nullable": field.nullable}
                 for field in relationship.attributes
             ]
             relations.append({
@@ -357,9 +373,7 @@ def _parse_fields(
         if name in seen:
             raise ValueError(f"duplicate field {name!r} in {label}")
         seen.add(name)
-        logical_type = raw.get("type")
-        if logical_type not in LOGICAL_TYPES:
-            raise ValueError(f"unsupported logical type {logical_type!r} in {label}.{name}")
+        logical_type = parse_logical_type(raw.get("type"), f"{label}.{name}")
         nullable = raw.get("nullable", True)
         if not isinstance(nullable, bool):
             raise TypeError(f"nullable must be boolean in {label}.{name}")

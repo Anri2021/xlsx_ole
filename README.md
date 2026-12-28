@@ -157,3 +157,14 @@ For a graph relationship:
 - many_to_many: no endpoint uniqueness is imposed.
 
 The adapter is a reference implementation of the generic sink contract; other database adapters can use the same logical DatabaseContract and choose native collections, nodes/edges or key/value operations instead of relational tables.
+
+
+### טיפוסים מורכבים בחוזה היעד
+
+החוזה תומך כעת גם בטיפוסים רקורסיביים שמונמכים ישירות ל־Arrow:
+- decimal עם precision ו־scale מפורשים.
+- list עם טיפוס איבר רקורסיבי.
+- struct עם שדות וטיפוסים פנימיים.
+- map עם טיפוס מפתח סקלרי וטיפוס ערך רקורסיבי.
+
+לדוגמה, שדה מסמך מובנה יכול להיות מוגדר כ־`struct` שמכיל `list` של ערכים ו־`decimal`, במקום לאבד את המבנה ולהמיר את כולו למחרוזת JSON. טיפוס JSON עדיין זמין כאשר רוצים לשמור מסמך אטום. מתאם SQLite לדוגמה דוחה טיפוסים מורכבים שאינו יודע לשמור באופן טיפוסי; מתאמים אחרים יכולים לממש אותם לפי יכולות היעד.

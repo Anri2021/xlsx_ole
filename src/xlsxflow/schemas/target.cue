@@ -1,22 +1,58 @@
 package xlsxflow
 
-#LogicalType: "bool" | "int8" | "int16" | "int32" | "int64" |
+#Identifier: string & =~"^[A-Za-z_][A-Za-z0-9_]*$"
+
+#ScalarType: "bool" | "int8" | "int16" | "int32" | "int64" |
     "uint8" | "uint16" | "uint32" | "uint64" |
     "float32" | "float64" | "utf8" | "binary" | "date32" | "timestamp" | "json"
 
+#MapKeyType: "bool" | "int8" | "int16" | "int32" | "int64" |
+    "uint8" | "uint16" | "uint32" | "uint64" |
+    "float32" | "float64" | "utf8" | "binary" | "date32" | "timestamp"
+
+#DecimalType: {
+    kind: "decimal"
+    precision: int & >=1 & <=38
+    scale: int & >=0 & <=precision
+}
+
+#ListType: {
+    kind: "list"
+    element_type: #DataType
+}
+
+#StructType: {
+    kind: "struct"
+    fields: [...#Field]
+}
+
+#MapType: {
+    kind: "map"
+    key_type: #MapKeyType
+    value_type: #DataType
+}
+
+#DataType: #ScalarType | #DecimalType | #ListType | #StructType | #MapType
+
+#Field: {
+    name: #Identifier
+    type: #DataType
+    nullable?: bool | *true
+}
+
 #ColumnContract: {
-    name: string & =~"^[A-Za-z_][A-Za-z0-9_]*$"
-    type: #LogicalType
+    name: #Identifier
+    type: #DataType
     nullable?: bool | *true
 }
 
 #RelationContract: {
-    name: string & =~"^[A-Za-z_][A-Za-z0-9_]*$"
-    columns: [...#ColumnContract]
-    primary_key?: [...string]
+    name: #Identifier
+    columns: [#ColumnContract, ...#ColumnContract]
+    primary_key?: [...#Identifier]
 }
 
 #TargetContract: {
     contract_version: "1"
-    relations: [...#RelationContract]
+    relations: [#RelationContract, ...#RelationContract]
 }

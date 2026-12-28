@@ -126,3 +126,14 @@ Substrait מייצג תוכניות יחסיות. הוא אינו מחליף א�
 - `source_storage="file"` — `raw_blob=None`, ו־`source_path` מצביע ל־snapshot זמני. אפשר להשתמש ב־`SourceRecord.open()`, `read_bytes()` או `iter_chunks()`.
 
 כאשר `source_storage="file"` יש להשתמש ב־ArrowCatalog כ־context manager או לקרוא ל־`close()`. סגירתו מוחקת את קובץ המקור הזמני; אין לשמור את `source_path` מעבר למחזור החיים של הקטלוג. מתאם יעד שזקוק ל־BLOB יכול לקרוא `iter_chunks()` ולהזרים אותו ישירות לאחסון.
+
+
+## טיפוסים רקורסיביים
+
+`TargetContract` ו־`DatabaseContract` תומכים בטיפוסים Arrow-native:
+- `decimal`: precision ו־scale מפורשים.
+- `list`: טיפוס איבר רקורסיבי.
+- `struct`: שדות פנימיים עם שם, טיפוס ו־nullable.
+- `map`: מפתח סקלרי וערך רקורסיבי.
+
+הטיפוסים נשמרים בחוזה ומאומתים מול Arrow Schema לפני פתיחת טרנזקציית היעד. מיפוי פשוט יכול להעביר שדה מורכב ללא שינוי; cast מפורש נשאר מוגבל לטיפוסים הסקלריים הנתמכים. SQLite reference adapter דוחה טיפוסים מורכבים שאינו יודע לאחסן באופן נאמן, במקום לבצע המרה שקטה ל־TEXT.

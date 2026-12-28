@@ -31,6 +31,15 @@ _SQLITE_TYPES = {
 }
 
 
+def _sqlite_type(logical_type: Any) -> str:
+    if not isinstance(logical_type, str) or logical_type not in _SQLITE_TYPES:
+        raise TypeError(
+            f"SQLite reference adapter does not support nested/parameterized Arrow type "
+            f"{logical_type!r}; use a native adapter or declare a JSON field"
+        )
+    return _SQLITE_TYPES[logical_type]
+
+
 def _quote(identifier: str) -> str:
     # TargetContract has already restricted names to simple identifiers.
     return '"' + identifier.replace('"', '""') + '"'
@@ -121,7 +130,7 @@ class SQLiteArrowSink:
     def _ensure_relation(self, relation: Any) -> None:
         definitions = []
         for column in relation.columns:
-            sql_type = _SQLITE_TYPES[column.logical_type]
+            sql_type = _sqlite_type(column.logical_type)
             nullable = "" if column.nullable else " NOT NULL"
             definitions.append(f"{_quote(column.name)} {sql_type}{nullable}")
         if relation.primary_key:
@@ -144,7 +153,7 @@ class SQLiteArrowSink:
                 f"{actual_names}; target contract requires {expected_names}"
             )
         for column, row in zip(relation.columns, actual):
-            expected_type = _SQLITE_TYPES[column.logical_type]
+            expected_type = _sqlite_type(column.logical_type)
             actual_type = str(row[2]).upper()
             if actual_type != expected_type:
                 raise TypeError(
