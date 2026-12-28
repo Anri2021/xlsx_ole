@@ -1138,8 +1138,12 @@ def test_database_contract_requires_relationships_to_reference_candidate_keys():
             },
             {
                 "name": "Target",
-                "fields": [{"name": "id", "type": "int64", "nullable": False}],
+                "fields": [
+                    {"name": "id", "type": "int64", "nullable": False},
+                    {"name": "external_id", "type": "utf8", "nullable": False},
+                ],
                 "primary_key": ["id"],
+                "unique_constraints": [["external_id"]],
             },
         ],
         "relationships": [{
@@ -1147,7 +1151,7 @@ def test_database_contract_requires_relationships_to_reference_candidate_keys():
             "source_entity": "Source",
             "target_entity": "Target",
             "source_key": ["external_id"],
-            "target_key": ["id"],
+            "target_key": ["external_id"],
             "cardinality": "many_to_one",
         }],
     }
