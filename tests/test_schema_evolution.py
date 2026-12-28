@@ -21,10 +21,10 @@ def _contract(*, version="1", model_kind="graph", fields=None, relationships=Non
                 "name": "Person",
                 "fields": fields or [
                     {"name": "id", "type": "int32", "nullable": False},
-                    {"name": "name", "type": "utf8"},
+                    {"name": "name", "type": "utf8", "nullable": False},
                 ],
                 "primary_key": ["id"],
-                "unique_constraints": [["name"]],
+                "unique_constraints": [["name"]] if any(field.get("name") == "name" for field in (fields or [{"name": "name"}])) else [],
             },
             {
                 "name": "Company",
@@ -100,10 +100,12 @@ def test_nullable_field_add_and_numeric_widening_are_backward_compatible():
         version="2",
         fields=[
             {"name": "id", "type": "int64", "nullable": False},
-            {"name": "name", "type": "utf8"},
+            {"name": "name", "type": "utf8", "nullable": False},
             {"name": "nickname", "type": "utf8", "nullable": True},
         ],
     )
+    # Keep both sides of the relationship key at the same physical type.
+    after["entities"][1]["fields"][0]["type"] = "int64"
     # Unique key fields are non-nullable; use a different unchanged unique key.
     report = compare_database_contracts(before, after)
     assert report.backward_compatible
