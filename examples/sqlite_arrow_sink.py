@@ -8,7 +8,7 @@ import sqlite3
 from datetime import date, datetime, time
 from typing import Any
 
-from xlsxflow import TargetContract
+from xlsxflow import DatabaseContract, TargetContract
 
 
 _SQLITE_TYPES = {
@@ -197,3 +197,69 @@ class SQLiteArrowSink:
     def _require_active(self) -> None:
         if not self._active or self._target is None:
             raise RuntimeError("SQLiteArrowSink requires an active transaction")
+
+
+class SQLiteDatabaseSink:
+    """DatabaseArrowSink adapter for DatabaseContract.
+
+    Entity collections and relationship edges are stored as SQLite tables.
+    Declared unique keys and relationship cardinalities are enforced with
+    SQLite unique indexes; the full logical contract remains available here
+    for adapters that choose a different physical representation.
+    """
+
+    def __init__(self, connection: sqlite3.Connection) -> None:
+        self._inner = SQLiteArrowSink(connection)
+        self.connection = connection
+        self._contract: DatabaseContract | None = None
+
+    def begin(self, source: Any, contract: DatabaseContract) -> None:
+        if not isinstance(contract, DatabaseContract):
+            raise TypeError("contract must be a DatabaseContract")
+        if self._contract is not None:
+            raise RuntimeError("SQLiteDatabaseSink transaction is already active")
+        self._inner.begin(source, contract.to_target_contract())
+        try:
+            for entity in contract.entities:
+                for index, fields in enumerate(entity.unique_constraints):
+                    self._create_unique_index(entity.name, fields, f"entity_{index}")
+            for relationship in contract.relationships:
+                source_columns = tuple(f"source_{name}" for name in relationship.source_key)
+                target_columns = tuple(f"target_{name}" for name in relationship.target_key)
+                if relationship.cardinality in {"one_to_one", "many_to_one"}:
+                    self._create_unique_index(
+                        relationship.name, source_columns, "source_cardinality"
+                    )
+                if relationship.cardinality in {"one_to_one", "one_to_many"}:
+                    self._create_unique_index(
+                        relationship.name, target_columns, "target_cardinality"
+                    )
+            self._contract = contract
+        except Exception:
+            self._inner.rollback()
+            raise
+
+    def _create_unique_index(
+        self, relation: str, columns: tuple[str, ...], suffix: str
+    ) -> None:
+        index_name = f"_xlsxflow_uq_{relation}_{suffix}"
+        columns_sql = ", ".join(_quote(column) for column in columns)
+        self.connection.execute(
+            f"CREATE UNIQUE INDEX IF NOT EXISTS {_quote(index_name)} "
+            f"ON {_quote(relation)} ({columns_sql})"
+        )
+
+    def write_batch(self, relation: str, batch: Any) -> None:
+        if self._contract is None:
+            raise RuntimeError("SQLiteDatabaseSink requires an active transaction")
+        self._inner.write_batch(relation, batch)
+
+    def commit(self) -> None:
+        if self._contract is None:
+            raise RuntimeError("SQLiteDatabaseSink requires an active transaction")
+        self._inner.commit()
+        self._contract = None
+
+    def rollback(self) -> None:
+        self._inner.rollback()
+        self._contract = None
