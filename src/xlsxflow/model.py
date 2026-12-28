@@ -409,9 +409,15 @@ def _validate_nested_nullability(array: Any, logical_type: DataTypeSpec, label: 
         if isinstance(logical_type.element_type, DataTypeSpec):
             _validate_nested_nullability(values, logical_type.element_type, f"{label}[]")
     elif logical_type.kind == "map":
-        entries = array.flatten()
-        keys = entries.field(0)
-        values = entries.field(1)
+        import pyarrow.compute as pc
+
+        # MapArray is list-like, but list_flatten has no map kernel. Arrow's
+        # parent indices identify which top-level map owns each flattened entry,
+        # including for sliced arrays. Filter entries owned by null map parents.
+        parent_indices = array.value_parent_indices()
+        visible_entries = pc.take(array.is_valid(), parent_indices)
+        keys = pc.filter(array.keys, visible_entries)
+        values = pc.filter(array.items, visible_entries)
         if keys.null_count:
             raise ValueError(f"map key {label}{{key}} contains nulls")
         if not logical_type.value_nullable and values.null_count:

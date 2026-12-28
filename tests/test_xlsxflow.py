@@ -2086,3 +2086,37 @@ def test_recursive_list_and_map_nullability_cue_schema_round_trip():
         "target",
         "#TargetContract",
     )
+
+
+def test_null_parent_map_ignores_hidden_child_values_when_checking_nullability():
+    pytest.importorskip("pyarrow")
+    import pyarrow as pa
+
+    from xlsxflow import TargetContract
+
+    target = TargetContract.from_dict({
+        "contract_version": "1",
+        "relations": [{
+            "name": "documents",
+            "columns": [{
+                "name": "metadata",
+                "type": {
+                    "kind": "map",
+                    "key_type": "utf8",
+                    "value_type": "int64",
+                    "value_nullable": False,
+                },
+            }],
+        }],
+    })
+    map_type = pa.map_(pa.string(), pa.field("value", pa.int64(), nullable=False))
+    maps = pa.MapArray.from_arrays(
+        pa.array([0, 1, 2], type=pa.int32()),
+        pa.array(["hidden", "visible"], type=pa.string()),
+        pa.array([None, 10], type=pa.int64()),
+        type=map_type,
+        mask=pa.array([True, False]),
+    )
+    batch = pa.RecordBatch.from_arrays([maps], names=["metadata"])
+    target.validate_schema("documents", batch.schema)
+    target.validate_batch("documents", batch)
