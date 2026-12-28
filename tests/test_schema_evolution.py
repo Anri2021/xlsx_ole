@@ -157,8 +157,8 @@ def test_key_relationship_and_unique_constraint_changes_are_breaking():
 
 
 def test_primary_key_and_unique_constraint_changes_are_breaking():
-    before = _contract()
-    after = _contract(fields=[
+    before = _contract(relationships=[])
+    after = _contract(relationships=[], fields=[
         {"name": "id", "type": "int32", "nullable": False},
         {"name": "name", "type": "utf8", "nullable": False},
         {"name": "email", "type": "utf8", "nullable": False},
