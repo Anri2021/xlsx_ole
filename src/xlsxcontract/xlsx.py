@@ -2,6 +2,7 @@
 from __future__ import annotations
 import hashlib
 import io
+import tempfile
 from pathlib import Path
 from typing import Any
 from .model import (
@@ -57,7 +58,7 @@ def _snapshot_source(
         raise ValueError("source_directory is required when source_storage='file'")
     target_directory = Path(directory)
     target_directory.mkdir(parents=True, exist_ok=True)
-    snapshot_path = target_directory / "source_snapshot.xlsx"
+    snapshot_path: Path | None = None
     digest = hashlib.sha256()
     byte_size = 0
 
@@ -76,7 +77,17 @@ def _snapshot_source(
             pass
 
     try:
-        with snapshot_path.open("wb") as output:
+        # Use an exclusive, unique name: the source may itself be called
+        # "source_snapshot.xlsx", and callers may reuse a staging directory
+        # for multiple imports. Never truncate the input or another snapshot.
+        with tempfile.NamedTemporaryFile(
+            mode="wb",
+            prefix="xlsx-source-",
+            suffix=".snapshot",
+            dir=target_directory,
+            delete=False,
+        ) as output:
+            snapshot_path = Path(output.name)
             while True:
                 chunk = reader.read(1024 * 1024)
                 if not chunk:
@@ -87,6 +98,10 @@ def _snapshot_source(
                 output.write(chunk)
                 digest.update(chunk)
                 byte_size += len(chunk)
+    except Exception:
+        if snapshot_path is not None:
+            snapshot_path.unlink(missing_ok=True)
+        raise
     finally:
         if owned_stream is not None:
             owned_stream.close()
@@ -96,6 +111,7 @@ def _snapshot_source(
             except (AttributeError, OSError):
                 pass
 
+    assert snapshot_path is not None
     return None, file_name, byte_size, digest.hexdigest(), str(snapshot_path)
 
 def _column_name(number: int) -> str:
